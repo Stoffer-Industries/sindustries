@@ -57,16 +57,70 @@ have. Merge when the queue confirms the required approval(s) are in
 `CLEAN`, and CI passes:
 
 ```bash
-gh pr merge <number> --repo Stoffer-Industries/sindustries --rebase --delete-branch
+gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
 ```
 
-**Repo merge policy:** sindustries only accepts `rebase` merge (squash and merge-commit are rejected by repo settings). Use `--rebase`.
+**Repo merge policy:** `main` is protected by a **merge queue**, so the queue —
+not the caller — owns the merge strategy and performs the merge. The live
+configuration is `mergeMethod: REBASE`, `mergingStrategy: ALLGREEN`,
+`minimumEntriesToMerge: 1`:
+
+```bash
+gh api graphql -f query='query {
+  repository(owner:"Stoffer-Industries", name:"sindustries") {
+    mergeQueue(branch:"main") { configuration { mergeMethod mergingStrategy } }
+  }
+}'
+```
+
+`--auto` enqueues the PR (`--rebase` enqueues it too, and prints a strategy
+notice). Two facts about the command output:
+
+- **`--delete-branch` is refused** while the queue is enabled — `gh pr merge`
+  answers *"Cannot use -d or --delete-branch when merge queue enabled"*. Do
+  not pass it. It is also unnecessary: the queue deletes the remote branch
+  itself once the entry merges.
+- **The exit code carries no information.** `gh pr merge` prints its refusal
+  (*"The merge strategy for main is set by the merge queue"*), its
+  already-queued notice (*"Pull request … is already queued to merge"*) and
+  its success notice, all with exit status `0`. Only the queue entry and the
+  PR state distinguish the outcomes.
+
+**Wait for the queue entry, not for the PR state.** After enqueueing, the PR
+keeps reading `state: OPEN` with `mergedAt: null` for the whole queue window
+(~4 minutes on this repo, `AWAITING_CHECKS` while the queue rebuilds and
+re-checks the PR). Poll the entry instead:
+
+```bash
+gh api graphql -f query='query {
+  repository(owner:"Stoffer-Industries", name:"sindustries") {
+    pullRequest(number:<number>) {
+      mergeQueueEntry { position state }
+    }
+  }
+}'
+```
+
+`state` goes `AWAITING_CHECKS` → `MERGED`, and the entry disappears
+(`mergeQueueEntry: null`) once the PR is merged.
+
+**Read the landed commit from `mergeCommit.oid`, not from the authored head.**
+The queue rebuilds the head before merging, so the merge commit is a
+different SHA than the head that was reviewed. Once the entry reports
+`MERGED`:
+
+```bash
+gh pr view <number> --repo Stoffer-Industries/sindustries \
+  --json state,mergedAt,mergeCommit
+```
+
+`mergeCommit.oid` is what landed on `main`.
 
 #### When the merge is refused because the branch is behind `main`
 
 `mergeStateStatus: BEHIND` means the head branch is behind the base branch, and
-`gh pr merge --rebase` then refuses with *"the head branch is not up to date
-with the base branch"* even though the approval is in and every check is green.
+the merge then refuses with *"the head branch is not up to date with the base
+branch"* even though the approval is in and every check is green.
 The unified queue still lists such a PR under `mergeCandidates`, so this
 refusal is the normal outcome of a branch that `main` has moved past — it is
 not a reason to abandon the merge or to wait for a new review.
