@@ -864,6 +864,19 @@ refuses to touch Fly and the run fails BEFORE any `flyctl secrets set`,
 naming the source that is missing. The live secrets are untouched and
 the services keep serving with whatever was registered last.
 
+**The deploy command is checked against the pinned flyctl.** flyctl `0.4.102`
+registers `--org` PER COMMAND (`apps create`, `secrets set`) and the `deploy`
+command does not accept it, so `flyctl deploy --org "$FLY_ORG"` aborts with
+`Error: unknown flag: --org` before anything is deployed. The org reaches
+flyctl through the `FLY_ORG` environment variable instead - flyctl reads it
+into its org config when no flag or config sets one
+(`internal/config/config.go`, `cfg.Organization = env.FirstOrDefault(
+cfg.Organization, orgEnvKey, organizationEnvKey)` with
+`orgEnvKey = "FLY_ORG"`).
+`tests/cloud/scripts/check-production-deploy-contract.mjs` fails the merge
+gate if a production `flyctl deploy` line carries `--org`, or if the deploy
+step stops exporting `FLY_ORG`.
+
 ### Who owns what
 
 | Fact | Owner | Where |
