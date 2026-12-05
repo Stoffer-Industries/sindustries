@@ -26,7 +26,7 @@ import {
   buildServiceCredentials,
   createIo,
   deriveDatabaseUrl,
-  findEmptySecretValues,
+  findUnregisterableSecretValues,
   parseLabeledEntries,
   pickRedisUrl,
 } from '../platform-provision-secrets.mjs';
@@ -543,10 +543,10 @@ describe('appExists', () => {
 });
 
 
-describe('findEmptySecretValues', () => {
+describe('findUnregisterableSecretValues', () => {
   it('returns nothing when every value is set', () => {
     assert.deepEqual(
-      findEmptySecretValues([
+      findUnregisterableSecretValues([
         { name: 'A_SECRET', value: 'a-value' },
         { name: 'B_SECRET', value: 'b-value' },
       ]),
@@ -555,19 +555,38 @@ describe('findEmptySecretValues', () => {
   });
 
   it('flags a secret whose value is an empty string', () => {
-    assert.deepEqual(findEmptySecretValues([{ name: 'BLANK_SECRET', value: '' }]), ['BLANK_SECRET']);
+    assert.deepEqual(findUnregisterableSecretValues([{ name: 'BLANK_SECRET', value: '' }]), ['BLANK_SECRET']);
   });
 
   it('flags a secret whose value is only whitespace', () => {
-    assert.deepEqual(findEmptySecretValues([{ name: 'PAD_SECRET', value: '   ' }]), ['PAD_SECRET']);
+    assert.deepEqual(findUnregisterableSecretValues([{ name: 'PAD_SECRET', value: '   ' }]), ['PAD_SECRET']);
+  });
+
+  it('flags a secret whose value contains a newline', () => {
+    // A newline inside a value splits the flyctl argv into a bare token, which
+    // flyctl reads as a secret name and tries to read from stdin. The value is
+    // not empty, so an emptiness check alone would pass it straight through.
+    assert.deepEqual(
+      findUnregisterableSecretValues([
+        { name: 'MULTILINE_SECRET', value: '[{"clerkUserId":"u","actor":"Quinn"}]\n' },
+      ]),
+      ['MULTILINE_SECRET']
+    );
+  });
+
+  it('flags a secret whose value contains a carriage return', () => {
+    assert.deepEqual(
+      findUnregisterableSecretValues([{ name: 'CR_SECRET', value: 'a\rb' }]),
+      ['CR_SECRET']
+    );
   });
 
   it('flags a secret whose value is missing entirely', () => {
-    assert.deepEqual(findEmptySecretValues([{ name: 'GONE_SECRET' }]), ['GONE_SECRET']);
+    assert.deepEqual(findUnregisterableSecretValues([{ name: 'GONE_SECRET' }]), ['GONE_SECRET']);
   });
 
   it('keeps the names only, never the values', () => {
-    const names = findEmptySecretValues([
+    const names = findUnregisterableSecretValues([
       { name: 'BLANK_SECRET', value: '' },
       { name: 'KEPT_SECRET', value: 'kept' },
     ]);
