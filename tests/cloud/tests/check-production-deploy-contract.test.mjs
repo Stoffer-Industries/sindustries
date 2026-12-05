@@ -684,3 +684,93 @@ test('a production workflow whose verifier has no if-condition fails', async () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------- the platform schema migration step -------------------------
+
+const MIGRATION_STEP_MARKER = '      - name: Run the platform schema migrations';
+
+/**
+ * The production workflow's schema-migration step, and the text with it
+ * removed.
+ *
+ * @param {string} text
+ * @returns {{start: number, end: number, block: string, without: string}}
+ */
+function migrationStep(text) {
+  const start = text.indexOf(MIGRATION_STEP_MARKER);
+  if (start === -1) return { start: -1, end: -1, block: '', without: text };
+  const next = text.indexOf('\n      - name:', start + MIGRATION_STEP_MARKER.length);
+  const end = next === -1 ? text.length : next + 1;
+  return {
+    start,
+    end,
+    block: text.slice(start, end),
+    without: text.slice(0, start) + text.slice(end),
+  };
+}
+
+test('a production workflow that drops the platform schema migration step fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+      const { start, without } = migrationStep(text);
+      if (start === -1) return text;
+      return without;
+    });
+    await expectRejected(root, 'does not run the platform schema migrations');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow that runs the schema migrations after the deploy fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+      const { start, block, without } = migrationStep(text);
+      if (start === -1) return text;
+      const anchor = '      - name: Smoke check (production API hostnames)';
+      return without.replace(anchor, block + anchor);
+    });
+    await expectRejected(root, 'runs the platform schema migrations AFTER the canary deploy');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose migration step drops a database source fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+      const { start, end } = migrationStep(text);
+      if (start === -1) return text;
+      const head = text.slice(0, start);
+      const tail = text.slice(start, end).replace(
+        '          PRODUCTION_BUDGET_API_DATABASE_URL: ${{ secrets.PRODUCTION_BUDGET_API_DATABASE_URL }}\n',
+        '',
+      );
+      return head + tail;
+    });
+    await expectRejected(
+      root,
+      'the platform schema migration step does not pass PRODUCTION_BUDGET_API_DATABASE_URL',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a shared platform config that defines a Fly release command fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, 'infra/cloud/fly/platform.fly.toml', (text) =>
+      text.replace(
+        "[deploy]\n  strategy = 'canary'\n",
+        "[deploy]\n  strategy = 'canary'\n  release_command = 'npm run prisma:migrate:platform'\n",
+      ),
+    );
+    await expectRejected(root, 'defines a Fly release command');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

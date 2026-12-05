@@ -24,7 +24,7 @@ infra/cloud/
 │   ├── platform-environments.mjs # environment manifest (staging/production) + separation guards
 │   ├── platform-services.mjs   # service registry + env mapping (single source of truth)
 │   ├── platform-supervisor.mjs # entrypoint: spawns the children + the router
-│   ├── platform-migrate.mjs    # release_command: the three per-service migrations
+│   ├── platform-migrate.mjs    # the three per-service migrations (run by the deploy workflow, before flyctl deploy)
 │   ├── nginx.conf.template     # in-container Host router template
 │   └── tests/                  # supervisor unit tests
 ├── env/                        # Env-var contracts (no live values — owner-supplied)

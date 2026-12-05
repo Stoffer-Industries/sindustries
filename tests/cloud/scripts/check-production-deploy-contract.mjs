@@ -70,7 +70,7 @@ const HEALTH_PATH = '/health';
 // The topology the production platform overlay must NOT be able to
 // redefine. The renderer refuses these too; this check proves the
 // overlay has not started trying.
-const TOPOLOGY_KEYS = ['[processes]', '[http_service]', '[[vm]]', '[build]', 'release_command'];
+const TOPOLOGY_KEYS = ['[processes]', '[http_service]', '[[vm]]', '[build]'];
 
 const errors = [];
 
@@ -555,6 +555,12 @@ async function checkRenderedTopology(manifest) {
         'expected exactly 1 — the platform is one app, one process group',
     );
   }
+  if (/^\s*release_command\s*=/m.test(rendered)) {
+    fail(
+      'the rendered production platform config carries a Fly release command — ' +
+        'the platform migrations run from the deploy workflow, before "flyctl deploy"',
+    );
+  }
   const env = readEnvTable(rendered);
   for (const [key, value] of Object.entries(env)) {
     if (key.endsWith('CORS_ALLOWED_ORIGINS') && value.includes('staging')) {
@@ -747,10 +753,18 @@ function checkPlatformWorkflow(manifest, matrix) {
     fail(`${PLATFORM_WORKFLOW_PATH}: does not provision with "--environment production"`);
   }
 
-  // Every manifest source name must be carried by the workflow, and the
-  // workflow must not carry a source name the manifest does not know.
+  // Every manifest source name must be carried by the PROVISION step, and
+  // the workflow must not carry a source name the manifest does not know.
   // The names are read from the steps' `env:` blocks: a source name
   // mentioned only in a COMMENT is not a source the workflow carries.
+  //
+  // The provision step is where they must appear: it is the step that
+  // hands the sources to the provisioner, and therefore the step that
+  // registers them with Fly. A source declared only on some other step —
+  // the schema-migration step, the approval-credential verifier — would
+  // never reach the provisioner, so the union across all steps is not
+  // enough: it would let the workflow drop a source from the step that
+  // actually uses it.
   //
   // `allSourceNames` — not `sourceNames` — is the set here, because the
   // approval-credential sources live in the manifest's
@@ -761,7 +775,12 @@ function checkPlatformWorkflow(manifest, matrix) {
   // one-actor credential set and wipe every agent registration.
   const sourceNames = manifest.allSourceNames;
   const steps = readSteps(text);
-  const declaredNames = new Set(steps.flatMap((step) => stepEnvNames(step.text)));
+  const provisionStep = steps.find((step) =>
+    step.text.includes('platform-provision-secrets.mjs'),
+  );
+  const declaredNames = new Set(
+    provisionStep ? stepEnvNames(provisionStep.text) : [],
+  );
   for (const name of sourceNames) {
     if (!declaredNames.has(name)) {
       fail(`${PLATFORM_WORKFLOW_PATH}: does not provide the source "${name}"`);
@@ -870,6 +889,7 @@ function checkPlatformWorkflow(manifest, matrix) {
   checkFlyOrgRequired(text, PLATFORM_WORKFLOW_PATH, manifest.environment.flyOrgVariable);
   checkApprovalCredentialContract(manifest, steps);
   checkApprovalCredentialVerifierCondition(steps);
+  checkPlatformMigrationStep(steps);
 }
 
 /**
@@ -1053,6 +1073,98 @@ function stepIfCondition(stepText) {
 }
 
 /**
+ * The platform schema migrations must run from the deploy workflow, and
+ * the platform Fly config must carry NO release command.
+ *
+ * A Fly release command is judged by ONE machine-level exit field, on a
+ * machine Fly destroys as soon as the command completes. On 2026-12-05
+ * that field read -1 while the guest exit code was 0 and all three
+ * schemas had migrated, so flyctl aborted a deploy whose migrations had
+ * already succeeded (design:
+ * docs/specs/platform-migrations-in-deploy-workflow-tech-design.md).
+ *
+ * The migration therefore runs as an explicit workflow step, BEFORE
+ * `flyctl deploy`, so the runner observes the migration's own exit
+ * status and the app stays on the old version when it fails.
+ *
+ * @param {{name: string, text: string}[]} steps
+ */
+function checkPlatformMigrationStep(steps) {
+  const migrationIndex = steps.findIndex((step) =>
+    step.text.includes('prisma:migrate:platform'),
+  );
+  const deployIndex = steps.findIndex((step) => step.text.includes('flyctl deploy'));
+
+  if (migrationIndex === -1) {
+    fail(
+      PLATFORM_WORKFLOW_PATH +
+        ': does not run the platform schema migrations (prisma:migrate:platform) — ' +
+        'the platform Fly config carries no release command, so a deploy that skips ' +
+        'this step would apply no migration at all',
+    );
+    return;
+  }
+  if (deployIndex !== -1 && migrationIndex > deployIndex) {
+    fail(
+      PLATFORM_WORKFLOW_PATH +
+        ': runs the platform schema migrations AFTER the canary deploy — the ' +
+        'migrations must apply before the new version starts serving',
+    );
+  }
+
+  const migrationStep = steps[migrationIndex];
+  if (!migrationStep.text.includes('--environment production')) {
+    fail(
+      PLATFORM_WORKFLOW_PATH +
+        ': the platform schema migration step does not select the production ' +
+        'environment — the source DSNs would be resolved against another manifest',
+    );
+  }
+  for (const source of [
+    'PRODUCTION_TASKS_API_DATABASE_URL',
+    'PRODUCTION_BUDGET_API_DATABASE_URL',
+    'PRODUCTION_CONTENT_SCHEDULER_API_DATABASE_URL',
+  ]) {
+    if (!migrationStep.text.includes(source)) {
+      fail(
+        PLATFORM_WORKFLOW_PATH +
+          ': the platform schema migration step does not pass ' +
+          source +
+          ' — the migration would run without a database to migrate',
+      );
+    }
+  }
+}
+
+/**
+ * Neither the shared platform config nor the production overlay may
+ * define a Fly release command.
+ *
+ * The migrations run from the deploy workflow (see
+ * checkPlatformMigrationStep), so a release command left in the shared
+ * config would put the platform back on the fragile path — and silently:
+ * the deploy would still succeed, and the failure would come back later
+ * as an aborted deploy whose migrations had already applied.
+ */
+function checkNoFlyReleaseCommand() {
+  const shared = readText(PLATFORM_SHARED_PATH);
+  if (shared !== null && /^\s*release_command\s*=/m.test(shared)) {
+    fail(
+      PLATFORM_SHARED_PATH +
+        ': defines a Fly release command — the platform migrations run from ' +
+        'the deploy workflow, before "flyctl deploy"',
+    );
+  }
+  const overlay = readText(PLATFORM_OVERLAY_PATH);
+  if (overlay !== null && /^\s*release_command\s*=/m.test(overlay)) {
+    fail(
+      PLATFORM_OVERLAY_PATH +
+        ': defines a Fly release command — the overlay owns environment values only',
+    );
+  }
+}
+
+/**
  * The jobs of a workflow file, read line-wise.
  *
  * The checker is pure Node with no deps, so the YAML is read the way
@@ -1207,6 +1319,7 @@ async function main() {
 
   checkMatrixAgreement(matrix, manifest);
   checkOverlayAgreement(manifest);
+  checkNoFlyReleaseCommand();
   checkProbeCadence(manifest);
   await checkRenderedTopology(manifest);
   checkPlatformWorkflow(manifest, matrix);

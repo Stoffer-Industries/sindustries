@@ -46,11 +46,23 @@
 #
 # MIGRATIONS
 # ----------
-# The app has one release_command, but three schemas. `prisma:migrate:platform`
-# chains the three per-service migrations, each with its own DATABASE_URL
-# sourced from the app-level PLATFORM_* secret. Fly runs release_command
-# directly (not through a shell), so the chain must live in an npm script —
-# which npm does run through a shell.
+# The platform has three schemas and NO Fly release command. The schema
+# migrations run as an explicit step in the deploy workflows, BEFORE
+# `flyctl deploy`, so the runner observes the migration's own exit status.
+#
+# `prisma:migrate:platform` chains the three per-service migrations, each
+# with its own DATABASE_URL sourced from the app-level PLATFORM_* secret.
+# The deploy workflows pass the GitHub Environment's source DSNs and the
+# provisioner derives the same schema-qualified PLATFORM_* values from
+# them (one Neon database, three schemas), so the migration and the
+# running app always point at the same database AND the same schema.
+#
+# The release-command path was removed because Fly judges a release
+# command by ONE machine-level exit field, on a machine it destroys as
+# soon as the command completes. On 2026-12-05 that field read -1 while
+# the guest exit code was 0 and all three schemas had migrated, so flyctl
+# aborted a deploy whose migrations had already succeeded. Design:
+# docs/specs/platform-migrations-in-deploy-workflow-tech-design.md
 #
 # SHARED FATE — read docs/systems/cloud-platform.md §"Shared-fate topology
 # (staging)" and docs/runbooks/platform-consolidation-rollback.md before
@@ -154,7 +166,3 @@ kill_timeout = '30s'
 
 [deploy]
   strategy = 'canary'
-  # Fly executes release_command directly, not through a shell. The npm
-  # script it points at chains the three per-service migrations, each with
-  # its own DATABASE_URL (see infra/cloud/platform/platform-migrate.mjs).
-  release_command = 'npm run prisma:migrate:platform'

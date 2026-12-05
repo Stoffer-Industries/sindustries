@@ -393,6 +393,22 @@ unticked.
 | Service registry + env mapping | `infra/cloud/platform/platform-services.mjs` |
 | Router template / runtime config | `infra/cloud/platform/nginx.conf.template` → `/tmp/sindustries-platform/nginx.conf` |
 | Migration chain | `infra/cloud/platform/platform-migrate.mjs` |
+
+### A schema migration is not undone by a code rollback
+
+The platform schema migrations run as an explicit step in the deploy
+workflow, BEFORE `flyctl deploy`, and not from a Fly release command
+(design: `docs/specs/platform-migrations-in-deploy-workflow-tech-design.md`).
+The ORDERING is unchanged from the release-command era — the schema
+advances while the old version still serves — so rolling the CODE back
+does not roll the SCHEMA back. Prisma migrations are forward-only:
+reverting the app does not revert the tables, and the old code may no
+longer match the schema it now reads.
+
+To undo a schema change, write the inverse migration explicitly. Do not
+rely on a code rollback for it. If the migration itself failed, the deploy
+never started (`flyctl deploy` is a later step), so the running app is
+still the previous version against the previous schema.
 | Image | `infra/cloud/docker/platform.Dockerfile` |
 | Fly app spec | `infra/cloud/fly/platform.fly.toml` |
 | Deploy workflow | `.github/workflows/deploy-staging-platform.yml` |

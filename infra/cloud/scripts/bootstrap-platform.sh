@@ -623,18 +623,20 @@ if [[ "$RUN_MIGRATIONS" -eq 1 ]]; then
     fail "the $ENVIRONMENT schema migrations are opt-in: set $MIGRATIONS_GATE_VARIABLE=true. Migrations change the database, so they carry their own gate." 1
   fi
   confirm "Apply the platform Prisma migrations (tasks-api, budget-api, content-scheduler schemas)?"
-  # The platform's release_command runs the same chain on every deploy
-  # (infra/cloud/platform/platform-migrate.mjs), so this step is a
-  # convenience for an operator who wants the schemas applied before the
-  # first deploy. It reads the three PLATFORM_*_DATABASE_URL values.
-  tasks_source_name="$(fact sourceNames.tasksDatabaseUrl)"
-  budget_source_name="$(fact sourceNames.budgetDatabaseUrl)"
-  scheduler_source_name="$(fact sourceNames.contentSchedulerDatabaseUrl)"
-  export PLATFORM_TASKS_API_DATABASE_URL="${!tasks_source_name:-}"
-  export PLATFORM_BUDGET_API_DATABASE_URL="${!budget_source_name:-}"
-  export PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL="${!scheduler_source_name:-}"
+  # The deploy workflow runs the same chain on every deploy, from its own
+  # step BEFORE 'flyctl deploy' (infra/cloud/platform/platform-migrate.mjs),
+  # so this step is a convenience for an operator who wants the schemas
+  # applied before the first deploy.
+  #
+  # It resolves the three SOURCE DSNs the same way the deploy workflow
+  # does: the source secrets are raw libpq URLs with no schema parameter,
+  # and the migration derives the schema-qualified PLATFORM_* value from
+  # them through the provisioner's own payload builder. Passing a source
+  # DSN through un-derived would migrate the 'public' schema instead of
+  # the service's own schema.
   cd "$REPO_ROOT"
   node infra/cloud/platform/platform-migrate.mjs \
+    --environment "$ENVIRONMENT" \
     || fail "platform migrations failed" 3
   ok "migrations applied"
 fi

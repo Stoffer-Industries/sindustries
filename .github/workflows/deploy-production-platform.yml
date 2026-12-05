@@ -255,6 +255,36 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
+      # The platform schema migrations run HERE, not in a Fly release
+      # command. Fly judges a release command by ONE machine-level exit
+      # field, on a machine it destroys as soon as the command completes.
+      # On 2026-12-05 that field read -1 while the guest exit code was 0
+      # and all three schemas had migrated, so flyctl aborted a deploy
+      # whose migrations had already succeeded. The runner observes the
+      # migration's own exit status, so the verdict and the migration are
+      # the same fact (design:
+      # docs/specs/platform-migrations-in-deploy-workflow-tech-design.md).
+      #
+      # The DSNs are the GitHub Environment's SOURCE values — the same
+      # values the provision step above registers with Fly. The migration
+      # derives the schema-qualified PLATFORM_* URLs from them through the
+      # provisioner's own payload builder, so the schema the migration
+      # targets is exactly the schema the app was provisioned with. No new
+      # secret is needed and no secret value leaves the runner.
+      #
+      # Fail closed: if the migration fails, this step fails and
+      # 'flyctl deploy' never starts, so the app stays on the old version.
+      - name: Run the platform schema migrations
+        if: steps.deploy.outputs.enabled == 'true' && steps.provision.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run prisma:migrate:platform -- --environment production
+        env:
+          PRODUCTION_TASKS_API_DATABASE_URL: ${{ secrets.PRODUCTION_TASKS_API_DATABASE_URL }}
+          PRODUCTION_BUDGET_API_DATABASE_URL: ${{ secrets.PRODUCTION_BUDGET_API_DATABASE_URL }}
+          PRODUCTION_CONTENT_SCHEDULER_API_DATABASE_URL: ${{ secrets.PRODUCTION_CONTENT_SCHEDULER_API_DATABASE_URL }}
+
       # The app name is passed EXPLICITLY as well as carried by the
       # rendered config. The renderer refuses an overlay that names
       # another environment's app, and the drift check binds the overlay

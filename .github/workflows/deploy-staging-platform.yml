@@ -183,6 +183,39 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
+      # The platform schema migrations run HERE, not in a Fly release
+      # command. Fly judges a release command by ONE machine-level exit
+      # field, on a machine it destroys as soon as the command completes.
+      # On 2026-12-05 that field read -1 while the guest exit code was 0
+      # and all three schemas had migrated, so flyctl aborted a deploy
+      # whose migrations had already succeeded. The runner observes the
+      # migration's own exit status, so the verdict and the migration are
+      # the same fact (design:
+      # docs/specs/platform-migrations-in-deploy-workflow-tech-design.md).
+      #
+      # The DSNs are the staging GitHub Environment's SOURCE values — the
+      # same values the provision step above registers with Fly. The
+      # migration derives the schema-qualified PLATFORM_* URLs from them
+      # through the provisioner's own payload builder, so the schema the
+      # migration targets is exactly the schema the app was provisioned
+      # with. The content-scheduler source is optional on staging: when it
+      # is absent the provisioner derives that schema from the tasks-api
+      # DSN, and the migration gets the same derivation.
+      #
+      # Fail closed: if the migration fails, this step fails and
+      # 'flyctl deploy' never starts, so the app stays on the old version.
+      - name: Run the platform schema migrations
+        if: steps.deploy.outputs.enabled == 'true'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run prisma:migrate:platform -- --environment staging
+        env:
+          STAGING_TASKS_API_DATABASE_URL: ${{ secrets.STAGING_TASKS_API_DATABASE_URL }}
+          STAGING_BUDGET_API_DATABASE_URL: ${{ secrets.STAGING_BUDGET_API_DATABASE_URL }}
+          STAGING_CONTENT_SCHEDULER_API_DATABASE_URL: ${{ secrets.STAGING_CONTENT_SCHEDULER_API_DATABASE_URL }}
+
       - name: Deploy (canary)
         if: steps.deploy.outputs.enabled == 'true'
         working-directory: .

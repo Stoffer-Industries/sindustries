@@ -1096,6 +1096,8 @@ jobs:
       # cadence is strictly tighter than the staging daily cadence.
       - name: Run production Fly overlay render tests
         run: node --test infra/cloud/platform/tests/render-fly-config.test.mjs
+      - name: Unit tests for the platform migration database resolution
+        run: node --test infra/cloud/platform/tests/platform-migrate.test.mjs
 
       - name: Run platform cutover order and deploy gate tests
         run: node --test infra/cloud/platform/tests/platform-cutover-order.test.mjs
