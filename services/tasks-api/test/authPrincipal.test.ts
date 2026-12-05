@@ -119,10 +119,9 @@ describe('GET /api/v1/auth/principal', () => {
   });
 
   it('maps a verified allowlisted Clerk subject to its Tasks actor', async () => {
-    verifyTokenMock.mockResolvedValue({
-      data: { sub: 'user_tom', iss: 'https://clerk.example.test' },
-      errors: undefined
-    });
+    // The public @clerk/backend verifyToken export resolves to the claims
+    // directly (invalid tokens reject); this is the production return shape.
+    verifyTokenMock.mockResolvedValue({ sub: 'user_tom', iss: 'https://clerk.example.test' });
     const res = await request(createApp())
       .get('/api/v1/auth/principal')
       .set('Authorization', 'Bearer clerk-session-jwt');
