@@ -74,10 +74,11 @@
  * task 219fb673.
  *
  * Every database source below MUST be a write-capable DSN. The platform
- * runs `prisma migrate deploy` in its `release_command` and the services
- * write normally, so a read-only role cannot satisfy the contract: the
- * first deploy would fail in the release/migration phase, and even with
- * migrations skipped the service could not perform a normal write.
+ * runs `prisma migrate deploy` from the deploy workflow, before
+ * `flyctl deploy`, and the services write normally, so a read-only role
+ * cannot satisfy the contract: the first deploy would fail in the
+ * migration phase, and even with migrations skipped the service could not
+ * perform a normal write.
  *
  * That rules out the database drill's `TASKS_API_SOURCE_DSN` and
  * `CONTENT_SCHEDULER_API_SOURCE_DSN`: those are the drill's READ-ONLY source DSNs
@@ -1044,7 +1045,7 @@ export function main(argv = process.argv.slice(2), overrides = {}) {
         `Register them on the ${environment.githubEnvironment} GitHub environment ` +
         `(Settings > Environments > ${environment.githubEnvironment} > Environment secrets). ` +
         `The database sources (${requiredDatabaseSourceNames(environment).join(', ')}) must be WRITE-CAPABLE: the platform runs ` +
-        'prisma migrate deploy in its release command and the services write normally. The database drill\'s ' +
+        'prisma migrate deploy from the deploy workflow and the services write normally. The database drill\'s ' +
         'read-only source DSNs (TASKS_API_SOURCE_DSN, CONTENT_SCHEDULER_API_SOURCE_DSN) are not valid sources for this app.'
     );
     return 1;

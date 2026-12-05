@@ -388,9 +388,9 @@ preflight from the wrong origin.
 
 **Every database source is write-capable, and the script fails closed
 without one.** The platform runs `prisma migrate deploy` in its
-`release_command` and the services write normally, so a read-only role
+deploy workflow and the services write normally, so a read-only role
 cannot satisfy the contract: the first deploy would fail in the
-release/migration phase, and even with migrations skipped the service
+migration phase, and even with migrations skipped the service
 could not perform a normal write. The database drill's `TASKS_API_SOURCE_DSN`
 and `BUDGET_API_SOURCE_DSN` are read-only BY CONTRACT — they exist so the
 drill can dump a source database

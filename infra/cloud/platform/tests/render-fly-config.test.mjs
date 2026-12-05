@@ -471,9 +471,15 @@ describe('the rendered production platform config', () => {
     assert.match(rendered, /platform = 'node infra\/cloud\/platform\/platform-supervisor\.mjs'/);
   });
 
-  it('keeps the shared image, migration chain and canary strategy', () => {
+  it('keeps the shared image and canary strategy, and carries NO release command', () => {
     const shared = read(PLATFORM_SHARED);
-    assert.equal(valueOf(rendered, 'release_command'), valueOf(shared, 'release_command'));
+    // The platform migrations run from the deploy workflow, before
+    // 'flyctl deploy', and NOT from a Fly release command (task 3c004590).
+    // The renderer copies the shared [deploy] table verbatim, so the shared
+    // file is the only place a release command could come from: if it
+    // carries none, neither can the rendered config.
+    assert.equal(valueOf(shared, 'release_command'), null);
+    assert.equal(valueOf(rendered, 'release_command'), null);
     assert.match(rendered, /strategy = 'canary'/);
     assert.match(rendered, /dockerfile = '\.\.\/docker\/platform\.Dockerfile'/);
     assert.match(rendered, /context = '\.\.\/\.\.\/\.\.'/);

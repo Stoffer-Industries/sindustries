@@ -8,7 +8,7 @@
  *   - `platform-supervisor.mjs` — builds each child's environment and
  *     spawns it inside the one Machine.
  *   - `platform-migrate.mjs`   — runs the per-service Prisma migrations
- *     from the app's single `release_command`.
+ *     from the deploy workflow, before `flyctl deploy`.
  *
  * They MUST agree on the secret names, so the mapping lives here once
  * rather than being duplicated in both.
@@ -244,10 +244,11 @@ export const ROUTER = {
 };
 
 /**
- * Per-service Prisma migrations, run from the app's single
- * `release_command`. The three schemas are independent, so the order is a
- * convention (tasks-api first, matching today's deploy order), not a
- * correctness requirement.
+ * Per-service Prisma migrations, run from the deploy workflow BEFORE
+ * `flyctl deploy` (the platform Fly config carries no release command).
+ * The three schemas are independent, so the order is a convention
+ * (tasks-api first, matching today's deploy order), not a correctness
+ * requirement.
  */
 export const MIGRATION_STEPS = [
   { workspace: 'services/tasks-api', databaseUrlSource: 'PLATFORM_TASKS_API_DATABASE_URL' },
