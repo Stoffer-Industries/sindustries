@@ -563,9 +563,10 @@ describe('findUnregisterableSecretValues', () => {
   });
 
   it('flags a secret whose value contains a newline', () => {
-    // A newline inside a value splits the flyctl argv into a bare token, which
-    // flyctl reads as a secret name and tries to read from stdin. The value is
-    // not empty, so an emptiness check alone would pass it straight through.
+    // A newline does NOT split the flyctl argv in this spawn path (Node hands
+    // each array element to the child as one argv entry, never re-splitting
+    // on whitespace); this is orthogonal hardening, not a fix for the
+    // 2026-11-26 incident, whose real mechanism is the exact "-" value below.
     assert.deepEqual(
       findUnregisterableSecretValues([
         { name: 'MULTILINE_SECRET', value: '[{"clerkUserId":"u","actor":"Quinn"}]\n' },
@@ -578,6 +579,23 @@ describe('findUnregisterableSecretValues', () => {
     assert.deepEqual(
       findUnregisterableSecretValues([{ name: 'CR_SECRET', value: 'a\rb' }]),
       ['CR_SECRET']
+    );
+  });
+
+  it('flags a secret whose value is exactly a single dash (flyctl stdin sentinel)', () => {
+    // This is the actual mechanism behind the 2026-11-26 production failure
+    // (CI run 45803067694, job 139853820127): flyctl's secrets-set command
+    // reads a value of exactly "-" as "take this value from stdin" and aborts
+    // the whole payload when stdin is not a pipe, as it is not in CI.
+    assert.deepEqual(findUnregisterableSecretValues([{ name: 'DASH_SECRET', value: '-' }]), [
+      'DASH_SECRET',
+    ]);
+  });
+
+  it('does not flag a value that merely contains a dash', () => {
+    assert.deepEqual(
+      findUnregisterableSecretValues([{ name: 'HYPHEN_SECRET', value: 'abc-def' }]),
+      []
     );
   });
 
@@ -641,6 +659,39 @@ describe('applySecrets', () => {
     assert.equal(calls.length, 0, 'flyctl must not be called with an empty value in the payload');
     assert.match(errors.join('\n'), /BLANK_SECRET/);
     assert.ok(!errors.join('\n').includes('a-value'), 'the error must not leak a secret value');
+  });
+
+  it('refuses to call flyctl when a secret value contains a newline or carriage return', () => {
+    const { io, calls, errors } = stubIo({ registered: ['SET_SECRET'] });
+    const status = applySecrets(
+      'app-test',
+      [
+        { name: 'SET_SECRET', value: 'a-value' },
+        { name: 'MULTILINE_SECRET', value: 'line1\nline2' },
+      ],
+      io
+    );
+    assert.equal(status, 1);
+    assert.equal(calls.length, 0, 'flyctl must not be called with a newline-bearing value in the payload');
+    assert.match(errors.join('\n'), /MULTILINE_SECRET/);
+  });
+
+  it('refuses to call flyctl when a secret value is exactly "-" (flyctl stdin sentinel)', () => {
+    // This reproduces the 2026-11-26 production failure mechanism: flyctl
+    // reads a bare "-" as "read this value from stdin" and aborts the whole
+    // payload. The guard must catch it before flyctl is ever invoked.
+    const { io, calls, errors } = stubIo({ registered: ['SET_SECRET'] });
+    const status = applySecrets(
+      'app-test',
+      [
+        { name: 'SET_SECRET', value: 'a-value' },
+        { name: 'DASH_SECRET', value: '-' },
+      ],
+      io
+    );
+    assert.equal(status, 1);
+    assert.equal(calls.length, 0, 'flyctl must not be called with a "-" value in the payload');
+    assert.match(errors.join('\n'), /DASH_SECRET/);
   });
 
   it('registers the payload and reads it back when every value is set', () => {
