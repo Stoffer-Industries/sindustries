@@ -21,9 +21,12 @@ import {
   DEFAULT_CONTENT_SCHEDULER_API_BASE_URL,
   SOURCE_NAMES,
   appExists,
+  applySecrets,
   buildPlatformSecretPayload,
   buildServiceCredentials,
+  createIo,
   deriveDatabaseUrl,
+  findEmptySecretValues,
   parseLabeledEntries,
   pickRedisUrl,
 } from '../platform-provision-secrets.mjs';
@@ -536,5 +539,105 @@ describe('appExists', () => {
       errorLog: () => {},
     };
     assert.equal(appExists('sindustries-platform-staging', io), false);
+  });
+});
+
+
+describe('findEmptySecretValues', () => {
+  it('returns nothing when every value is set', () => {
+    assert.deepEqual(
+      findEmptySecretValues([
+        { name: 'A_SECRET', value: 'a-value' },
+        { name: 'B_SECRET', value: 'b-value' },
+      ]),
+      []
+    );
+  });
+
+  it('flags a secret whose value is an empty string', () => {
+    assert.deepEqual(findEmptySecretValues([{ name: 'BLANK_SECRET', value: '' }]), ['BLANK_SECRET']);
+  });
+
+  it('flags a secret whose value is only whitespace', () => {
+    assert.deepEqual(findEmptySecretValues([{ name: 'PAD_SECRET', value: '   ' }]), ['PAD_SECRET']);
+  });
+
+  it('flags a secret whose value is missing entirely', () => {
+    assert.deepEqual(findEmptySecretValues([{ name: 'GONE_SECRET' }]), ['GONE_SECRET']);
+  });
+
+  it('keeps the names only, never the values', () => {
+    const names = findEmptySecretValues([
+      { name: 'BLANK_SECRET', value: '' },
+      { name: 'KEPT_SECRET', value: 'kept' },
+    ]);
+    assert.deepEqual(names, ['BLANK_SECRET']);
+    assert.ok(!names.join(' ').includes('kept'));
+  });
+});
+
+describe('applySecrets', () => {
+  /**
+   * A stub io that records the flyctl calls it is handed.
+   *
+   * @param {{registered?: string[], setStatus?: number}} [options]
+   * @returns {{io: object, calls: {args: string[]}[], errors: string[]}}
+   */
+  function stubIo(options = {}) {
+    const { registered = [], setStatus = 0 } = options;
+    const calls = [];
+    const errors = [];
+    const io = createIo({
+      spawn: (cmd, args) => {
+        calls.push({ cmd, args });
+        if (args[0] === 'secrets' && args[1] === 'list') {
+          return {
+            status: 0,
+            stdout: JSON.stringify(registered.map((Name) => ({ Name }))),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'secrets' && args[1] === 'set') {
+          return { status: setStatus, stdout: '', stderr: setStatus === 0 ? '' : 'boom' };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      log: () => {},
+      errorLog: (message) => errors.push(message),
+    });
+    return { io, calls, errors };
+  }
+
+  it('refuses to call flyctl when a secret value is empty', () => {
+    const { io, calls, errors } = stubIo({ registered: ['SET_SECRET'] });
+    const status = applySecrets(
+      'app-test',
+      [
+        { name: 'SET_SECRET', value: 'a-value' },
+        { name: 'BLANK_SECRET', value: '' },
+      ],
+      io
+    );
+    assert.equal(status, 1);
+    assert.equal(calls.length, 0, 'flyctl must not be called with an empty value in the payload');
+    assert.match(errors.join('\n'), /BLANK_SECRET/);
+    assert.ok(!errors.join('\n').includes('a-value'), 'the error must not leak a secret value');
+  });
+
+  it('registers the payload and reads it back when every value is set', () => {
+    const { io, calls } = stubIo({ registered: ['SET_SECRET', 'OTHER_SECRET'] });
+    const status = applySecrets(
+      'app-test',
+      [
+        { name: 'SET_SECRET', value: 'a-value' },
+        { name: 'OTHER_SECRET', value: 'b-value' },
+      ],
+      io
+    );
+    assert.equal(status, 0);
+    const setCall = calls.find((call) => call.args[1] === 'set');
+    assert.ok(setCall, 'flyctl secrets set must be called');
+    assert.ok(setCall.args.includes('SET_SECRET=a-value'));
+    assert.ok(setCall.args.includes('OTHER_SECRET=b-value'));
   });
 });
