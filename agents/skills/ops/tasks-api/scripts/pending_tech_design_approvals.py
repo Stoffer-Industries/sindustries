@@ -27,6 +27,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Bootstrap `agents.lib` so `from agents.lib.tasks_api_auth import ...` works
+# under plain `python3 <this>.py` invocations, mirroring the pattern used by
+# agents/workflows/feature-task/run.py.
+import sys as _sys
+from pathlib import Path as _p
+_w = next(
+    (a for a in [_p(__file__).resolve().parent, *_p(__file__).resolve().parents]
+     if (a / "agents" / "lib").is_dir()), None)
+if _w is not None and str(_w) not in _sys.path:
+    _sys.path.insert(0, str(_w))
+del _sys, _p, _w
+
+from agents.lib.tasks_api_auth import auth_headers
+
 DEFAULT_BASE_URL_ENV = "TASKS_API_BASE_URL"
 DEFAULT_PAGE_SIZE = 100
 # Single source of truth for "still in flight". An empty status list means NO
@@ -39,7 +53,11 @@ ACTIVE_STATUSES = ("open", "ready", "doing", "acceptance")
 def api_request(method: str, base_url: str, path: str, payload=None) -> dict:
     url = f"{base_url.rstrip('/')}{path}"
     data = None
-    headers = {"content-type": "application/json"}
+    # The Tasks API is Clerk-gated: every endpoint answers an unauthenticated
+    # request with 401 AUTH_REQUIRED. This script carried its own urllib copy
+    # that fixed the proxy problem but never sent the credential, so the
+    # pending-tech-design queue returned 401 instead of a task list.
+    headers = auth_headers()
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
 

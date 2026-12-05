@@ -25,6 +25,7 @@ if _w is not None and str(_w) not in _sys.path:
 del _sys, _p, _w
 
 from agents.lib import safe_popen, safe_run
+from agents.lib.tasks_api_auth import auth_headers
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 FEATURE_TASK_PIPELINE = SCRIPT_DIR / "feature-task.lobster.yaml"
@@ -139,7 +140,22 @@ def api_get(base_url: str, path: str) -> dict[str, Any]:
     # Confirmed live: every Task Lobsters cron run was still failing here
     # with 502 as of 2026-10-12, well after that earlier fix shipped.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(base_url.rstrip("/") + path, timeout=20) as response:
+    # The Tasks API is Clerk-gated: every endpoint answers an unauthenticated
+    # request with 401 AUTH_REQUIRED, including GET /tasks. This duplicate
+    # implementation sent no Authorization header at all, so the feature-task
+    # Lobster's discover_tasks() failed with 401 and the Lobster could not
+    # list - let alone progress - a single feature or code task.
+    # agents.lib.tasks_api_auth is the single resolution order shared with the
+    # other callers that used to carry their own unauthenticated urllib copy.
+    request = urllib.request.Request(
+        base_url.rstrip("/") + path,
+        headers=auth_headers(
+            agent_id="quinn",
+            extra_env_keys=("QUINN_TASKS_API_APPROVAL_TOKEN",),
+        ),
+        method="GET",
+    )
+    with opener.open(request, timeout=20) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
