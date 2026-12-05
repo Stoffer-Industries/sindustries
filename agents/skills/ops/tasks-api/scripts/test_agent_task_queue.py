@@ -489,6 +489,123 @@ class AgentTaskQueueTest(unittest.TestCase):
         self.assertTrue(queue["queue"][0]["actionable"])
         self.assertFalse(queue["queue"][-1]["actionable"])
 
+    def test_unified_queue_ranks_in_flight_doing_task_above_open_task(self):
+        """Task 9e00abf6 AC3: the status stage decides before the title tiebreak."""
+        items = agent_task_queue.build_unified_queue(
+            [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "title": "💻 Implement reviewed platform readiness probes",
+                    "status": "open",
+                    "priority": "high",
+                    "classification": "ACTIONABLE",
+                },
+                {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "💻 Make the platform provisioner MERGE approval-credential actors",
+                    "status": "doing",
+                    "priority": "high",
+                    "classification": "ACTIONABLE",
+                },
+            ],
+            [],
+            {
+                "authoredPrConflicts": [],
+                "authoredPrFeedback": [],
+                "mergeCandidates": [],
+                "reviewRequests": [],
+                "authoredDraftPrs": [],
+            },
+        )
+        self.assertEqual("22222222-2222-2222-2222-222222222222", items[0]["id"])
+
+    def test_unified_queue_keeps_title_tiebreak_inside_one_status_stage(self):
+        """Task 9e00abf6 AC2: the title/id tiebreak still decides within a stage."""
+        items = agent_task_queue.build_unified_queue(
+            [
+                {
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "title": "Beta",
+                    "status": "doing",
+                    "priority": "high",
+                    "classification": "ACTIONABLE",
+                },
+                {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "Alpha",
+                    "status": "doing",
+                    "priority": "high",
+                    "classification": "ACTIONABLE",
+                },
+            ],
+            [],
+            {
+                "authoredPrConflicts": [],
+                "authoredPrFeedback": [],
+                "mergeCandidates": [],
+                "reviewRequests": [],
+                "authoredDraftPrs": [],
+            },
+        )
+        self.assertEqual(["Alpha", "Beta"], [item["title"] for item in items])
+
+    def test_unified_queue_keeps_priority_ahead_of_status_stage(self):
+        """Task 9e00abf6 AC1: status stage only breaks ties inside a priority tier."""
+        items = agent_task_queue.build_unified_queue(
+            [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "title": "In flight but low priority",
+                    "status": "doing",
+                    "priority": "low",
+                    "classification": "ACTIONABLE",
+                },
+                {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "Not started but urgent",
+                    "status": "open",
+                    "priority": "urgent",
+                    "classification": "ACTIONABLE",
+                },
+            ],
+            [],
+            {
+                "authoredPrConflicts": [],
+                "authoredPrFeedback": [],
+                "mergeCandidates": [],
+                "reviewRequests": [],
+                "authoredDraftPrs": [],
+            },
+        )
+        self.assertEqual("Not started but urgent", items[0]["title"])
+
+    def test_work_queue_prefers_in_flight_task_over_open_task(self):
+        """Task 9e00abf6 AC3 end to end: the served topCandidate is the doing task."""
+        queue = agent_task_queue.build_work_queue(
+            [
+                implementation_task(
+                    id="11111111-1111-1111-1111-111111111111",
+                    title="💻 Implement reviewed platform readiness probes",
+                    status="open",
+                    priority="high",
+                    comments=[],
+                    approvals=[],
+                ),
+                implementation_task(
+                    id="22222222-2222-2222-2222-222222222222",
+                    title="💻 Make the platform provisioner MERGE approval-credential actors",
+                    status="doing",
+                    priority="high",
+                ),
+            ],
+            "Rowan",
+            [],
+        )
+        self.assertEqual(
+            "💻 Make the platform provisioner MERGE approval-credential actors",
+            queue["topCandidate"]["title"],
+        )
+
     def test_review_requests_exclude_self_review(self):
         other = pull_request(
             user={"login": "ivystoffer"},

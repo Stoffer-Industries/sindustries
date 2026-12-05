@@ -112,6 +112,15 @@ QUEUE_KIND_ORDER = {
     "authoredDraftPr": 8,
 }
 TASK_PRIORITY_ORDER = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
+# Status-stage rank used only as a tiebreak inside one priority tier.
+# Without it the unified queue falls through to the title string, so an
+# already in-flight task can be outranked by a brand-new task purely because
+# "Implement" sorts before "Make". In-flight work ranks first; a task that
+# has not started yet ranks last. Unknown statuses keep the neutral rank so
+# the existing ordering is untouched.
+# Spec: brain/tasks/specs/open/agent-task-queue-status-tiebreak-2026-11-24.md
+# (task 9e00abf6, AC1/AC2).
+TASK_STATUS_STAGE_ORDER = {"doing": 0, "acceptance": 1, "ready": 2, "open": 3}
 # Per-call budget for `_gh_api`. Down from `safe_run`'s 25s default; bounded so
 # a single stuck or slow GitHub response can't blow past the heartbeat slot.
 # Cumulative time was the actual hang (12 URLs x 3 calls = 36 sequential ~4s
@@ -1347,10 +1356,12 @@ def build_unified_queue(
         actionable_rank = 0 if item.get("actionable") else 1
         kind_rank = QUEUE_KIND_ORDER.get(str(item.get("kind")), 99)
         task_priority = TASK_PRIORITY_ORDER.get(str(item.get("priority") or "").lower(), 99)
+        status_stage = TASK_STATUS_STAGE_ORDER.get(str(item.get("status") or "").lower(), 99)
         return (
             actionable_rank,
             kind_rank,
             task_priority,
+            status_stage,
             str(item.get("title") or ""),
             str(item.get("id") or item.get("number") or ""),
         )
