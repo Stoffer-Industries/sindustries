@@ -149,10 +149,13 @@ def api_get(base_url: str, path: str) -> dict[str, Any]:
     # other callers that used to carry their own unauthenticated urllib copy.
     request = urllib.request.Request(
         base_url.rstrip("/") + path,
-        headers=auth_headers(
-            agent_id="quinn",
-            extra_env_keys=("QUINN_TASKS_API_APPROVAL_TOKEN",),
-        ),
+        # The discovery read is the feature-task Lobster own operation, so it
+        # acts as the Lobster: FEATURE_TASK_LOBSTER_TOKEN, whose actor is
+        # feature_task_lobster and whose scope is deliberately narrow
+        # (docs/systems/tasks.md). This workflow Rust worker already posts its
+        # comments with that same credential. The per-agent credential (auto
+        # detected from the runtime) and then the generic one remain fallbacks.
+        headers=auth_headers(extra_env_keys=("FEATURE_TASK_LOBSTER_TOKEN",)),
         method="GET",
     )
     with opener.open(request, timeout=20) as response:
