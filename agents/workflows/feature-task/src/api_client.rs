@@ -112,7 +112,25 @@ pub(crate) fn read_envelope() -> Result<Envelope> {
 
 pub(crate) fn api_get<T: for<'de> Deserialize<'de>>(base_url: &str, path: &str) -> Result<T> {
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
-    let value: Value = ureq::get(&url).call()?.into_json()?;
+    // The Tasks API is Clerk-gated: every endpoint, including GET /tasks/:id,
+    // answers an unauthenticated request with 401 AUTH_REQUIRED. This helper
+    // sent no Authorization header at all, so every per-task read in the
+    // Lobster 401-ed and the stage could not touch a single task.
+    //
+    // These reads are the Lobster's OWN operations - loading the task it is
+    // about to work on, and reading the policy it has to satisfy - so the
+    // Lobster service credential is the right one, and it is the narrower of
+    // the two. It is also what the Python half of this stage now uses
+    // (agents/lib/tasks_api_auth.py), so both halves act as the same actor.
+    let token = lobster_service_token().ok_or_else(|| {
+        anyhow!(
+            "FEATURE_TASK_LOBSTER_TOKEN (or TASKS_API_APPROVAL_TOKEN) is required to read the Tasks API"
+        )
+    })?;
+    let value: Value = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()?
+        .into_json()?;
     serde_json::from_value(value.get("data").cloned().unwrap_or(value))
         .context("decode API response")
 }
@@ -496,5 +514,30 @@ mod tests {
             None => std::env::remove_var("TASKS_API_APPROVAL_TOKEN"),
         }
         assert_eq!(token.as_deref(), Some("shared-token"));
+    }
+
+    #[test]
+    fn api_get_requires_a_credential() {
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_lobster = std::env::var_os("FEATURE_TASK_LOBSTER_TOKEN");
+        let previous_shared = std::env::var_os("TASKS_API_APPROVAL_TOKEN");
+        std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN");
+        std::env::remove_var("TASKS_API_APPROVAL_TOKEN");
+
+        let err = api_get::<serde_json::Value>("http://127.0.0.1:1/api/v1", "/tasks")
+            .expect_err("a missing credential must fail before any request is made");
+
+        match previous_lobster {
+            Some(value) => std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", value),
+            None => std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN"),
+        }
+        match previous_shared {
+            Some(value) => std::env::set_var("TASKS_API_APPROVAL_TOKEN", value),
+            None => std::env::remove_var("TASKS_API_APPROVAL_TOKEN"),
+        }
+        assert!(
+            err.to_string().contains("FEATURE_TASK_LOBSTER_TOKEN"),
+            "the error must name the credential it needs, got: {err}"
+        );
     }
 }
