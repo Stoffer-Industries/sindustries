@@ -836,7 +836,47 @@ export function ensureApp(app, org, io = createIo()) {
  * @param {object} [io]
  * @returns {number} exit code
  */
+/**
+ * Find the secrets whose value would be registered as an EMPTY string.
+ *
+ * `flyctl secrets set NAME=` does not mean "register an empty secret" -- it
+ * means "take this secret's value from stdin". In CI, stdin is not a pipe, so
+ * flyctl aborts with "secret <name> expects standard input but none provided"
+ * and rejects the WHOLE payload: one blank value takes down every other
+ * secret in the same call.
+ *
+ * The name is redacted out of flyctl's own error text, which is exactly why
+ * the 2026-11-26 production deploy failure (CI run 45803067694, job
+ * 139853820127) was undiagnosable from the log: the step said
+ * "secret [redacted] expects standard input but none provided" and nothing
+ * said which of the twenty production secrets was blank.
+ *
+ * Only names are returned here. A secret value must never reach a log line.
+ *
+ * @param {{name: string, value: string}[]} secrets
+ * @returns {string[]} names of the secrets whose value is empty
+ */
+export function findEmptySecretValues(secrets) {
+  return (secrets ?? [])
+    .filter((secret) => {
+      const value = secret?.value;
+      if (typeof value !== 'string') return true;
+      return value.trim() === '';
+    })
+    .map((secret) => secret?.name)
+    .filter(Boolean);
+}
+
 export function applySecrets(app, secrets, io = createIo()) {
+  const empty = findEmptySecretValues(secrets);
+  if (empty.length > 0) {
+    io.errorLog(
+      `::error::refusing to register ${empty.length} empty secret(s) on ${app}: ` +
+        `${empty.join(', ')}. flyctl reads \`NAME=\` as "take the value from stdin" ` +
+        'and rejects the whole payload, so the value must be set before the deploy runs.'
+    );
+    return 1;
+  }
   const args = ['secrets', 'set', '--app', app, '--detach'];
   for (const secret of secrets) args.push(`${secret.name}=${secret.value}`);
   io.log(`Registering ${secrets.length} secrets on ${app}`);
