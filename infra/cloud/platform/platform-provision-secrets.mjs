@@ -853,14 +853,31 @@ export function ensureApp(app, org, io = createIo()) {
  *
  * Only names are returned here. A secret value must never reach a log line.
  *
- * A NEWLINE inside a value is the same failure as an empty one at this
- * boundary, and an emptiness check does not catch it. `applySecrets` hands
- * flyctl one argv entry per secret (`NAME=VALUE`) and spawns it with stdin
- * ignored, so a value carrying an embedded newline splits into two argv
- * entries and the second one has no `=` - flyctl reads it as a secret NAME,
- * tries to read its value from stdin, and aborts the WHOLE payload with
- * "secret <name> expects standard input but none provided". The value is not
- * empty in that case, so an emptiness check passes it straight through.
+ * The actual mechanism behind the 2026-11-26 production failure is NOT an
+ * embedded newline splitting the flyctl argv. `applySecrets` spawns flyctl
+ * via Node's `spawnSync` with an argv ARRAY and no shell, and Node hands each
+ * array element to the child as exactly one argv entry -- it never re-splits
+ * on whitespace or newlines. A newline-bearing value therefore arrives as a
+ * single `NAME=line1\nline2` entry whose value part is non-empty, which
+ * flyctl accepts. What flyctl's `ParseKVStringsToMap` (0.4.102,
+ * `internal/cmdutil/flags.go`) actually does is split each argv entry on the
+ * FIRST `=` and read the remainder verbatim as the value -- so `NAME=` gives
+ * an exactly-empty value, never flyctl's own `"-"` stdin sentinel. flyctl
+ * then falls back to stdin ONLY when a secret's value is exactly the single
+ * character `-` (`internal/command/secrets/set.go`), not when it is merely
+ * empty. The failing run's value was `-`, not empty and not newline-bearing.
+ *
+ * So a value is unregisterable here for two independent reasons:
+ *   1. it is empty, whitespace-only, or missing -- flyctl would receive
+ *      `NAME=`, a different but also-broken shape (no value at all to set);
+ *   2. it is exactly the single character `-` -- the real 2026-11-26
+ *      mechanism: flyctl reads that as its own stdin sentinel and aborts the
+ *      whole payload with "secret <name> expects standard input but none
+ *      provided", because CI's stdin is not a pipe.
+ * A newline/CR inside a value is legal for flyctl in this argv-array code
+ * path and is kept here only as orthogonal hardening (a value that round-trips
+ * through a shell or editor should not carry one), not because it reproduces
+ * the production incident.
  *
  * @param {{name: string, value: string}[]} secrets
  * @returns {string[]} names of the secrets that cannot be registered
@@ -871,6 +888,7 @@ export function findUnregisterableSecretValues(secrets) {
       const value = secret?.value;
       if (typeof value !== 'string') return true;
       if (value.trim() === '') return true;
+      if (value === '-') return true;
       return /[\r\n]/.test(value);
     })
     .map((secret) => secret?.name)
@@ -882,10 +900,12 @@ export function applySecrets(app, secrets, io = createIo()) {
   if (unregisterable.length > 0) {
     io.errorLog(
       `::error::refusing to register ${unregisterable.length} unregisterable secret(s) on ${app}: ` +
-        `${unregisterable.join(', ')}. flyctl reads \`NAME=\` as "take the value from stdin" ` +
-        'and rejects the whole payload, so the value must be set before the deploy runs. ' +
-        'A value that is empty, whitespace-only, or that contains a newline all ' +
-        'reach flyctl as an argv it cannot read a value from.'
+        `${unregisterable.join(', ')}. A value that is empty, whitespace-only, or missing ` +
+        'gives flyctl `NAME=` with nothing to set. A value of exactly `-` is read by flyctl as ' +
+        '"take this value from stdin", which aborts the whole payload in CI where stdin is not a ' +
+        'pipe. A value containing a newline or carriage return is refused as hardening, even ' +
+        'though it does not split the argv in this spawn path. The value must be corrected before ' +
+        'the deploy runs.'
     );
     return 1;
   }
