@@ -62,6 +62,12 @@
 //      requests fails.
 //  30. A CI workflow whose production platform caller ignores the
 //      merge gate fails.
+//  31. A production workflow whose verifier if-condition drops the
+//      provision gate fails.
+//  32. A production workflow whose verifier if-condition drops the
+//      deploy gate fails.
+//  33. A production workflow whose verifier has no if-condition at
+//      all fails.
 //
 // Run with: node --test tests/cloud/tests/check-production-deploy-contract.test.mjs
 
@@ -167,6 +173,32 @@ async function expectRejected(root, expected) {
   const result = await runCheck(root);
   assert.equal(result.code, 1, `expected the checker to fail; stderr was:\n${result.stderr}`);
   assert.match(result.stderr, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+}
+
+/**
+ * Rewrite the if-condition of the approval-credential verifier step.
+ *
+ * Several steps in the production workflow share the same gate
+ * condition, so the condition is located inside the verifier step
+ * itself rather than replaced by its first match in the file.
+ *
+ * @param {string} root
+ * @param {string} next
+ */
+function editVerifierCondition(root, next) {
+  edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+    const marker = 'verify-platform-approval-credentials.mjs';
+    const markerIndex = text.indexOf(marker);
+    assert.notEqual(markerIndex, -1, 'the verifier step is missing from the workflow');
+    const stepStart = text.lastIndexOf('\n      - name:', markerIndex);
+    assert.notEqual(stepStart, -1, 'the verifier step has no name line');
+    const head = text.slice(0, stepStart);
+    const step = text.slice(stepStart, markerIndex);
+    const rest = text.slice(markerIndex);
+    const replaced = step.replace(/^ {8}if: .*$/m, next);
+    assert.notEqual(replaced, step, 'the verifier step has no if-condition to edit');
+    return head + replaced + rest;
+  });
 }
 
 test('the real repository tree passes the production deploy contract', async () => {
@@ -618,6 +650,36 @@ test('a CI workflow whose production platform caller ignores the merge gate fail
       ),
     );
     await expectRejected(root, 'does not wait for a green merge gate');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose verifier if-condition drops the provision gate fails', async () => {
+  const root = copyTree();
+  try {
+    editVerifierCondition(root, "        if: steps.deploy.outputs.enabled == 'true'");
+    await expectRejected(root, 'does not require steps.provision.outputs.enabled');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose verifier if-condition drops the deploy gate fails', async () => {
+  const root = copyTree();
+  try {
+    editVerifierCondition(root, "        if: steps.provision.outputs.enabled == 'true'");
+    await expectRejected(root, 'does not require steps.deploy.outputs.enabled');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose verifier has no if-condition fails', async () => {
+  const root = copyTree();
+  try {
+    editVerifierCondition(root, '');
+    await expectRejected(root, 'has no if-condition');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

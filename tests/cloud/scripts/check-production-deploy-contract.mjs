@@ -869,6 +869,7 @@ function checkPlatformWorkflow(manifest, matrix) {
   checkProvisionGateOrdering(text, PLATFORM_WORKFLOW_PATH, manifest.provisionGateVariable);
   checkFlyOrgRequired(text, PLATFORM_WORKFLOW_PATH, manifest.environment.flyOrgVariable);
   checkApprovalCredentialContract(manifest, steps);
+  checkApprovalCredentialVerifierCondition(steps);
 }
 
 /**
@@ -973,6 +974,82 @@ function checkApprovalCredentialContract(manifest, steps) {
       }
     }
   }
+}
+
+/**
+ * The gates the approval-credential verifier is conditioned on.
+ *
+ * The verifier is the only proof that the credentials the deploy
+ * registered still authenticate as their INTENDED actors. It is worth
+ * exactly nothing if it does not run, and a narrowed if-condition is
+ * the quietest possible failure: drop either gate and the verifier
+ * stops executing on the merges that need it, while every other
+ * assertion in this file stays green.
+ *
+ * So the condition must still require BOTH the deploy and the
+ * provision, joined by &&. An || would let the verifier run in a state
+ * it was not written for, and a missing condition would run it on
+ * every invocation of the workflow.
+ *
+ * @param {{name: string, text: string}[]} steps
+ */
+function checkApprovalCredentialVerifierCondition(steps) {
+  const verifierIndex = steps.findIndex((step) =>
+    step.text.includes('verify-platform-approval-credentials.mjs'),
+  );
+  // A missing verifier is already reported by the caller.
+  if (verifierIndex === -1) return;
+
+  const condition = stepIfCondition(steps[verifierIndex].text);
+  if (!condition) {
+    fail(
+      `${PLATFORM_WORKFLOW_PATH}: the approval-credential verifier has no if-condition, so it ` +
+        'runs on every invocation of the production deploy workflow instead of only after a ' +
+        'deploy AND a provision',
+    );
+    return;
+  }
+
+  if (condition.includes('||')) {
+    fail(
+      `${PLATFORM_WORKFLOW_PATH}: the approval-credential verifier if-condition joins its gates ` +
+        `with || instead of && (it is \"${condition}\"), so the verifier can run when only one ` +
+        'of the deploy and the provision ran',
+    );
+    return;
+  }
+
+  const conjuncts = condition.split('&&').map((part) => part.trim());
+  for (const gate of [
+    'steps.deploy.outputs.enabled',
+    'steps.provision.outputs.enabled',
+  ]) {
+    const satisfied = conjuncts.some(
+      (part) => part.includes(gate) && /==\s*['\"]true['\"]/.test(part),
+    );
+    if (!satisfied) {
+      fail(
+        `${PLATFORM_WORKFLOW_PATH}: the approval-credential verifier if-condition does not ` +
+          `require ${gate} == 'true' (it is \"${condition}\"), so the verifier can be skipped ` +
+          'while the production approval credentials are still unverified',
+      );
+    }
+  }
+}
+
+/**
+ * The `if:` condition of a workflow step.
+ *
+ * The condition is read from the step text, which never contains a
+ * comment line, so a commented-out condition cannot pass for a live
+ * one.
+ *
+ * @param {string} stepText
+ * @returns {string|null}
+ */
+function stepIfCondition(stepText) {
+  const match = /^[ \t]*if:[ \t]*(.+)$/m.exec(stepText);
+  return match ? match[1].trim() : null;
 }
 
 /**
