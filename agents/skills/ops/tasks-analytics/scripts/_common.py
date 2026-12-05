@@ -13,6 +13,20 @@ import os
 import sys
 import urllib.request
 
+# Bootstrap `agents.lib` so `from agents.lib.tasks_api_auth import ...` works
+# under plain `python3 <this>.py` invocations, mirroring the pattern used by
+# agents/workflows/feature-task/run.py.
+import sys as _sys
+from pathlib import Path as _p
+_w = next(
+    (a for a in [_p(__file__).resolve().parent, *_p(__file__).resolve().parents]
+     if (a / "agents" / "lib").is_dir()), None)
+if _w is not None and str(_w) not in _sys.path:
+    _sys.path.insert(0, str(_w))
+del _sys, _p, _w
+
+from agents.lib.tasks_api_auth import auth_headers
+
 
 def get_base_url() -> str:
     base = (os.getenv("TASKS_API_BASE_URL") or "").strip()
@@ -35,7 +49,12 @@ def fetch(path: str, base_url: str | None = None) -> dict:
         # from a real Tasks API outage. Use a proxy-free opener so Tasks API
         # calls never traverse that proxy, whatever the caller's environment.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(url, timeout=30) as resp:
+        # The Tasks API is Clerk-gated: every endpoint answers an
+        # unauthenticated request with 401 AUTH_REQUIRED. This module carried
+        # its own urllib copy that fixed the proxy problem but never sent the
+        # credential, so analytics reads failed with 401.
+        request = urllib.request.Request(url, headers=auth_headers(), method="GET")
+        with opener.open(request, timeout=30) as resp:
             body = resp.read().decode("utf-8")
             return json.loads(body) if body else {}
     except Exception as e:  # noqa: BLE001
