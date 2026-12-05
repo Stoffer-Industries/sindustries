@@ -310,6 +310,58 @@ function checkDeployUsesRenderedConfig(text, path, label) {
   }
 }
 
+/**
+ * A `flyctl deploy` command must not carry an `--org` flag, and the
+ * platform deploy step must still export the org to flyctl.
+ *
+ * flyctl 0.4.102 registers `--org` PER COMMAND (`apps create`,
+ * `secrets set`, ...) and the `deploy` command does not accept it, so
+ * `flyctl deploy --org "$FLY_ORG"` aborts before the deploy starts with
+ * "Error: unknown flag: --org". The production platform run 47474108996
+ * (2026-12-05) failed exactly there — one step AFTER the secret
+ * provisioning went green for the first time since 2026-11-26 — so the
+ * failure was invisible to CI and only ever appeared in production.
+ *
+ * The org still reaches flyctl through the `FLY_ORG` environment
+ * variable: flyctl's config layer reads it as the default org
+ * (internal/config/config.go, v0.4.102: `cfg.Organization =
+ * env.FirstOrDefault(cfg.Organization, orgEnvKey, organizationEnvKey)`,
+ * with `orgEnvKey = "FLY_ORG"`). The staging deploy proves that
+ * channel: the same flyctl and the same token, with no `--org` flag,
+ * deployed to an app in that org.
+ *
+ * So the deploy line must not carry `--org`, and the step that runs
+ * the deploy must still export `FLY_ORG` — dropping the flag without
+ * exporting the variable would deploy to the WRONG org, silently.
+ *
+ * @param {string} text
+ * @param {string} path
+ * @param {{requireOrgEnv?: boolean}} options
+ */
+function checkDeployOrgResolution(text, path, options = {}) {
+  const steps = readSteps(text);
+  for (const step of steps) {
+    if (!step.text.includes('flyctl deploy')) continue;
+    const deployLine =
+      step.text.split('\n').find((line) => line.includes('flyctl deploy')) ?? '';
+
+    if (/(^|\s)--org(\s|=|$)/.test(deployLine)) {
+      fail(
+        `${path}: the deploy passes --org to "flyctl deploy" — flyctl 0.4.102 does not ` +
+          'accept that flag on the deploy command and aborts with "unknown flag: --org": ' +
+          deployLine.trim(),
+      );
+    }
+
+    if (options.requireOrgEnv && !stepEnvNames(step.text).includes('FLY_ORG')) {
+      fail(
+        `${path}: the deploy step does not export FLY_ORG — the org must still reach flyctl ` +
+          'through the environment variable, because the deploy command does not take --org',
+      );
+    }
+  }
+}
+
 function checkMatrixAgreement(matrix, manifest) {
   if (!matrix || !manifest) return;
   const { environment } = manifest;
@@ -747,6 +799,7 @@ function checkPlatformWorkflow(manifest, matrix) {
     fail(`${PLATFORM_WORKFLOW_PATH}: does not render the production Fly config`);
   }
   checkDeployUsesRenderedConfig(text, PLATFORM_WORKFLOW_PATH, 'platform');
+  checkDeployOrgResolution(text, PLATFORM_WORKFLOW_PATH, { requireOrgEnv: true });
 
   // The smoke checks must target the production hostnames the matrix
   // names. The workflow resolves them from the environment manifest
@@ -1057,6 +1110,7 @@ function checkProbeWorkflow(manifest, matrix) {
     fail(`${PROBE_WORKFLOW_PATH}: does not render the production probe Fly config`);
   }
   checkDeployUsesRenderedConfig(text, PROBE_WORKFLOW_PATH, 'health-probe');
+  checkDeployOrgResolution(text, PROBE_WORKFLOW_PATH);
 
   const probe = (matrix.surfaces ?? []).find((surface) => surface.id === 'health-probe');
   if (!probe) {
