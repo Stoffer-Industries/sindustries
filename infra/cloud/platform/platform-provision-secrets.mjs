@@ -853,27 +853,39 @@ export function ensureApp(app, org, io = createIo()) {
  *
  * Only names are returned here. A secret value must never reach a log line.
  *
+ * A NEWLINE inside a value is the same failure as an empty one at this
+ * boundary, and an emptiness check does not catch it. `applySecrets` hands
+ * flyctl one argv entry per secret (`NAME=VALUE`) and spawns it with stdin
+ * ignored, so a value carrying an embedded newline splits into two argv
+ * entries and the second one has no `=` - flyctl reads it as a secret NAME,
+ * tries to read its value from stdin, and aborts the WHOLE payload with
+ * "secret <name> expects standard input but none provided". The value is not
+ * empty in that case, so an emptiness check passes it straight through.
+ *
  * @param {{name: string, value: string}[]} secrets
- * @returns {string[]} names of the secrets whose value is empty
+ * @returns {string[]} names of the secrets that cannot be registered
  */
-export function findEmptySecretValues(secrets) {
+export function findUnregisterableSecretValues(secrets) {
   return (secrets ?? [])
     .filter((secret) => {
       const value = secret?.value;
       if (typeof value !== 'string') return true;
-      return value.trim() === '';
+      if (value.trim() === '') return true;
+      return /[\r\n]/.test(value);
     })
     .map((secret) => secret?.name)
     .filter(Boolean);
 }
 
 export function applySecrets(app, secrets, io = createIo()) {
-  const empty = findEmptySecretValues(secrets);
-  if (empty.length > 0) {
+  const unregisterable = findUnregisterableSecretValues(secrets);
+  if (unregisterable.length > 0) {
     io.errorLog(
-      `::error::refusing to register ${empty.length} empty secret(s) on ${app}: ` +
-        `${empty.join(', ')}. flyctl reads \`NAME=\` as "take the value from stdin" ` +
-        'and rejects the whole payload, so the value must be set before the deploy runs.'
+      `::error::refusing to register ${unregisterable.length} unregisterable secret(s) on ${app}: ` +
+        `${unregisterable.join(', ')}. flyctl reads \`NAME=\` as "take the value from stdin" ` +
+        'and rejects the whole payload, so the value must be set before the deploy runs. ' +
+        'A value that is empty, whitespace-only, or that contains a newline all ' +
+        'reach flyctl as an argv it cannot read a value from.'
     );
     return 1;
   }
