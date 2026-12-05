@@ -458,6 +458,36 @@ test('a production workflow that does not name the target app on the deploy fail
   }
 });
 
+test('a production workflow that passes --org to flyctl deploy fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) =>
+      text.replace(
+        'run: flyctl deploy --app "${{ steps.facts.outputs.app }}" --config "$FLY_CONFIG_RENDERED"',
+        'run: flyctl deploy --app "${{ steps.facts.outputs.app }}" --org "$FLY_ORG" --config "$FLY_CONFIG_RENDERED"',
+      ),
+    );
+    await expectRejected(root, 'unknown flag: --org');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose deploy step stops exporting FLY_ORG fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) =>
+      text.replace(
+        /(run: flyctl deploy[^\n]*\n\s*env:\n\s*FLY_API_TOKEN:[^\n]*\n)\s*FLY_ORG:[^\n]*\n/,
+        '$1',
+      ),
+    );
+    await expectRejected(root, 'does not export FLY_ORG');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a production workflow that provisions before its gate fails', async () => {
   const root = copyTree();
   try {
