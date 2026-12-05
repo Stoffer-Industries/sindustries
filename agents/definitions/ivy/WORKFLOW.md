@@ -193,8 +193,10 @@ While the task is in `acceptance`:
 - Once the reviewer has approved (`reviewDecision: APPROVED`) and CI is green, **merge the PR yourself**:
 
 ```bash
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr merge <number> --repo Stoffer-Industries/sindustries --rebase --delete-branch
+GH_CONFIG_DIR=~/.config/gh-ivy gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
 ```
+
+`main` is protected by a merge queue, so the command above only ENQUEUES the PR - it does not merge it. Wait for the queue entry and read the landed commit from `mergeCommit.oid`, exactly as `agents/skills/dev/pr-process/SKILL.md` documents. Do not pass a branch-deletion flag: gh refuses it while the queue is enabled.
 
 Check review decision and mergeability before merging:
 ```bash
