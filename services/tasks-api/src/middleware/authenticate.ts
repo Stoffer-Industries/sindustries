@@ -96,11 +96,19 @@ export async function resolvePrincipal(req: Request): Promise<AuthPrincipal> {
   } catch {
     throw new AuthenticationFailure(401, 'AUTH_REQUIRED', 'A valid bearer credential is required');
   }
-  if (verification.errors || !verification.data) {
+
+  // @clerk/backend exposes verifyToken as a legacy-return wrapper: valid
+  // tokens resolve to the claims directly, while invalid tokens throw. Keep
+  // accepting the lower-level { data, errors } shape too so this boundary is
+  // resilient across SDK versions and easy to unit-test.
+  const claims = (
+    verification && typeof verification === 'object' && 'data' in verification
+      ? verification.data
+      : verification
+  ) as { iss?: unknown; sub?: unknown } | undefined;
+  if (!claims || ('errors' in (verification ?? {}) && verification.errors)) {
     throw new AuthenticationFailure(401, 'AUTH_REQUIRED', 'A valid bearer credential is required');
   }
-
-  const claims = verification.data as { iss?: unknown; sub?: unknown };
   if (config.TASKS_API_CLERK_ISSUER && claims.iss !== config.TASKS_API_CLERK_ISSUER) {
     throw new AuthenticationFailure(401, 'AUTH_REQUIRED', 'A valid bearer credential is required');
   }
