@@ -262,7 +262,17 @@ jobs:
       # hand-edited rendered file cannot send the deploy elsewhere.
       - name: Deploy (canary)
         if: steps.deploy.outputs.enabled == 'true' && steps.provision.outputs.enabled == 'true'
-        run: flyctl deploy --app "${{ steps.facts.outputs.app }}" --org "$FLY_ORG" --config "$FLY_CONFIG_RENDERED" --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=${{ github.sha }}
+        # The org reaches flyctl through the `FLY_ORG` environment variable
+        # exported on this step, NOT through a `--org` flag on the command.
+        # flyctl 0.4.102 registers `--org` per command (`apps create`,
+        # `secrets set`); `deploy` does not accept it, and passing it after
+        # the subcommand aborts the deploy with "unknown flag: --org"
+        # (CI run 47474108996, job 145531349940). flyctl reads `FLY_ORG`
+        # into its org config when no flag or config sets one
+        # (internal/config/config.go: `cfg.Organization =
+        # env.FirstOrDefault(cfg.Organization, orgEnvKey, organizationEnvKey)`),
+        # so the same org is targeted either way.
+        run: flyctl deploy --app "${{ steps.facts.outputs.app }}" --config "$FLY_CONFIG_RENDERED" --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=${{ github.sha }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FLY_ORG: ${{ steps.org.outputs.org }}
