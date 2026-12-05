@@ -1834,6 +1834,25 @@ jobs:
       - name: Require every applicable CI job
         run: python3 infra/cloud/scripts/check-ci-results.py
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Guard documented merge commands against the merge configuration
+        # A documented merge command that contradicts the repository's merge
+        # configuration hands an agent a command that fails when it is run.
+        # main is merge-queue protected, so gh refuses the branch-deletion flag
+        # and the queue (not the caller) owns the merge. The guard reads the
+        # live merge configuration as well as the documented commands; a live
+        # read that fails is a warning, not a red build.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-merge-command-config.mjs --live
+
+      - name: Run merge command guard unit tests
+        run: node --test scripts/test/check-merge-command-config.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]

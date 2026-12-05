@@ -21,7 +21,7 @@ A content task is only Done when all are true:
    - Both pass CI (if applicable)
 
 4. **PRs are merged**
-   - After each reviewer approves and CI is green, Ivy merges the PR via `gh pr merge --rebase --delete-branch`
+   - After each reviewer approves and CI is green, Ivy merges the PR via `gh pr merge --auto` (main is merge-queue protected - see `agents/skills/dev/pr-process/SKILL.md` for the full procedure)
    - The Lobster detects merged PRs and transitions the task to `done`
 
 5. **Handoff is complete**
