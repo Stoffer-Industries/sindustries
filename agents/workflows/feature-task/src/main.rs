@@ -25,6 +25,16 @@ mod task_approvals;
 mod tests_integration;
 mod verify_delivery;
 
+/// Serialises every test that mutates a process-global environment variable.
+///
+/// Cargo runs unit tests in parallel, so two tests that both rewrite the same
+/// variable can restore each other's view of the previous value and leave the
+/// environment permanently wrong. ONE crate-level lock for all of them: a
+/// second, module-private lock would NOT serialise against this one, so a
+/// module that added its own would quietly reintroduce the race.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // Comment author is derived from the authenticated actor at the API
 // boundary (task 0719a8e3); this workflow no longer carries a literal
 // "Lobster" author fallback.

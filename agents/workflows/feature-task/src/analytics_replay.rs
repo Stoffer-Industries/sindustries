@@ -235,7 +235,8 @@ mod tests {
         );
         let (base_url, server) = spawn_sequential_server(vec![page_one, page_two]);
 
-        let events = fetch_replay_events(&base_url, TEST_TASK_ID).expect("fetch replay events");
+        let events = crate::api_client::with_test_credential(|| fetch_replay_events(&base_url, TEST_TASK_ID))
+            .expect("fetch replay events");
 
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["eventType"], "gate_failure");
@@ -258,7 +259,8 @@ mod tests {
         let body = json!({"data": [{"eventType": "gate_failure"}]}).to_string();
         let (base_url, server) = spawn_sequential_server(vec![body]);
 
-        let events = fetch_replay_events(&base_url, TEST_TASK_ID).expect("fetch replay events");
+        let events = crate::api_client::with_test_credential(|| fetch_replay_events(&base_url, TEST_TASK_ID))
+            .expect("fetch replay events");
 
         assert_eq!(events.len(), 1);
         let paths = server.join().expect("test server thread");
@@ -274,7 +276,7 @@ mod tests {
         );
         let (base_url, server) = spawn_sequential_server(vec![body.clone(), body]);
 
-        let err = fetch_replay_events(&base_url, TEST_TASK_ID)
+        let err = crate::api_client::with_test_credential(|| fetch_replay_events(&base_url, TEST_TASK_ID))
             .expect_err("repeated cursor must fail the replay");
         assert!(err.to_string().contains("repeated cursor"));
 
