@@ -309,15 +309,18 @@ mod tests {
 
     // ---- W36 audit finding A2: clippy gate fails closed on `gh` errors ----
 
-    /// Mutex serialising tests that mutate process-global state (PATH, the
-    /// CLIPPY_ENFORCE env var). Cargo runs unit tests in parallel by
-    /// default; without serialisation, two tests can both rewrite PATH and
-    /// the second one's restore overwrites the first's view of "the
-    /// previous PATH" — leaving the test environment permanently broken.
-    /// The existing `clippy_enforce_enabled_respects_env_flag` shares the
-    /// same hazard; lock contention is cheap (tests run fast) so we just
-    /// serialise all env-var tests behind this one lock.
-    static CLIPPY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // These tests mutate process-global state (PATH, the CLIPPY_ENFORCE
+    // env var). Cargo runs unit tests in parallel by default; without
+    // serialisation, two tests can both rewrite PATH and the second one's
+    // restore overwrites the first's view of "the previous PATH" — leaving
+    // the test environment permanently broken.
+    //
+    // The lock is `crate::ENV_LOCK` — the crate-level mutex that EVERY
+    // env-mutating module must take. A module-private lock would NOT
+    // serialise against the others: `std::env::set_var` / `remove_var`
+    // are not thread-safe, so two modules mutating DIFFERENT variables
+    // under DIFFERENT mutexes still race on the process environment. One
+    // lock for the whole crate is the only thing that actually holds.
 
     /// Write a temporary directory containing a `gh` shell shim that exits
     /// non-zero with the given stderr, prepend that directory to PATH for
@@ -325,7 +328,7 @@ mod tests {
     /// transient `gh` API failure without mocking the entire Rust
     /// subprocess layer.
     ///
-    /// Holds `CLIPPY_ENV_LOCK` for the full critical section (PATH set →
+    /// Holds `crate::ENV_LOCK` for the full critical section (PATH set →
     /// body → PATH restore) so the helper, the body's `CLIPPY_ENFORCE`
     /// mutations, and any sibling env-var test cannot interleave. Without
     /// this lock, two `gh` shims can race on PATH and `remove_var` /
@@ -334,7 +337,7 @@ mod tests {
     /// follow-up) for the failure mode this addresses.
     fn with_failing_gh_shim<F: FnOnce() -> R, R>(stderr_msg: &str, body: F) -> R {
         use std::os::unix::fs::PermissionsExt;
-        let _env_guard = CLIPPY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env_guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("gh");
@@ -374,11 +377,11 @@ mod tests {
     /// Write a temporary `gh` shell shim that prints each label in
     /// `labels` (one per line, matching `--jq .labels[].name` output) and
     /// exits 0. Used to simulate a successful label read without network
-    /// access. Holds `CLIPPY_ENV_LOCK` for the full critical section (same
+    /// access. Holds `crate::ENV_LOCK` for the full critical section (same
     /// rationale as `with_failing_gh_shim`).
     fn with_gh_labels_shim<F: FnOnce() -> R, R>(labels: &[&str], body: F) -> R {
         use std::os::unix::fs::PermissionsExt;
-        let _env_guard = CLIPPY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env_guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("gh");
@@ -417,7 +420,7 @@ mod tests {
     fn pr_changed_files_gh_failure_returns_err() {
         // AC1: signature change from Vec<String> to Result<Vec<String>, String>
         // so callers can distinguish "no files" from "`gh` failed".
-        // `with_failing_gh_shim` acquires CLIPPY_ENV_LOCK for the full
+        // `with_failing_gh_shim` acquires crate::ENV_LOCK for the full
         // critical section — no extra guard needed here.
         let result = with_failing_gh_shim("simulated transient gh failure", || {
             pr_changed_files("https://github.com/Stoffer-Industries/sindustries/pull/1")
@@ -541,7 +544,7 @@ mod tests {
         // AC2 + AC4: when CLIPPY_ENFORCE=true and `gh` fails, the gate
         // records a failure (fail-closed, matching pr_body Err discipline)
         // instead of silently passing.
-        // `with_failing_gh_shim` already holds CLIPPY_ENV_LOCK for the
+        // `with_failing_gh_shim` already holds crate::ENV_LOCK for the
         // whole critical section, so the body's CLIPPY_ENFORCE mutations
         // are serialised with PATH setup and any sibling env-var test.
         let result = with_failing_gh_shim("gh api timeout", || {
@@ -572,7 +575,7 @@ mod tests {
         // BEFORE invoking gh — both today's contract (don't run the gate
         // unless explicitly opted in) and today's behaviour (silent pass on
         // unset). Verifies the new Result plumbing does not regress this.
-        // `with_failing_gh_shim` already holds CLIPPY_ENV_LOCK — no extra
+        // `with_failing_gh_shim` already holds crate::ENV_LOCK — no extra
         // guard needed.
         let result = with_failing_gh_shim("gh api timeout", || {
             std::env::remove_var("CLIPPY_ENFORCE");
@@ -644,9 +647,9 @@ mod tests {
     #[test]
     fn clippy_enforce_enabled_respects_env_flag() {
         // This test mutates CLIPPY_ENFORCE directly (no `with_failing_gh_shim`
-        // helper), so it must hold CLIPPY_ENV_LOCK for the full body — see
+        // helper), so it must hold crate::ENV_LOCK for the full body — see
         // the lock's doc comment for the rationale.
-        let _env_guard = CLIPPY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env_guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         // Default is disabled
         std::env::remove_var("CLIPPY_ENFORCE");
