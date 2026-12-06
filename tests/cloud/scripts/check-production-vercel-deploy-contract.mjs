@@ -22,6 +22,28 @@ requirePattern(/npm ci/, 'workflow must install from the root workspace lockfile
 requirePattern(/--skip-domain/, 'candidate must stay off the stable domain until promotion');
 requirePattern(/vercel promote/, 'candidate must be promoted explicitly');
 requirePattern(/verify-live-vercel-bundle\.mjs/, 'workflow must verify the promoted live bundle');
+requirePattern(
+  /assert-vercel-build-env\.mjs/,
+  'workflow must assert the required build-time env vars before it builds a candidate',
+);
+
+// A candidate that answers HTTP 200 can still be a blank app: a build whose
+// required VITE_* value is empty compiles into a bundle that throws at
+// module init and renders nothing. The candidate's bundle content must
+// therefore be verified BEFORE the candidate is promoted to the stable
+// hostname, not only after it is live.
+const candidateBundleCheck = workflow.indexOf('verify-live-vercel-bundle.mjs --surface');
+const promoteCommand = workflow.indexOf('vercel promote');
+if (candidateBundleCheck === -1) {
+  errors.push('workflow must verify the candidate bundle before promotion');
+} else if (promoteCommand === -1) {
+  errors.push('workflow must promote a verified candidate');
+} else if (candidateBundleCheck > promoteCommand) {
+  errors.push(
+    'the candidate bundle must be verified before the candidate is promoted: ' +
+      'a candidate that answers HTTP 200 can still render a blank page',
+  );
+}
 requirePattern(/openssl x509 -noout -checkhost/, 'workflow must verify the stable hostname certificate');
 
 // The Vercel CLI resolves a project from the VERCEL_ORG_ID/VERCEL_PROJECT_ID

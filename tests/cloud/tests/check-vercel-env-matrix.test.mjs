@@ -94,6 +94,7 @@ const GOOD_VERCEL = JSON.stringify({
             VITE_TASKS_API_BASE_URL: 'https://tasks-api.sindustries.co.nz/api/v1',
             VITE_CONTENT_SCHEDULER_API_BASE_URL: 'https://content-scheduler-api.sindustries.co.nz/api/v1',
             VITE_TASKS_APP_URL: 'https://tasks.sindustries.co.nz',
+            VITE_CLERK_SIGN_IN_URL: 'https://gymtrack.sindustries.co.nz/login',
           },
         },
       },
@@ -126,6 +127,7 @@ const GOOD_VERCEL = JSON.stringify({
           customDomain: 'tasks.sindustries.co.nz',
           env: {
             VITE_TASKS_API_BASE_URL: 'https://tasks-api.sindustries.co.nz/api/v1',
+            VITE_CLERK_SIGN_IN_URL: 'https://gymtrack.sindustries.co.nz/login',
           },
         },
       },
@@ -176,6 +178,27 @@ test('synthetic tree: missing Tasks app URL fails instead of compiling localhost
     const out = (err.stderr || '') + (err.stdout || '');
     assert.match(out, /missing required VITE_TASKS_APP_URL for mission-control/);
     assert.match(out, /compile a localhost fallback/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('synthetic tree: a production project without the required Clerk sign-in URL fails', async () => {
+  const dir = makeTree([
+    ['infra/cloud/hostname-matrix.json', MATRIX],
+    ['infra/cloud/vercel-env-matrix.json', GOOD_VERCEL],
+  ]);
+  try {
+    const bad = JSON.parse(GOOD_VERCEL);
+    delete bad.vercelProjects[0].environments.production.env.VITE_CLERK_SIGN_IN_URL;
+    writeFileSync(join(dir, 'infra/cloud/vercel-env-matrix.json'), JSON.stringify(bad, null, 2));
+    let failure;
+    try { await exec('node', [SCRIPT, dir]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(
+      `${failure.stdout}${failure.stderr}`,
+      /missing required VITE_CLERK_SIGN_IN_URL for the production environment/
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

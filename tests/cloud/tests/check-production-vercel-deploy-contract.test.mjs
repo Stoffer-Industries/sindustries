@@ -46,6 +46,43 @@ test('contract check rejects a lone Vercel scope export and a hardcoded team sco
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
+test('contract check rejects a deploy that does not assert the required build-time env vars', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-env-'));
+  try {
+    mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
+    const source = readFileSync(join(root, workflowPath), 'utf8')
+      .replace(
+        'node infra/cloud/scripts/assert-vercel-build-env.mjs --app-dir "$APP_DIR" --env-file .vercel/.env.production.local',
+        'true'
+      );
+    writeFileSync(join(fixture, workflowPath), source);
+    let failure;
+    try { await exec('node', [script, fixture]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(`${failure.stdout}${failure.stderr}`, /must assert the required build-time env vars/);
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test('contract check rejects promoting a candidate before its bundle is verified', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-candidate-'));
+  try {
+    mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
+    const source = readFileSync(join(root, workflowPath), 'utf8')
+      .replace(
+        'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "$CANDIDATE_URL"',
+        'true'
+      );
+    writeFileSync(join(fixture, workflowPath), source);
+    let failure;
+    try { await exec('node', [script, fixture]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(
+      `${failure.stdout}${failure.stderr}`,
+      /candidate bundle must be verified before the candidate is promoted/
+    );
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
 test('contract check rejects running the Vercel CLI inside the app path', async () => {
   const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-cwd-'));
   try {
