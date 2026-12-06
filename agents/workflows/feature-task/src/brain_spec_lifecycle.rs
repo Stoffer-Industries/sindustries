@@ -281,7 +281,9 @@ pub(crate) fn list_done_tasks(base_url: &str, assignee: Option<&str>) -> Result<
         url.push_str("&assignee=");
         url.push_str(&percent_encode_assignee(a));
     }
-    let body: Value = ureq::get(&url).call()?.into_json()?;
+    let body: Value = crate::api_client::authenticated_api_get_request(&url)?
+        .call()?
+        .into_json()?;
     let data = body
         .get("data")
         .and_then(Value::as_array)

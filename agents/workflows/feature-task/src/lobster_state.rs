@@ -92,7 +92,9 @@ pub(crate) fn list_all_active_tasks(base_url: &str) -> Result<Vec<Task>> {
             "{}/tasks?status={status}&limit=10000",
             base_url.trim_end_matches('/')
         );
-        let value: Value = ureq::get(&url).call()?.into_json()?;
+        let value: Value = crate::api_client::authenticated_api_get_request(&url)?
+            .call()?
+            .into_json()?;
         let data = value
             .get("data")
             .and_then(Value::as_array)

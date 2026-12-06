@@ -72,7 +72,9 @@ pub(crate) fn analytics_replay(args: AnalyticsArgs) -> Result<Envelope> {
 pub(crate) fn fetch_replay_events(base_url: &str, task_id: &str) -> Result<Vec<Value>> {
     collect_paged_events(|cursor| {
         let url = analytics_events_url(base_url, task_id, cursor);
-        let body: Value = handle_api_result(ureq::get(&url).call())?;
+        let body: Value = handle_api_result(
+            crate::api_client::authenticated_api_get_request(&url)?.call(),
+        )?;
         Ok(body)
     })
 }
