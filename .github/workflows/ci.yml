@@ -1875,6 +1875,17 @@ jobs:
       - name: Run merge command guard unit tests
         run: node --test scripts/test/check-merge-command-config.test.mjs
 
+      - name: Guard the Budget Mobile runtime version
+        # An SDK-derived runtime version ("policy": "sdkVersion") makes every build
+        # of the same Expo SDK share one OTA runtime, so a new binary silently
+        # serves an older published bundle - the failure mode behind the
+        # 2026-12-06 Budget Mobile start-up crash. The invariant and the bump
+        # rule live in the script, not here.
+        run: node scripts/check-budget-mobile-runtime-version.mjs
+
+      - name: Run budget-mobile runtime version guard unit tests
+        run: node --test scripts/test/check-budget-mobile-runtime-version.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]
