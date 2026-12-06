@@ -254,7 +254,9 @@ fn fetch_task_events(args: &StageArgs, task_id: &str) -> Vec<Value> {
     let base_url = args.base_url.trim_end_matches('/');
     let result = collect_paged_events(|cursor| {
         let url = analytics_events_url(base_url, task_id, cursor);
-        let body: Value = handle_api_result(ureq::get(&url).call())?;
+        let body: Value = handle_api_result(
+            crate::api_client::authenticated_api_get_request(&url)?.call(),
+        )?;
         Ok(body)
     });
     match result {

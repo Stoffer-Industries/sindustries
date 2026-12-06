@@ -36,6 +36,8 @@
 //! Private to this module:
 //!
 //! - `api_get` — internal generic JSON wrapper for `api_get_task`.
+//! - `authenticated_api_get_request` - a GET request that carries the bearer
+//!   header. Every read of the Tasks API goes through it.
 //! - `authenticated_api_patch_request` — sets the bearer header.
 //! - `handle_api_result` — flattens `ureq::Error::Status` into
 //!   `ApiStatusError`.
@@ -43,7 +45,7 @@
 //!   `ureq::Response`.
 //! - `lobster_service_token` — `FEATURE_TASK_LOBSTER_TOKEN` (actor
 //!   `feature_task_lobster`) preferred; falls back to
-//!   `TASKS_API_APPROVAL_TOKEN` (actor `Rowan`) when the per-agent
+//!   `TASKS_API_APPROVAL_TOKEN` (actor `Quinn`) when the per-agent
 //!   token isn't provisioned yet.
 
 use crate::{Envelope, LobsterState, Task};
@@ -122,17 +124,29 @@ pub(crate) fn api_get<T: for<'de> Deserialize<'de>>(base_url: &str, path: &str) 
     // Lobster service credential is the right one, and it is the narrower of
     // the two. It is also what the Python half of this stage now uses
     // (agents/lib/tasks_api_auth.py), so both halves act as the same actor.
+    let value: Value = authenticated_api_get_request(&url)?.call()?.into_json()?;
+    serde_json::from_value(value.get("data").cloned().unwrap_or(value))
+        .context("decode API response")
+}
+
+/// Build a GET request against the Tasks API that carries the bearer token.
+///
+/// The Tasks API is Clerk-gated: every endpoint, including the list and
+/// analytics reads, answers an unauthenticated request with 401
+/// AUTH_REQUIRED. A GET built with a bare `ureq::get` sends no credential
+/// at all, so the read fails with a 401 that looks like an outage.
+///
+/// These reads are the Lobster's OWN operations, so the Lobster service
+/// credential is the right one and the narrower of the two. It is also
+/// what the Python half of this stage uses, so both halves act as the same
+/// actor.
+pub(crate) fn authenticated_api_get_request(url: &str) -> Result<ureq::Request> {
     let token = lobster_service_token().ok_or_else(|| {
         anyhow!(
             "FEATURE_TASK_LOBSTER_TOKEN (or TASKS_API_APPROVAL_TOKEN) is required to read the Tasks API"
         )
     })?;
-    let value: Value = ureq::get(&url)
-        .set("Authorization", &format!("Bearer {token}"))
-        .call()?
-        .into_json()?;
-    serde_json::from_value(value.get("data").cloned().unwrap_or(value))
-        .context("decode API response")
+    Ok(ureq::get(url).set("Authorization", &format!("Bearer {token}")))
 }
 
 pub(crate) fn api_get_task(base_url: &str, task_id: &str) -> Result<Task> {
@@ -271,7 +285,7 @@ pub(crate) fn api_delete(base_url: &str, path: &str) -> Result<Value> {
 /// Token used for the lobster's own service-identity calls (comments, the
 /// `qa_agent` bootstrap gate): prefers the per-agent `FEATURE_TASK_LOBSTER_TOKEN`
 /// (actor `feature_task_lobster`), falling back to the shared
-/// `TASKS_API_APPROVAL_TOKEN` (actor `Rowan`) when the per-agent token isn't
+/// `TASKS_API_APPROVAL_TOKEN` (actor `Quinn`) when the per-agent token isn't
 /// provisioned yet.
 fn lobster_service_token() -> Option<String> {
     std::env::var("FEATURE_TASK_LOBSTER_TOKEN")
@@ -525,6 +539,54 @@ mod tests {
         std::env::remove_var("TASKS_API_APPROVAL_TOKEN");
 
         let err = api_get::<serde_json::Value>("http://127.0.0.1:1/api/v1", "/tasks")
+            .expect_err("a missing credential must fail before any request is made");
+
+        match previous_lobster {
+            Some(value) => std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", value),
+            None => std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN"),
+        }
+        match previous_shared {
+            Some(value) => std::env::set_var("TASKS_API_APPROVAL_TOKEN", value),
+            None => std::env::remove_var("TASKS_API_APPROVAL_TOKEN"),
+        }
+        assert!(
+            err.to_string().contains("FEATURE_TASK_LOBSTER_TOKEN"),
+            "the error must name the credential it needs, got: {err}"
+        );
+    }
+
+    #[test]
+    fn authenticated_api_get_request_carries_the_bearer_token() {
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_lobster = std::env::var_os("FEATURE_TASK_LOBSTER_TOKEN");
+        let previous_shared = std::env::var_os("TASKS_API_APPROVAL_TOKEN");
+        std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", "lobster-token");
+        std::env::remove_var("TASKS_API_APPROVAL_TOKEN");
+
+        let request =
+            authenticated_api_get_request("http://127.0.0.1:1/api/v1/tasks")
+                .expect("the request must build when a credential is present");
+        assert_eq!(request.header("Authorization"), Some("Bearer lobster-token"));
+
+        match previous_lobster {
+            Some(value) => std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", value),
+            None => std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN"),
+        }
+        match previous_shared {
+            Some(value) => std::env::set_var("TASKS_API_APPROVAL_TOKEN", value),
+            None => std::env::remove_var("TASKS_API_APPROVAL_TOKEN"),
+        }
+    }
+
+    #[test]
+    fn authenticated_api_get_request_requires_a_credential() {
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_lobster = std::env::var_os("FEATURE_TASK_LOBSTER_TOKEN");
+        let previous_shared = std::env::var_os("TASKS_API_APPROVAL_TOKEN");
+        std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN");
+        std::env::remove_var("TASKS_API_APPROVAL_TOKEN");
+
+        let err = authenticated_api_get_request("http://127.0.0.1:1/api/v1/tasks")
             .expect_err("a missing credential must fail before any request is made");
 
         match previous_lobster {
