@@ -62,6 +62,19 @@ const REQUIRED_ENV_VARS_BY_SURFACE = Object.freeze({
   'tasks-app': ['VITE_TASKS_API_BASE_URL'],
 });
 
+// Required build-time values that belong to the ENVIRONMENT a project
+// serves rather than to the surface. The production frontends sign in
+// against the shared primary Clerk instance, so every production-served
+// project must record the sign-in URL. This value is NOT derived from the
+// hostname matrix (the primary instance is hosted outside this matrix), so
+// it is not host-checked above — but it must still be present and
+// non-empty: an empty value compiles into the bundle, the app throws
+// "VITE_CLERK_SIGN_IN_URL is required" at module init, and every visitor
+// gets a blank page with HTTP 200 (task ddd2f57d, 2026-12-06).
+const REQUIRED_ENV_VARS_BY_ENVIRONMENT = Object.freeze({
+  production: ['VITE_CLERK_SIGN_IN_URL'],
+});
+
 function loadMatrix(repoRoot) {
   const p = join(repoRoot, MATRIX_PATH);
   const raw = JSON.parse(readFileSync(p, 'utf8'));
@@ -229,6 +242,14 @@ function main() {
           errors.push(
             `${pid}/${envName}: missing required ${requiredEnvVar} for ${binding.surfaceId} — ` +
               `without it the Vite production build can compile a localhost fallback`,
+          );
+        }
+      }
+      for (const requiredEnvVar of REQUIRED_ENV_VARS_BY_ENVIRONMENT[servesEnvironment] ?? []) {
+        if (typeof projectEnv[requiredEnvVar] !== 'string' || projectEnv[requiredEnvVar].trim() === '') {
+          errors.push(
+            `${pid}/${envName}: missing required ${requiredEnvVar} for the ${servesEnvironment} environment — ` +
+              `without it the Vite production build compiles an empty value and the app throws at module init`,
           );
         }
       }

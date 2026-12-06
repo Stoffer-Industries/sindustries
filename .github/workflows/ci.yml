@@ -1216,6 +1216,12 @@ jobs:
       - name: Run live Vercel bundle verifier test
         run: node --test tests/cloud/tests/verify-live-vercel-bundle.test.mjs
 
+      # The deploy-time build-env assertion is what keeps an empty VITE_*
+      # value from compiling into a blank app. Run by explicit path so the
+      # repository-wide contract-test orphan guard sees it as executed.
+      - name: Run Vercel build env assertion test
+        run: node --test infra/cloud/platform/tests/assert-vercel-build-env.test.mjs
+
 
       # Task 5cb4a8fe AC6 static check: docs/cloud/production-blockers.md is
       # the AC6 evidence register — the only place that tells an operator

@@ -124,6 +124,19 @@ jobs:
           vercel link --yes --project "${{ steps.facts.outputs.project }}" --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN"
           vercel pull --yes --environment="$VERCEL_TARGET" --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN"
 
+      - name: Assert required build-time env vars
+        # A Vite build compiles an EMPTY build-time value into the bundle
+        # without failing the build. The app then throws at module init and
+        # renders a blank page with HTTP 200, which the candidate smoke
+        # check cannot see — so the pulled env is checked against the app's
+        # own .env.example before anything is built.
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          APP_DIR: ${{ steps.facts.outputs.app_path }}
+        run: |
+          set -euo pipefail
+          node infra/cloud/scripts/assert-vercel-build-env.mjs --app-dir "$APP_DIR" --env-file .vercel/.env.production.local
+
       - name: Build production candidate
         if: steps.gate.outputs.enabled == 'true'
         run: vercel build --target="$VERCEL_TARGET" --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN"
@@ -148,6 +161,19 @@ jobs:
           done
           echo "::error::Candidate smoke failed after 20 attempts."
           exit 1
+
+      - name: Verify candidate bundle before promotion
+        # The candidate smoke check only proves the candidate answers HTTP
+        # 200. A build whose required VITE_* value is empty still answers
+        # 200 and still renders a blank page, so the candidate's bundle
+        # content is verified before the candidate can take the stable
+        # hostname.
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          CANDIDATE_URL: ${{ steps.candidate.outputs.url }}
+        run: |
+          set -euo pipefail
+          node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "$CANDIDATE_URL"
 
       - name: Promote candidate
         if: steps.gate.outputs.enabled == 'true'
