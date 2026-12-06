@@ -149,6 +149,30 @@ pub(crate) fn authenticated_api_get_request(url: &str) -> Result<ureq::Request> 
     Ok(ureq::get(url).set("Authorization", &format!("Bearer {token}")))
 }
 
+/// Test-only helper: run `body` with a Tasks API credential present.
+///
+/// Every Tasks API read needs a bearer token, so a test that exercises a read
+/// against a mock server must provide one - otherwise the request never leaves
+/// the process and the test asserts against an empty result instead of the
+/// behaviour it means to check. The mock server does not inspect the header, so
+/// the value is a dummy.
+///
+/// The previous value is restored afterwards, and the crate-level ENV_LOCK
+/// serialises the whole thing against every other test that touches the
+/// environment.
+#[cfg(test)]
+pub(crate) fn with_test_credential<T>(body: impl FnOnce() -> T) -> T {
+    let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("FEATURE_TASK_LOBSTER_TOKEN");
+    std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", "test-lobster-token");
+    let result = body();
+    match previous {
+        Some(value) => std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", value),
+        None => std::env::remove_var("FEATURE_TASK_LOBSTER_TOKEN"),
+    }
+    result
+}
+
 pub(crate) fn api_get_task(base_url: &str, task_id: &str) -> Result<Task> {
     api_get(base_url, &format!("/tasks/{task_id}"))
 }
@@ -439,7 +463,10 @@ mod tests {
     // These tests mutate process-global environment variables. Cargo runs
     // unit tests in parallel, so without one shared lock the fallback test
     // can clear FEATURE_TASK_LOBSTER_TOKEN while the preference test reads it.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    //
+    // The lock is crate-level (crate::ENV_LOCK) so that EVERY module that
+    // touches the environment serialises against the same mutex.
+    use crate::ENV_LOCK;
 
     #[test]
     fn extracts_api_spec_checksum_mismatch_as_blocked_message() {

@@ -1004,7 +1004,8 @@ mod tests {
             repo: std::path::PathBuf::from("."),
             workspace_root: None,
         };
-        let events = fetch_task_events(&args, TEST_TASK_ID);
+        let events =
+            crate::api_client::with_test_credential(|| fetch_task_events(&args, TEST_TASK_ID));
 
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["cause"], "quality");
