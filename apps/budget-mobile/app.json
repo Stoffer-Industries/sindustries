@@ -12,9 +12,7 @@
       "resizeMode": "contain",
       "backgroundColor": "#ffffff"
     },
-    "runtimeVersion": {
-      "policy": "sdkVersion"
-    },
+    "runtimeVersion": "budget-clerk-1.0.0",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "nz.co.sindustries.budgetmobile",
