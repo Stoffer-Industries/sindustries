@@ -32,6 +32,18 @@
 #
 # Quinn-owned: FLY_API_TOKEN must be registered once as a repo secret
 # in the staging GitHub environment.
+#
+# DEPLOY_OPT_IN — task-requested stopgap (2026-12-07): Tom asked for the
+# staging Fly apps turned off now, in a way that survives the next CI
+# deploy, while the full teardown in
+# docs/runbooks/platform-consolidation-rollback.md works through the
+# factory. This mirrors the opt-in guard already used by
+# deploy-staging-platform.yml: the deploy stays off until the staging
+# environment variable STAGING_HEALTH_PROBE_DEPLOY_ENABLED is "true".
+# Unset/false means the job still validates config but skips the actual
+# `flyctl deploy`, so a stopped Fly machine stays stopped across every
+# future CI run that touches observability paths. Remove this gate (and
+# the app) together when the full staging teardown lands.
 
 name: Deploy health-probe (Fly.io staging)
 
@@ -78,13 +90,29 @@ jobs:
         with:
           version: 0.4.102
 
+      - name: Check whether the health-probe deploy is enabled
+        id: deploy
+        run: |
+          set -euo pipefail
+          if [ "${STAGING_HEALTH_PROBE_DEPLOY_ENABLED:-}" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Health-probe deploy enabled"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Health-probe deploy not enabled::Staging health-probe deploy is SKIPPED (stopgap ahead of the full staging teardown in docs/runbooks/platform-consolidation-rollback.md). Set the staging environment variable STAGING_HEALTH_PROBE_DEPLOY_ENABLED=true to re-enable it."
+          fi
+        env:
+          STAGING_HEALTH_PROBE_DEPLOY_ENABLED: ${{ vars.STAGING_HEALTH_PROBE_DEPLOY_ENABLED }}
+
       - name: Validate fly.toml
+        if: steps.deploy.outputs.enabled == 'true'
         working-directory: .
         run: flyctl config validate --config ${{ env.FLY_CONFIG }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
       - name: Deploy (canary)
+        if: steps.deploy.outputs.enabled == 'true'
         working-directory: .
         run: flyctl deploy --config ${{ env.FLY_CONFIG }} --strategy canary --wait-timeout 600
         env:
@@ -92,6 +120,7 @@ jobs:
 
       - name: Smoke check (/healthz)
         id: smoke
+        if: steps.deploy.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           # AC4 documented fallback path (provider URL retained for audit only;
@@ -107,7 +136,7 @@ jobs:
           echo "smoke_url=${URL}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
-        if: success()
+        if: success() && steps.deploy.outputs.enabled == 'true'
         run: |
           echo "### health-probe deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
