@@ -33,7 +33,12 @@ jobs:
   deploy:
     name: Deploy ${{ inputs.surface }} to Vercel production
     runs-on: ubuntu-latest
-    environment: production
+    # Scoped to its own environment (no required reviewers), distinct from
+    # the "production" environment used by the Fly platform and health
+    # probe deploys. A static-frontend build/deploy has no database or
+    # service-credential blast radius, so it ships on every merge to main
+    # without a manual approval click; Fly/health-probe keep their gate.
+    environment: production-vercel
     env:
       # The Vercel CLI treats VERCEL_ORG_ID and VERCEL_PROJECT_ID as a paired
       # contract: `getLinkedProject` refuses to resolve a project when either

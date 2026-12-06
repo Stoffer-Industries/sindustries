@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       website: ${{ steps.filter.outputs.website }}
+      mission_control: ${{ steps.filter.outputs.mission_control }}
+      tasks_app: ${{ steps.filter.outputs.tasks_app }}
       platform: ${{ steps.filter.outputs.platform }}
       gymtrack: ${{ steps.filter.outputs.gymtrack }}
       gymtrack_mcp: ${{ steps.filter.outputs.gymtrack_mcp }}
@@ -40,6 +42,18 @@ jobs:
               - 'package-lock.json'
               - 'vercel.json'
               - '.github/workflows/website-deploy.yml'
+            mission_control:
+              - 'apps/mission-control/**'
+              - 'packages/design-tokens/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.github/workflows/deploy-production-vercel-frontends.yml'
+            tasks_app:
+              - 'apps/tasks/**'
+              - 'packages/design-tokens/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.github/workflows/deploy-production-vercel-frontends.yml'
             # Task 219fb673 — the four per-app Fly apps
             # (sindustries-tasks-api-staging, -budget-api-staging,
             # -auto-post-worker-staging, -content-scheduler-api-staging)
@@ -1879,6 +1893,34 @@ jobs:
     with:
       target: production
       candidate-url: ${{ needs.deploy-website-staging.outputs.deployment_url }}
+    secrets: inherit
+
+  deploy-mission-control-production:
+    name: mission-control production
+    needs: [changes, merge-gate]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.merge-gate.result == 'success' &&
+      needs.changes.outputs.mission_control == 'true'
+    uses: ./.github/workflows/deploy-production-vercel-frontends.yml
+    with:
+      surface: mission-control
+    secrets: inherit
+
+  deploy-tasks-app-production:
+    name: tasks app production
+    needs: [changes, merge-gate]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.merge-gate.result == 'success' &&
+      needs.changes.outputs.tasks_app == 'true'
+    uses: ./.github/workflows/deploy-production-vercel-frontends.yml
+    with:
+      surface: tasks-app
     secrets: inherit
 
   # Task 219fb673 — deploy-tasks-api-staging, deploy-budget-api-staging,
