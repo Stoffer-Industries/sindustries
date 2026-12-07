@@ -52,12 +52,18 @@ nonce; a non-empty `blockers` array is the record of what stopped the change.
 ```json
 {
   "ok": false,
+  "environment": "<production|staging>",
   "blockers": [
     { "code": "<blocker-code>", "message": "<why>" }
   ],
   "nonce": ""
 }
 ```
+
+The `environment` is the scope the preflight was made in. It is part of the
+nonce, so a nonce minted in one environment does not authorise a change in
+the other, and the plan the CLI writes records the environment it was made
+for.
 
 ## Inventory evidence (`inventory`)
 

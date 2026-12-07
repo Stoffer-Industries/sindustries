@@ -501,8 +501,70 @@ export function computeConfirmationNonce({ evidence, target }) {
     String(evidence?.capturedAt ?? ''),
     String(target?.kind ?? ''),
     String(target?.id ?? ''),
+    String(target?.environment ?? ''),
   ].join('|');
   return createHash('sha256').update(material).digest('hex').slice(0, 16);
+}
+
+/**
+ * The environments this tool can scope a change to.
+ */
+export const RIGHT_SIZING_ENVIRONMENTS = Object.freeze(['production', 'staging']);
+
+/**
+ * Resolve the app scope of one environment.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * A change with no environment has no scope. The evidence document is
+ * ORGANISATION-wide — it holds the staging apps and the production apps
+ * together — so nothing in it says which environment a Machine belongs
+ * to. Without this, a staging Machine can be authorised by an operator
+ * who believes they are working in production, and a production Machine
+ * can be authorised by an operator who believes they are in staging.
+ *
+ * The scope comes from the ENVIRONMENT MANIFEST, not from a name
+ * pattern: the manifest names the platform app and the health-probe app
+ * of each environment, and those are the apps an environment owns.
+ *
+ * @param {string} environmentId
+ * @returns {{ environment: string, apps: string[], otherEnvironment: string, otherApps: string[] }}
+ */
+export function resolveEnvironmentScope(environmentId) {
+  const id = String(environmentId ?? '').trim();
+  if (!RIGHT_SIZING_ENVIRONMENTS.includes(id)) {
+    throw new Error(
+      `unknown environment "${id}" — expected one of ${RIGHT_SIZING_ENVIRONMENTS.join(' or ')}`,
+    );
+  }
+  const facts = buildEnvironmentFacts(id);
+  const otherId = id === 'production' ? 'staging' : 'production';
+  const otherFacts = buildEnvironmentFacts(otherId);
+  return {
+    environment: id,
+    apps: [facts.platformApp, facts.healthProbeApp].filter(Boolean),
+    otherEnvironment: otherId,
+    otherApps: [otherFacts.platformApp, otherFacts.healthProbeApp].filter(Boolean),
+  };
+}
+
+/**
+ * Resolve the app scope of the named environment, or the reason it could
+ * not be read.
+ *
+ * A scope that cannot be read is never an empty scope: the refusal is
+ * reported, not swallowed.
+ *
+ * @param {string} environment
+ * @returns {{ scope: object|null, error: string|null }}
+ */
+function resolveScope(environment) {
+  if (!environment) return { scope: null, error: null };
+  try {
+    return { scope: resolveEnvironmentScope(environment), error: null };
+  } catch (error) {
+    return { scope: null, error: error.message };
+  }
 }
 
 /**
@@ -555,6 +617,11 @@ export function findAppInEvidence(evidence, appName) {
  *   reports now, when the operator read it separately
  * @param {number|null} [input.currentDeclaredMemoryMb] the declared
  *   memory the manifests render now
+ * @param {string} [input.environment] the environment the change is
+ *   scoped to; a change with no environment has no scope and is refused
+ * @param {object|null} [input.scope] the resolved app scope of that
+ *   environment: { environment, apps, otherEnvironment, otherApps }
+ * @param {string|null} [input.scopeError] why the scope could not be read
  * @returns {{ ok: boolean, blockers: Array<object>, nonce: string }}
  */
 export function evaluatePreflight({
@@ -566,6 +633,9 @@ export function evaluatePreflight({
   health = null,
   currentReleaseId = null,
   currentDeclaredMemoryMb = null,
+  environment = '',
+  scope = null,
+  scopeError = null,
 }) {
   const blockers = [];
   const kind = String(target?.kind ?? '');
@@ -612,6 +682,35 @@ export function evaluatePreflight({
     }
   } else {
     blockers.push(blocker('target-unknown', `unknown target kind "${kind}"`));
+  }
+
+  // A change must be SCOPED. The evidence document spans the whole
+  // organisation, so the environment is the only thing that says whether
+  // the target belongs to the environment the operator is working in.
+  const environmentId = String(environment ?? '').trim();
+  if (!environmentId) {
+    blockers.push(
+      blocker(
+        'environment-implicit',
+        'no environment was named, so the change has no scope — name the environment the change is made in',
+      ),
+    );
+  } else if (scopeError) {
+    blockers.push(blocker('environment-unknown', scopeError));
+  } else if (!scope || String(scope.environment ?? '') !== environmentId) {
+    blockers.push(
+      blocker(
+        'environment-unreadable',
+        `the app scope of the ${environmentId} environment could not be read, so the target cannot be placed`,
+      ),
+    );
+  } else if (app && scope.otherApps.includes(String(app.name ?? ''))) {
+    blockers.push(
+      blocker(
+        'environment-mismatch',
+        `app ${app.name} belongs to the ${scope.otherEnvironment} environment, not to ${environmentId}`,
+      ),
+    );
   }
 
   if (machine) {
@@ -708,7 +807,11 @@ export function evaluatePreflight({
   return {
     ok: blockers.length === 0,
     blockers,
-    nonce: blockers.length === 0 ? computeConfirmationNonce({ evidence, target }) : '',
+    environment: environmentId,
+    nonce:
+      blockers.length === 0
+        ? computeConfirmationNonce({ evidence, target: { ...target, environment: environmentId } })
+        : '',
   };
 }
 
@@ -720,10 +823,28 @@ export function evaluatePreflight({
  * @param {string|string[]} input.machineId the exact machine id (one)
  * @param {{ ok: boolean, blockers: Array<object> }} input.preflight
  * @param {string} input.nonce the operator's confirmation nonce
+ * @param {string} input.environment the environment the change is scoped to
  * @returns {{ ok: boolean, blockers: Array<object>, plan: object|null }}
  */
-export function planMachineDeletion({ evidence, machineId, preflight, nonce }) {
+export function planMachineDeletion({ evidence, machineId, preflight, nonce, environment = '' }) {
   const blockers = [];
+
+  // The plan is scoped. A plan without an environment could be executed
+  // against the wrong one, and a plan whose environment disagrees with
+  // the preflight it was built from is a plan for a different change.
+  const environmentId = String(environment ?? '').trim();
+  if (!environmentId) {
+    blockers.push(
+      blocker('environment-implicit', 'no environment was named, so the plan has no scope'),
+    );
+  } else if (preflight && String(preflight.environment ?? '') !== environmentId) {
+    blockers.push(
+      blocker(
+        'environment-mismatch',
+        `the preflight was made in the ${preflight.environment || '(unscoped)'} environment, but this plan is for ${environmentId}`,
+      ),
+    );
+  }
 
   // ONE EXACT OBJECT: more than one id is refused, not trimmed.
   const ids = Array.isArray(machineId) ? machineId.map((value) => String(value).trim()) : [String(machineId ?? '').trim()];
@@ -748,13 +869,13 @@ export function planMachineDeletion({ evidence, machineId, preflight, nonce }) {
   const id = ids[0] ?? '';
   const expected = computeConfirmationNonce({
     evidence,
-    target: { kind: TARGET_KIND.MACHINE, id },
+    target: { kind: TARGET_KIND.MACHINE, id, environment: environmentId },
   });
   if (String(nonce ?? '') !== expected) {
     blockers.push(
       blocker(
         'nonce-mismatch',
-        `the confirmation nonce does not match this target and this evidence snapshot (expected ${expected})`,
+        `the confirmation nonce does not match this target, this environment and this evidence snapshot (expected ${expected})`,
       ),
     );
   }
@@ -771,6 +892,7 @@ export function planMachineDeletion({ evidence, machineId, preflight, nonce }) {
     blockers: [],
     plan: {
       action: 'delete-machine',
+      environment: environmentId,
       target: { kind: TARGET_KIND.MACHINE, id, app: app?.name ?? machine.app ?? null },
       machine: {
         id: machine.id,
@@ -797,10 +919,25 @@ export function planMachineDeletion({ evidence, machineId, preflight, nonce }) {
  * @param {string} input.appName the exact app whose allocation is targeted
  * @param {{ ok: boolean, blockers: Array<object> }} input.preflight
  * @param {string} input.nonce the operator's confirmation nonce
+ * @param {string} input.environment the environment the change is scoped to
  * @returns {{ ok: boolean, blockers: Array<object>, plan: object|null }}
  */
-export function planEgressDeallocation({ evidence, appName, preflight, nonce }) {
+export function planEgressDeallocation({ evidence, appName, preflight, nonce, environment = '' }) {
   const blockers = [];
+
+  const environmentId = String(environment ?? '').trim();
+  if (!environmentId) {
+    blockers.push(
+      blocker('environment-implicit', 'no environment was named, so the plan has no scope'),
+    );
+  } else if (preflight && String(preflight.environment ?? '') !== environmentId) {
+    blockers.push(
+      blocker(
+        'environment-mismatch',
+        `the preflight was made in the ${preflight.environment || '(unscoped)'} environment, but this plan is for ${environmentId}`,
+      ),
+    );
+  }
 
   const id = String(appName ?? '').trim();
   if (!id) {
@@ -815,13 +952,13 @@ export function planEgressDeallocation({ evidence, appName, preflight, nonce }) 
 
   const expected = computeConfirmationNonce({
     evidence,
-    target: { kind: TARGET_KIND.EGRESS, id },
+    target: { kind: TARGET_KIND.EGRESS, id, environment: environmentId },
   });
   if (String(nonce ?? '') !== expected) {
     blockers.push(
       blocker(
         'nonce-mismatch',
-        `the confirmation nonce does not match this target and this evidence snapshot (expected ${expected})`,
+        `the confirmation nonce does not match this target, this environment and this evidence snapshot (expected ${expected})`,
       ),
     );
   }
@@ -838,6 +975,7 @@ export function planEgressDeallocation({ evidence, appName, preflight, nonce }) 
     blockers: [],
     plan: {
       action: 'deallocate-egress',
+      environment: environmentId,
       target: { kind: TARGET_KIND.EGRESS, id },
       egress: app.egress ?? null,
       preRead: {
@@ -1460,6 +1598,8 @@ export function main(argv = process.argv.slice(2)) {
       };
       const rollback = args.rollback ? readJsonFile(String(args.rollback)) : null;
       const health = args.health ? readJsonFile(String(args.health)) : null;
+      const environment = String(args.environment ?? '').trim();
+      const scope = resolveScope(environment);
       const result = evaluatePreflight({
         evidence,
         target,
@@ -1470,6 +1610,9 @@ export function main(argv = process.argv.slice(2)) {
         currentDeclaredMemoryMb: args['declared-memory-mb']
           ? Number(args['declared-memory-mb'])
           : null,
+        environment,
+        scope: scope.scope,
+        scopeError: scope.error,
       });
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       return result.ok ? 0 : 1;
@@ -1485,12 +1628,17 @@ export function main(argv = process.argv.slice(2)) {
         kind,
         id: String(kind === TARGET_KIND.MACHINE ? args.machine ?? '' : args.app ?? ''),
       };
+      const environment = String(args.environment ?? '').trim();
+      const scope = resolveScope(environment);
       const preflight = evaluatePreflight({
         evidence,
         target,
         now: args.now ? new Date(String(args.now)) : new Date(),
         rollback,
         health,
+        environment,
+        scope: scope.scope,
+        scopeError: scope.error,
       });
       const plan =
         kind === TARGET_KIND.MACHINE
@@ -1499,12 +1647,14 @@ export function main(argv = process.argv.slice(2)) {
               machineId: String(args.machine ?? ''),
               preflight,
               nonce: String(args.confirm ?? ''),
+              environment,
             })
           : planEgressDeallocation({
               evidence,
               appName: String(args.app ?? ''),
               preflight,
               nonce: String(args.confirm ?? ''),
+              environment,
             });
 
       if (!plan.ok) {
@@ -1589,6 +1739,7 @@ export function main(argv = process.argv.slice(2)) {
 
     console.error(
       '::error::usage: right-size-fly.mjs <capture|topology|inventory|reconcile|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
+      '::error::note: preflight, delete-machine and deallocate-egress require --environment <production|staging>',
     );
     return 2;
   } catch (error) {

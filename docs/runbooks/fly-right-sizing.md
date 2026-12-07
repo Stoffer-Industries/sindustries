@@ -90,9 +90,9 @@ node infra/cloud/scripts/right-size-fly.mjs <command> [flags]
 | `reconcile --capture <file> --topology derived\|<file> [--out <file>]` | Prices the live topology and reports compute vs account free-tier eligibility | no |
 | `topology [--out <file>]` | Prints the declared topology derived from the committed configuration | no |
 | `candidate-config --surface platform\|health-probe --memory-mb <n> [--environment production] [--out <file>]` | Renders the committed production overlay plus one `[[vm]]` memory block and proves ONLY the VM memory differs | no |
-| `preflight --evidence <file> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
-| `delete-machine --evidence <file> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
-| `deallocate-egress --evidence <file> --app <app> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deallocation of ONE app's egress allocations | no — it produces the plan; the operator executes the provider change |
+| `preflight --evidence <file> --environment <production\|staging> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
+| `delete-machine --evidence <file> --environment <production\|staging> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
+| `deallocate-egress --evidence <file> --environment <production\|staging> --app <app> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deallocation of ONE app's egress allocations | no — it produces the plan; the operator executes the provider change |
 | `verify --evidence <file> --post-read <file> [--out <file>]` | Appends the post-change read to the evidence record | no |
 
 **The CLI never performs the mutation.** It reads, classifies, prices, refuses
@@ -156,6 +156,32 @@ reconciliation against the topology that was in force when the capture
 was taken. The reconciliation record says which was used
 (`topologySource`).
 
+### The environment scope of a change
+
+`preflight`, `delete-machine` and `deallocate-egress` require
+`--environment <production|staging>`. **A change with no environment has
+no scope and is refused** (`environment-implicit`).
+
+The evidence document is organisation-wide: it holds the staging apps and
+the production apps together, so it cannot say which environment a Machine
+belongs to. The scope comes from the environment manifest, which names the
+platform app and the health-probe app of each environment. An app that
+belongs to the OTHER environment is refused (`environment-mismatch`), so a
+staging Machine cannot be authorised by an operator working in production,
+and a production Machine cannot be authorised by an operator working in
+staging.
+
+The environment is part of the confirmation nonce, so a nonce minted in one
+environment does not authorise a change in the other, and the plan records
+the environment it was made for.
+
+One limit, stated plainly: an app the repository no longer declares
+belongs to NO environment — the manifest does not name it. Such an app is
+the AC1 cleanup case, and its removal is authorised by the evidence itself
+(the app is undeclared and the Machine is stopped), not by the scope. If a
+retired app is in fact the other environment's, the operator must say so in
+the evidence; the tool cannot infer it from a name.
+
 ---
 
 ## 3. The guards (what refuses a change, and why)
@@ -183,6 +209,10 @@ means no nonce is issued.
 | `missing-rollback` | No rollback was recorded | Record the rollback first; a change that cannot be undone is not authorised |
 | `bulk-target-refused` | The target names more than one object | One exact object per change |
 | `preflight-refused` | The preflight did not pass | Clear the blockers above |
+| `environment-implicit` | No environment was named | Name the environment the change is made in — a change with no scope is refused |
+| `environment-unknown` | The named environment is not one this tool knows | Use `production` or `staging` |
+| `environment-unreadable` | The app scope of the environment could not be read | Fix the read; an unreadable scope is never an empty one |
+| `environment-mismatch` | The target's app belongs to the OTHER environment | A staging app is not changed under a production scope, and the other way round |
 
 **The confirmation nonce** is derived from the evidence and the target
 (`sha256(schemaVersion|capturedAt|kind|id)`, first 16 hex characters). It

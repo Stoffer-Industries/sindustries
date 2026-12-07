@@ -68,6 +68,18 @@ const ROLLBACK = { restore: 'fly machine start <machine-id>', verifiedAt: CAPTUR
 const HEALTH = { routes: [{ path: '/__status', ok: true }] };
 
 /**
+ * The app scope of the production environment, as the environment manifest
+ * resolves it: production owns the platform app and the health-probe app,
+ * and staging owns its own two.
+ */
+const PRODUCTION_SCOPE = {
+  environment: 'production',
+  apps: ['sindustries-platform-production', 'sindustries-health-probe-production'],
+  otherEnvironment: 'staging',
+  otherApps: ['sindustries-platform-staging', 'sindustries-health-probe-staging'],
+};
+
+/**
  * An evidence document with three apps:
  *   - a DECLARED app whose runtime Machine is started (never removable);
  *   - an UNDECLARED app whose stopped Machine is stale (removable);
@@ -191,7 +203,7 @@ describe('right-size-fly: the confirmation nonce', () => {
 
 describe('right-size-fly: the preflight gates', () => {
   it('passes for a stopped Machine of an undeclared app, and returns the nonce', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -204,7 +216,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses evidence that is older than the age limit', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence({ capturedAt: '2026-12-07T07:00:00Z' }),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -216,7 +228,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses evidence it cannot validate', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence({ schemaVersion: 99 }),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -228,7 +240,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses a target the evidence does not contain', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-never-seen' },
       now: NOW,
@@ -240,7 +252,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses the declared runtime of a declared app', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-declared' },
       now: NOW,
@@ -253,7 +265,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses a concurrent release', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -266,7 +278,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses config drift between the manifests and the evidence', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -279,7 +291,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses a missing rollback', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -291,7 +303,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('treats an absent health read as unreadable, not as healthy', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -303,7 +315,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses an unhealthy route', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -315,7 +327,7 @@ describe('right-size-fly: the preflight gates', () => {
   });
 
   it('refuses an allowlisted egress allocation', () => {
-    const result = evaluatePreflight({
+    const result = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'egress', id: 'sindustries-allowlisted-app' },
       now: NOW,
@@ -329,7 +341,7 @@ describe('right-size-fly: the preflight gates', () => {
 
 describe('right-size-fly: planning a Machine removal', () => {
   const passing = () =>
-    evaluatePreflight({
+    evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence: makeEvidence(),
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
@@ -340,7 +352,7 @@ describe('right-size-fly: planning a Machine removal', () => {
   it('plans one exact Machine when every gate passed', () => {
     const evidence = makeEvidence();
     const preflight = passing();
-    const result = planMachineDeletion({
+    const result = planMachineDeletion({ environment: 'production',
       evidence,
       machineId: 'machine-stale',
       preflight,
@@ -356,7 +368,7 @@ describe('right-size-fly: planning a Machine removal', () => {
   it('refuses more than one target instead of trimming it to one', () => {
     const evidence = makeEvidence();
     const preflight = passing();
-    const result = planMachineDeletion({
+    const result = planMachineDeletion({ environment: 'production',
       evidence,
       machineId: ['machine-stale', 'machine-declared'],
       preflight,
@@ -369,7 +381,7 @@ describe('right-size-fly: planning a Machine removal', () => {
   it('refuses a target that names a pattern rather than one object', () => {
     const evidence = makeEvidence();
     const preflight = passing();
-    const result = planMachineDeletion({
+    const result = planMachineDeletion({ environment: 'production',
       evidence,
       machineId: 'machine-*',
       preflight,
@@ -382,7 +394,7 @@ describe('right-size-fly: planning a Machine removal', () => {
   it('refuses a nonce that does not match this target and snapshot', () => {
     const evidence = makeEvidence();
     const preflight = passing();
-    const result = planMachineDeletion({
+    const result = planMachineDeletion({ environment: 'production',
       evidence,
       machineId: 'machine-stale',
       preflight,
@@ -394,14 +406,14 @@ describe('right-size-fly: planning a Machine removal', () => {
 
   it('refuses when the preflight did not pass', () => {
     const evidence = makeEvidence();
-    const failed = evaluatePreflight({
+    const failed = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence,
       target: { kind: 'machine', id: 'machine-stale' },
       now: NOW,
       rollback: null,
       health: HEALTH,
     });
-    const result = planMachineDeletion({
+    const result = planMachineDeletion({ environment: 'production',
       evidence,
       machineId: 'machine-stale',
       preflight: failed,
@@ -415,7 +427,7 @@ describe('right-size-fly: planning a Machine removal', () => {
 describe('right-size-fly: planning an egress deallocation', () => {
   it('plans one exact allocation whose owner confirmed it is unused', () => {
     const evidence = makeEvidence();
-    const preflight = evaluatePreflight({
+    const preflight = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence,
       target: { kind: 'egress', id: 'sindustries-retired-staging' },
       now: NOW,
@@ -423,7 +435,7 @@ describe('right-size-fly: planning an egress deallocation', () => {
       health: HEALTH,
     });
     assert.equal(preflight.ok, true, JSON.stringify(preflight.blockers));
-    const result = planEgressDeallocation({
+    const result = planEgressDeallocation({ environment: 'production',
       evidence,
       appName: 'sindustries-retired-staging',
       preflight,
@@ -437,7 +449,7 @@ describe('right-size-fly: planning an egress deallocation', () => {
 
   it('refuses an allowlisted allocation', () => {
     const evidence = makeEvidence();
-    const preflight = evaluatePreflight({
+    const preflight = evaluatePreflight({ environment: 'production', scope: PRODUCTION_SCOPE,
       evidence,
       target: { kind: 'egress', id: 'sindustries-allowlisted-app' },
       now: NOW,
@@ -445,7 +457,7 @@ describe('right-size-fly: planning an egress deallocation', () => {
       health: HEALTH,
     });
     assert.equal(preflight.ok, false);
-    const result = planEgressDeallocation({
+    const result = planEgressDeallocation({ environment: 'production',
       evidence,
       appName: 'sindustries-allowlisted-app',
       preflight,
@@ -557,6 +569,8 @@ describe('right-size-fly: the CLI', () => {
         'preflight',
         '--evidence',
         evidencePath,
+        '--environment',
+        'production',
         '--target',
         'machine-stale',
         '--now',
@@ -574,6 +588,8 @@ describe('right-size-fly: the CLI', () => {
         'delete-machine',
         '--evidence',
         evidencePath,
+        '--environment',
+        'production',
         '--machine',
         'machine-stale',
         '--now',
@@ -617,6 +633,8 @@ describe('right-size-fly: the CLI', () => {
         'delete-machine',
         '--evidence',
         evidencePath,
+        '--environment',
+        'production',
         '--machine',
         'machine-stale',
         '--now',
@@ -1142,5 +1160,213 @@ describe('right-size-fly: the derived topology', () => {
     assert.equal(record.topologySource.kind, 'derived');
     assert.ok(record.topologySource.derivedFrom.length > 0);
     assert.equal(record.apps[0].declared, true);
+  });
+});
+
+/**
+ * The staging scope: the same shape, the other environment.
+ */
+const STAGING_SCOPE = {
+  environment: 'staging',
+  apps: ['sindustries-platform-staging', 'sindustries-health-probe-staging'],
+  otherEnvironment: 'production',
+  otherApps: ['sindustries-platform-production', 'sindustries-health-probe-production'],
+};
+
+/**
+ * An evidence document that also holds a staging app, so the scope has
+ * something to refuse.
+ */
+function makeStagingEvidence() {
+  const evidence = makeEvidence();
+  return {
+    ...evidence,
+    apps: [
+      ...evidence.apps,
+      {
+        name: 'sindustries-platform-staging',
+        declared: true,
+        machines: [
+          {
+            id: 'machine-staging',
+            app: 'sindustries-platform-staging',
+            state: 'stopped',
+            release: 'rel-staging',
+            processGroup: 'platform',
+            memoryMb: 2048,
+            classification: 'stale',
+            evidence: ['the app is declared and the machine is stopped'],
+          },
+        ],
+        egress: {
+          fingerprints: [],
+          owners: [],
+          allowlistedFingerprints: [],
+          decision: 'unresolved',
+          reason: 'the provider returned no readable address for this allocation',
+        },
+      },
+    ],
+  };
+}
+
+describe('right-size-fly: the environment scope', () => {
+  it('refuses a change that names no environment', () => {
+    const result = evaluatePreflight({
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+      scope: PRODUCTION_SCOPE,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('environment-implicit'));
+  });
+
+  it('refuses an environment it cannot read', () => {
+    const result = evaluatePreflight({
+      environment: 'prodution',
+      scope: null,
+      scopeError: 'unknown environment "prodution" — expected one of production or staging',
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('environment-unknown'));
+  });
+
+  it('refuses a scope it cannot read rather than assuming an empty one', () => {
+    const result = evaluatePreflight({
+      environment: 'production',
+      scope: null,
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('environment-unreadable'));
+  });
+
+  it('refuses a target that belongs to the other environment', () => {
+    const result = evaluatePreflight({
+      environment: 'production',
+      scope: PRODUCTION_SCOPE,
+      evidence: makeStagingEvidence(),
+      target: { kind: 'machine', id: 'machine-staging' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    assert.equal(result.ok, false);
+    assert.deepEqual(codes(result), ['environment-mismatch']);
+  });
+
+  it('binds the nonce to the environment, so a nonce cannot cross over', () => {
+    const production = evaluatePreflight({
+      environment: 'production',
+      scope: PRODUCTION_SCOPE,
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    const staging = evaluatePreflight({
+      environment: 'staging',
+      scope: STAGING_SCOPE,
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    assert.equal(production.ok, true, JSON.stringify(production.blockers));
+    assert.equal(staging.ok, true, JSON.stringify(staging.blockers));
+    assert.notEqual(production.nonce, staging.nonce);
+  });
+
+  it('refuses a plan whose environment disagrees with its preflight', () => {
+    const preflight = evaluatePreflight({
+      environment: 'production',
+      scope: PRODUCTION_SCOPE,
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    const result = planMachineDeletion({
+      environment: 'staging',
+      evidence: makeEvidence(),
+      machineId: 'machine-stale',
+      preflight,
+      nonce: preflight.nonce,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('environment-mismatch'));
+  });
+
+  it('records the environment in the plan it authorises', () => {
+    const preflight = evaluatePreflight({
+      environment: 'production',
+      scope: PRODUCTION_SCOPE,
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: NOW,
+      rollback: ROLLBACK,
+      health: HEALTH,
+    });
+    const result = planMachineDeletion({
+      environment: 'production',
+      evidence: makeEvidence(),
+      machineId: 'machine-stale',
+      preflight,
+      nonce: preflight.nonce,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.blockers));
+    assert.equal(result.plan.environment, 'production');
+  });
+
+  it('refuses a CLI preflight that names no environment', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-fly-'));
+    const evidencePath = join(dir, 'evidence.json');
+    const rollbackPath = join(dir, 'rollback.json');
+    const healthPath = join(dir, 'health.json');
+    writeFileSync(evidencePath, JSON.stringify(makeEvidence()));
+    writeFileSync(rollbackPath, JSON.stringify(ROLLBACK));
+    writeFileSync(healthPath, JSON.stringify(HEALTH));
+
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    const chunks = [];
+    process.stdout.write = (chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    };
+    let code;
+    try {
+      code = main([
+        'preflight',
+        '--evidence',
+        evidencePath,
+        '--target',
+        'machine-stale',
+        '--now',
+        '2026-12-07T08:10:00Z',
+        '--rollback',
+        rollbackPath,
+        '--health',
+        healthPath,
+      ]);
+    } finally {
+      process.stdout.write = originalWrite;
+    }
+    assert.equal(code, 1);
+    assert.ok(chunks.join('').includes('environment-implicit'));
   });
 });
