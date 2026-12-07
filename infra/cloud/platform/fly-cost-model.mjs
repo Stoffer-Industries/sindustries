@@ -182,6 +182,47 @@ export function priceMachineMonth(machine, facts = FLY_PRICING_FACTS) {
 }
 
 /**
+ * The kinds of egress allocation the price table can speak about.
+ *
+ * STATIC and DEDICATED allocations are the ones an operator can act on:
+ * they are billed outside the free-plan credit and they can be
+ * deallocated. PLAN_INCLUDED allocations ship with every app and cannot
+ * be deallocated at all. UNKNOWN is an allocation whose type the price
+ * table does not name — it is neither dismissed nor priced.
+ */
+export const EGRESS_ALLOCATION_KIND = Object.freeze({
+  STATIC: 'static-egress',
+  DEDICATED: 'dedicated',
+  PLAN_INCLUDED: 'plan-included',
+  UNKNOWN: 'unknown',
+});
+
+/**
+ * Classify one egress allocation by its provider type.
+ *
+ * THIS IS THE ONE READER of an allocation type. The price table and the
+ * egress audit both have to know what kind of allocation they are
+ * looking at, and the two must not disagree: an audit that calls a
+ * static egress IP "plan-included" asks the operator to confirm the
+ * useless, and a price table that calls a shared address "static
+ * egress" bills for an address nobody can deallocate.
+ *
+ * The vocabulary is the provider's: `fly ips list --json` reports
+ * `egress_v4` and `egress_v6` for the static addresses, `shared_v4` for
+ * the shared IPv4 and `v6` for the anycast IPv6.
+ *
+ * @param {unknown} type the provider's allocation type
+ * @returns {string} one of EGRESS_ALLOCATION_KIND
+ */
+export function classifyEgressAllocationType(type) {
+  const text = String(type ?? '').trim().toLowerCase();
+  if (text === 'egress_v4' || text === 'egress_v6') return EGRESS_ALLOCATION_KIND.STATIC;
+  if (text === 'dedicated_v4') return EGRESS_ALLOCATION_KIND.DEDICATED;
+  if (text === 'shared_v4' || text === 'v6') return EGRESS_ALLOCATION_KIND.PLAN_INCLUDED;
+  return EGRESS_ALLOCATION_KIND.UNKNOWN;
+}
+
+/**
  * Price the egress allocations of one app.
  *
  * A shared IPv4 and the anycast IPv6 addresses are free on every plan; a
@@ -226,13 +267,14 @@ export function priceEgressAllocations(allocations, facts = FLY_PRICING_FACTS) {
       continue;
     }
     const type = String(allocation?.type ?? '').trim().toLowerCase();
-    if (type === 'egress_v4' || type === 'egress_v6') {
+    const kind = classifyEgressAllocationType(type);
+    if (kind === EGRESS_ALLOCATION_KIND.STATIC) {
       total += facts.staticEgressIpUsdPerMonth;
       items.push({ type, usd: facts.staticEgressIpUsdPerMonth, basis: 'a static egress IP' });
-    } else if (type === 'dedicated_v4') {
+    } else if (kind === EGRESS_ALLOCATION_KIND.DEDICATED) {
       total += facts.dedicatedIpv4UsdPerMonth;
       items.push({ type, usd: facts.dedicatedIpv4UsdPerMonth, basis: 'a dedicated IPv4 address' });
-    } else if (type === 'shared_v4' || type === 'v6') {
+    } else if (kind === EGRESS_ALLOCATION_KIND.PLAN_INCLUDED) {
       items.push({ type, usd: 0, basis: 'a shared IPv4 or anycast IPv6 address, which every plan includes' });
     } else {
       unknownType += 1;

@@ -651,6 +651,63 @@ describe('right-size-fly: the inventory', () => {
     assert.equal(evidence.apps[0].egress.decision, 'unresolved');
     assert.equal(evidence.apps[0].egress.fingerprints.length, 0);
   });
+
+  it('audits only the static egress allocation and records what it left out', () => {
+    const evidence = buildInventory({
+      capture: {
+        organisation: 'sindustries-test',
+        capturedAt: CAPTURED_AT,
+        apps: [
+          {
+            name: 'sindustries-platform-production',
+            machines: [],
+            egress: {
+              addresses: ['203.0.113.7', '203.0.113.8'],
+              allocations: [
+                { id: 'a1', address: '203.0.113.7', type: 'shared_v4' },
+                { id: 'a2', address: '203.0.113.8', type: 'egress_v4' },
+              ],
+            },
+          },
+        ],
+      },
+      topology: { apps: {} },
+    });
+
+    const egress = evidence.apps[0].egress;
+    assert.equal(egress.fingerprints.length, 1);
+    assert.equal(egress.planIncludedCount, 1);
+    assert.deepEqual(egress.types, { shared_v4: 1, egress_v4: 1 });
+    assert.ok(egress.reason.includes('1 of 1 address(es)'));
+  });
+
+  it('records an app that holds only plan-included addresses as having nothing to deallocate', () => {
+    const evidence = buildInventory({
+      capture: {
+        organisation: 'sindustries-test',
+        capturedAt: CAPTURED_AT,
+        apps: [
+          {
+            name: 'sindustries-platform-staging',
+            machines: [],
+            egress: {
+              addresses: ['203.0.113.7', '203.0.113.8'],
+              allocations: [
+                { id: 'a1', address: '203.0.113.7', type: 'shared_v4' },
+                { id: 'a2', address: '203.0.113.8', type: 'v6' },
+              ],
+            },
+          },
+        ],
+      },
+      topology: { apps: {} },
+    });
+
+    const egress = evidence.apps[0].egress;
+    assert.equal(egress.decision, 'retain');
+    assert.equal(egress.fingerprints.length, 0);
+    assert.equal(egress.planIncludedCount, 2);
+  });
 });
 
 describe('right-size-fly: the verification record', () => {
@@ -1330,6 +1387,66 @@ describe('right-size-fly: the reconciliation', () => {
     assert.equal(record.apps[0].classifications.stale, 0);
     assert.equal(record.apps[0].classifications['declared-runtime'], 1);
     assert.equal(record.apps[0].classifications.unknown, 1);
+  });
+
+  it('does not report an egress difference for an app that holds only plan-included addresses', () => {
+    const record = buildReconciliation({
+      capture: {
+        ...CAPTURE,
+        apps: [
+          {
+            name: 'platform-production',
+            machines: CAPTURE.apps[0].machines,
+            egress: {
+              addresses: ['203.0.113.7'],
+              allocations: [{ id: 'a1', address: '203.0.113.7', type: 'shared_v4' }],
+            },
+          },
+        ],
+      },
+      topology: TOPOLOGY,
+    });
+
+    const differences = record.apps[0].differences.join(' ');
+    assert.ok(!differences.includes('the egress of'));
+    assert.equal(record.apps[0].egress.decision, 'retain');
+  });
+
+  it('still reports an egress difference for an app whose static egress is unresolved', () => {
+    const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY });
+
+    assert.ok(record.apps[0].differences.join(' ').includes('the egress of'));
+  });
+
+  it('refuses to plan the deallocation of an app that holds no static egress allocation', () => {
+    const evidence = buildInventory({
+      capture: {
+        organisation: 'sindustries-test',
+        capturedAt: CAPTURED_AT,
+        apps: [
+          {
+            name: 'sindustries-platform-production',
+            machines: [],
+            egress: {
+              addresses: ['203.0.113.7'],
+              allocations: [{ id: 'a1', address: '203.0.113.7', type: 'shared_v4' }],
+            },
+          },
+        ],
+      },
+      topology: { apps: {} },
+    });
+
+    const result = planEgressDeallocation({
+      evidence,
+      appName: 'sindustries-platform-production',
+      preflight: { ok: true, nonce: 'nonce', environment: 'production' },
+      nonce: 'nonce',
+      environment: 'production',
+    });
+
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('egress-nothing-to-deallocate'));
   });
 
   it('names a stopped Machine of an undeclared app as a removal candidate', () => {

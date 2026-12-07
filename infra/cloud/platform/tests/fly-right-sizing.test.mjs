@@ -242,6 +242,7 @@ describe('classifyFlyMachine', () => {
 describe('redactEgressAllocation', () => {
   const ADDRESS_A = '203.0.113.10';
   const ADDRESS_B = '203.0.113.11';
+  const ADDRESS_C = '203.0.113.12';
 
   it('reduces addresses to fingerprints and never returns the address', () => {
     const result = redactEgressAllocation({ app: DECLARED_APP, addresses: [ADDRESS_A] });
@@ -297,6 +298,55 @@ describe('redactEgressAllocation', () => {
     const result = redactEgressAllocation({ app: DECLARED_APP, addresses: [] });
 
     assert.equal(result.decision, EGRESS_DECISION.UNRESOLVED);
+  });
+
+  it('audits the static egress allocation and leaves the plan-included addresses out of the audit', () => {
+    const result = redactEgressAllocation({
+      app: DECLARED_APP,
+      allocations: [
+        { type: 'shared_v4', address: ADDRESS_A },
+        { type: 'v6', address: ADDRESS_B },
+        { type: 'egress_v4', address: ADDRESS_C },
+      ],
+    });
+
+    assert.deepEqual(result.fingerprints, [ipFingerprint(ADDRESS_C)]);
+    assert.deepEqual(result.types, { shared_v4: 1, v6: 1, egress_v4: 1 });
+    assert.equal(result.planIncludedCount, 2);
+    assert.equal(result.decision, EGRESS_DECISION.UNRESOLVED);
+    assert.ok(result.reason.includes('1 of 1 address(es)'));
+  });
+
+  it('retains an app that holds only plan-included addresses', () => {
+    const result = redactEgressAllocation({
+      app: DECLARED_APP,
+      allocations: [{ type: 'shared_v4', address: ADDRESS_A }, { type: 'v6', address: ADDRESS_B }],
+    });
+
+    assert.equal(result.decision, EGRESS_DECISION.RETAIN);
+    assert.deepEqual(result.fingerprints, []);
+    assert.equal(result.planIncludedCount, 2);
+  });
+
+  it('keeps an allocation whose type the price table does not name in the audited set', () => {
+    const result = redactEgressAllocation({
+      app: DECLARED_APP,
+      allocations: [{ type: 'mystery_v9', address: ADDRESS_A }],
+    });
+
+    assert.deepEqual(result.fingerprints, [ipFingerprint(ADDRESS_A)]);
+    assert.equal(result.decision, EGRESS_DECISION.UNRESOLVED);
+    assert.ok(result.reason.includes('mystery_v9'));
+  });
+
+  it('does not read an address it cannot fingerprint as plan-included', () => {
+    const result = redactEgressAllocation({
+      app: DECLARED_APP,
+      allocations: [{ type: 'shared_v4', address: '' }],
+    });
+
+    assert.equal(result.decision, EGRESS_DECISION.UNRESOLVED);
+    assert.deepEqual(result.fingerprints, []);
   });
 });
 

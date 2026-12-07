@@ -55,6 +55,7 @@
 import { isIP } from 'node:net';
 
 import { ipFingerprint } from './egress-allowlist-facts.mjs';
+import { classifyEgressAllocationType, EGRESS_ALLOCATION_KIND } from './fly-cost-model.mjs';
 
 /**
  * The version of the evidence shape this module produces and accepts.
@@ -477,7 +478,26 @@ export function isCleanupCandidate(record) {
  *     allocation the provider would not describe is not an allocation
  *     with nothing attached to it.
  *
- * @param {unknown} allocation { app, addresses: [...] }
+ * THE ALLOCATION TYPE IS PART OF THE AUDIT.
+ *
+ * The provider gives every allocation a type, and the type says whether
+ * the address can be deallocated at all: a static egress IP and a
+ * dedicated IPv4 can, a shared IPv4 and the anycast IPv6 ship with every
+ * app and cannot. An audit that drops the type asks the operator to
+ * confirm the useless — it puts the plan-included addresses of an app
+ * into the same list as the static egress IPs, so "4 of 4 address(es)
+ * have no owner confirmation that they are unused" reads as four things
+ * to act on when two of them cannot be acted on at all.
+ *
+ * So the allocations are PARTITIONED by type: the plan-included ones are
+ * recorded and counted, and the audit (the decision, the allowlist
+ * check, the owner confirmation) speaks about the rest. An allocation
+ * whose type the price table does not name is NOT dismissed with the
+ * plan-included ones: it stays in the audited set and is named, because
+ * an allocation nobody can classify is not an allocation nobody has to
+ * look at.
+ *
+ * @param {unknown} allocation { app, allocations: [{ type, address }] } or { app, addresses: [...] }
  * @param {object} context
  * @param {string[]} context.allowlistedFingerprints fingerprints that appear in a live allowlist
  * @param {Record<string, string>} context.ownersByFingerprint fingerprint -> dependency owner
@@ -489,69 +509,133 @@ export function redactEgressAllocation(allocation, context = {}) {
   const ownersByFingerprint = context.ownersByFingerprint ?? {};
   const confirmedUnused = new Set(context.confirmedUnusedFingerprints ?? []);
 
-  const addresses = Array.isArray(allocation?.addresses) ? allocation.addresses : [];
-  const fingerprints = [];
-  for (const address of addresses) {
-    const fingerprint = ipFingerprint(address);
-    if (fingerprint && !fingerprints.includes(fingerprint)) fingerprints.push(fingerprint);
+  const entries = readEgressAllocationEntries(allocation);
+
+  const types = {};
+  const audited = [];
+  const planIncluded = [];
+  const unclassifiedTypes = [];
+
+  for (const entry of entries) {
+    const typeKey = String(entry.type ?? '').trim().toLowerCase() || 'unknown';
+    types[typeKey] = (types[typeKey] ?? 0) + 1;
+
+    const kind = classifyEgressAllocationType(entry.type);
+    const fingerprint = ipFingerprint(entry.address);
+    if (!fingerprint) continue;
+
+    if (kind === EGRESS_ALLOCATION_KIND.PLAN_INCLUDED) {
+      if (!planIncluded.includes(fingerprint)) planIncluded.push(fingerprint);
+      continue;
+    }
+    if (kind === EGRESS_ALLOCATION_KIND.UNKNOWN && entry.type) {
+      if (!unclassifiedTypes.includes(typeKey)) unclassifiedTypes.push(typeKey);
+    }
+    if (!audited.includes(fingerprint)) audited.push(fingerprint);
   }
 
+  const fingerprints = audited;
   const owners = [];
   for (const fingerprint of fingerprints) {
     const owner = ownersByFingerprint[fingerprint];
     if (owner && !owners.includes(owner)) owners.push(owner);
   }
 
-  if (fingerprints.length === 0) {
+  const shared = {
+    fingerprints,
+    owners,
+    types,
+    planIncludedFingerprints: planIncluded,
+    planIncludedCount: planIncluded.length,
+  };
+
+  if (entries.length === 0 || (fingerprints.length === 0 && planIncluded.length === 0)) {
     return {
-      fingerprints,
-      owners,
+      ...shared,
       allowlistedFingerprints: [],
       decision: EGRESS_DECISION.UNRESOLVED,
       reason: 'the provider returned no readable address for this allocation, which is not the same as an allocation with nothing attached',
     };
   }
 
+  if (fingerprints.length === 0) {
+    return {
+      ...shared,
+      allowlistedFingerprints: [],
+      decision: EGRESS_DECISION.RETAIN,
+      reason:
+        `every one of the ${planIncluded.length} address(es) is included in the plan and cannot be deallocated, so this app holds no static egress allocation to audit`,
+    };
+  }
+
+  const unclassifiedNote =
+    unclassifiedTypes.length > 0
+      ? `; ${unclassifiedTypes.length} allocation type(s) the price table does not name (${unclassifiedTypes.join(', ')}) could not be classified and stay in the audited set`
+      : '';
+
   const allowlistedHits = fingerprints.filter((fingerprint) => allowlisted.has(fingerprint));
   if (allowlistedHits.length > 0) {
     return {
-      fingerprints,
-      owners,
+      ...shared,
       allowlistedFingerprints: allowlistedHits,
       decision: EGRESS_DECISION.RETAIN,
-      reason: `${allowlistedHits.length} of ${fingerprints.length} address(es) appear in a live allowlist`,
+      reason: `${allowlistedHits.length} of ${fingerprints.length} address(es) appear in a live allowlist${unclassifiedNote}`,
     };
   }
 
   const unconfirmed = fingerprints.filter((fingerprint) => !confirmedUnused.has(fingerprint));
   if (unconfirmed.length > 0) {
     return {
-      fingerprints,
-      owners,
+      ...shared,
       allowlistedFingerprints: allowlistedHits,
       decision: EGRESS_DECISION.UNRESOLVED,
-      reason: `${unconfirmed.length} of ${fingerprints.length} address(es) have no owner confirmation that they are unused`,
+      reason: `${unconfirmed.length} of ${fingerprints.length} address(es) have no owner confirmation that they are unused${unclassifiedNote}`,
     };
   }
 
   const unowned = fingerprints.filter((fingerprint) => !ownersByFingerprint[fingerprint]);
   if (unowned.length > 0) {
     return {
-      fingerprints,
-      owners,
+      ...shared,
       allowlistedFingerprints: allowlistedHits,
       decision: EGRESS_DECISION.UNRESOLVED,
-      reason: `${unowned.length} of ${fingerprints.length} address(es) have no declared dependency owner`,
+      reason: `${unowned.length} of ${fingerprints.length} address(es) have no declared dependency owner${unclassifiedNote}`,
     };
   }
 
   return {
-    fingerprints,
-    owners,
+    ...shared,
     allowlistedFingerprints: allowlistedHits,
     decision: EGRESS_DECISION.DEALLOCATE,
-    reason: 'no address is allowlisted and every owner confirmed the allocation is unused',
+    reason: `no address is allowlisted and every owner confirmed the allocation is unused${unclassifiedNote}`,
   };
+}
+
+/**
+ * Read the allocation entries of one app out of the shape the caller
+ * hands over.
+ *
+ * The typed shape (`allocations: [{ type, address }]`) is the one the
+ * capture produces. The untyped shape (`addresses: [...]`) is still
+ * accepted, and an address with no type is treated as UNCLASSIFIED —
+ * it stays in the audited set rather than being assumed harmless.
+ *
+ * @param {unknown} allocation
+ * @returns {Array<{ type: string, address: string }>}
+ */
+function readEgressAllocationEntries(allocation) {
+  const source = allocation && typeof allocation === 'object' ? allocation : {};
+  const typed = Array.isArray(source.allocations) ? source.allocations : null;
+  if (typed && typed.length > 0) {
+    return typed
+      .filter((entry) => entry && typeof entry === 'object')
+      .map((entry) => ({
+        type: String(entry.type ?? '').trim().toLowerCase(),
+        address: String(entry.address ?? '').trim(),
+      }));
+  }
+  const addresses = Array.isArray(source.addresses) ? source.addresses : [];
+  return addresses.map((address) => ({ type: '', address: String(address ?? '').trim() }));
 }
 
 /**

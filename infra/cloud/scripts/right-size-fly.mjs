@@ -832,9 +832,21 @@ export function evaluatePreflight({
     const egress = app.egress ?? {};
     const decision = String(egress.decision ?? EGRESS_DECISION.UNRESOLVED);
     if (decision === EGRESS_DECISION.RETAIN) {
-      blockers.push(
-        blocker('egress-allowlisted', `the egress allocation of app ${id} is allowlisted, so it is retained`),
-      );
+      const allowlistedHits = Array.isArray(egress.allowlistedFingerprints)
+        ? egress.allowlistedFingerprints
+        : [];
+      if (allowlistedHits.length > 0) {
+        blockers.push(
+          blocker('egress-allowlisted', `the egress allocation of app ${id} is allowlisted, so it is retained`),
+        );
+      } else {
+        blockers.push(
+          blocker(
+            'egress-nothing-to-deallocate',
+            `app ${id} holds no static egress allocation to deallocate: ${egress.reason ?? 'no reason recorded'}`,
+          ),
+        );
+      }
     } else if (decision !== EGRESS_DECISION.DEALLOCATE) {
       blockers.push(
         blocker(
@@ -1049,6 +1061,16 @@ export function planEgressDeallocation({ evidence, appName, preflight, nonce, en
   const app = findAppInEvidence(evidence, id);
   if (!app) {
     blockers.push(blocker('target-unknown', `the evidence contains no app named ${id}`));
+  } else {
+    const audited = Array.isArray(app.egress?.fingerprints) ? app.egress.fingerprints : [];
+    if (audited.length === 0) {
+      blockers.push(
+        blocker(
+          'egress-nothing-to-deallocate',
+          `the evidence holds no static egress allocation for app ${id}, so there is nothing to deallocate`,
+        ),
+      );
+    }
   }
 
   if (blockers.length > 0) return { ok: false, blockers, plan: null };
@@ -1193,7 +1215,7 @@ export function buildInventory({ capture, topology, pricing = null }) {
       return { ...machine, ...classified };
     });
     const egress = redactEgressAllocation(
-      { app: name, addresses: entry?.egress?.addresses ?? [] },
+      { app: name, allocations: entry?.egress?.allocations ?? [], addresses: entry?.egress?.addresses ?? [] },
       {
         allowlistedFingerprints: capture?.allowlistedFingerprints ?? [],
         ownersByFingerprint: capture?.ownersByFingerprint ?? {},
@@ -1210,6 +1232,9 @@ export function buildInventory({ capture, topology, pricing = null }) {
         allowlistedFingerprints: egress.allowlistedFingerprints ?? [],
         decision: egress.decision,
         reason: egress.reason,
+        types: egress.types ?? {},
+        planIncludedFingerprints: egress.planIncludedFingerprints ?? [],
+        planIncludedCount: egress.planIncludedCount ?? 0,
       },
     });
   }
@@ -1322,9 +1347,16 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
         `${stopped.length} stopped Machine(s) of "${name}" match the declared shape: rollback material that still bills its rootfs`,
       );
     }
-    if (evidenceApp?.egress?.decision && evidenceApp.egress.decision !== 'unused') {
+    // The egress decision is compared against the DECISION ENUM, not
+    // against a word the enum does not contain. The old comparison
+    // (`!== 'unused'`) was true for every decision there is, so every
+    // app in the organisation was reported as carrying an egress
+    // difference - including the apps whose allocations are retained for
+    // a documented reason and have nothing to reconcile.
+    const egressDecision = String(evidenceApp?.egress?.decision ?? '');
+    if (egressDecision === EGRESS_DECISION.DEALLOCATE || egressDecision === EGRESS_DECISION.UNRESOLVED) {
       differences.push(
-        `the egress of "${name}" is ${evidenceApp.egress.decision}: ${evidenceApp.egress.reason ?? 'no reason recorded'}`,
+        `the egress of "${name}" is ${egressDecision}: ${evidenceApp?.egress?.reason ?? 'no reason recorded'}`,
       );
     }
 
