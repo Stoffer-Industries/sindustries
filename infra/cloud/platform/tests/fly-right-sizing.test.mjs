@@ -48,6 +48,7 @@ import {
   isRemovableClassification,
   parseFlyMachine,
   parseFlyMachines,
+  readFlyMachineVmIdentity,
   redactEgressAllocation,
 } from '../fly-right-sizing.mjs';
 import {
@@ -96,6 +97,42 @@ function machinePayload(overrides = {}) {
     ...overrides,
   };
 }
+
+describe('readFlyMachineVmIdentity', () => {
+  it('reads the size from the provider-native guest block', () => {
+    const identity = readFlyMachineVmIdentity({
+      id: 'machine-guest',
+      state: 'started',
+      config: { guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 } },
+    });
+
+    assert.equal(identity.memoryMb, 2048);
+    assert.equal(identity.cpus, 1);
+    assert.equal(identity.cpuKind, 'shared');
+  });
+
+  it('reads the size from the older process-group shape', () => {
+    const identity = readFlyMachineVmIdentity({
+      id: 'machine-groups',
+      state: 'started',
+      config: {
+        process_groups: [
+          { name: 'console', type: 'console', memory_mb: 256 },
+          { name: 'platform', type: 'app', memory_mb: 2048, cpus: 1, cpu_kind: 'shared' },
+        ],
+      },
+    });
+
+    assert.equal(identity.memoryMb, 2048);
+    assert.equal(identity.cpus, 1);
+    assert.equal(identity.cpuKind, 'shared');
+    assert.equal(identity.processGroup, 'platform');
+  });
+
+  it('refuses a payload that names no Machine', () => {
+    assert.equal(readFlyMachineVmIdentity({ state: 'started' }), null);
+  });
+});
 
 describe('parseFlyMachine', () => {
   it('reads the app process group, not the console group', () => {

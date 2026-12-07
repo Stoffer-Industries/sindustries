@@ -79,6 +79,7 @@ import {
   isIpv6Address,
 } from '../platform/egress-allowlist-facts.mjs';
 import { validateOperatorEvidence } from '../platform/production-operator-evidence.mjs';
+import { readFlyMachineVmIdentity } from '../platform/fly-right-sizing.mjs';
 
 const REPO_ROOT_DEFAULT = (() => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -840,39 +841,20 @@ export async function fetchFlyMachines(app, apiToken) {
  * @returns {{id: string, state: string, processGroup: string|null, memoryMb: number|null, cpuKind: string|null, cpus: number|null}|null}
  */
 export function summariseFlyMachineVmIdentity(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-
-  const id = String(raw.id ?? raw.machine_id ?? '').trim();
-  if (!id) return null;
-
-  const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
-  const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
-  const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
-  const groups = Array.isArray(config.process_groups) ? config.process_groups : [];
-  const appGroup =
-    groups.find(
-      (group) =>
-        group && typeof group === 'object' && String(group.type ?? '').toLowerCase() === 'app',
-    ) ??
-    groups.find((group) => group && typeof group === 'object' && Boolean(group.name)) ??
-    null;
-
-  const memoryMb = Number(appGroup?.memory_mb ?? guest.memory_mb ?? config.memory_mb ?? Number.NaN);
-  const cpus = Number(appGroup?.cpus ?? guest.cpus ?? config.cpus ?? Number.NaN);
-  const cpuKind = [appGroup?.cpu_kind, guest.cpu_kind, config.cpu_kind].find(
-    (value) => typeof value === 'string' && value.trim() !== '',
-  );
-  const processGroup = [metadata.fly_process_group, appGroup?.name].find(
-    (value) => typeof value === 'string' && value.trim() !== '',
-  );
+  // The SAME reader the right-sizing capture uses: one fact, one
+  // reader. A second reader of the Machine payload is a second source
+  // of truth, and it is the one that reports a size the capture already
+  // recorded as missing.
+  const identity = readFlyMachineVmIdentity(raw);
+  if (!identity) return null;
 
   return {
-    id,
-    state: typeof raw.state === 'string' && raw.state.trim() ? raw.state.trim().toLowerCase() : 'unknown',
-    processGroup: processGroup ? processGroup.trim() : null,
-    memoryMb: Number.isFinite(memoryMb) && memoryMb > 0 ? memoryMb : null,
-    cpuKind: cpuKind ? cpuKind.trim().toLowerCase() : null,
-    cpus: Number.isFinite(cpus) && cpus > 0 ? cpus : null,
+    id: identity.id,
+    state: identity.state ? identity.state : 'unknown',
+    processGroup: identity.processGroup,
+    memoryMb: identity.memoryMb,
+    cpuKind: identity.cpuKind ? identity.cpuKind.toLowerCase() : null,
+    cpus: identity.cpus,
   };
 }
 

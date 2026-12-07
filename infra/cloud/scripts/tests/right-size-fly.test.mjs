@@ -51,12 +51,14 @@ import {
   parseArgs,
   planEgressDeallocation,
   planMachineDeletion,
+  projectCaptureForPricing,
   projectFlyAllocation,
   projectFlyMachine,
   resolveTopologyInput,
   runFlyJson,
   writeCandidateConfig,
 } from '../right-size-fly.mjs';
+import { estimateMonthlyCost } from '../../platform/fly-cost-model.mjs';
 
 const CAPTURED_AT = '2026-12-07T08:00:00Z';
 const NOW = new Date('2026-12-07T08:10:00Z');
@@ -870,6 +872,33 @@ describe('right-size-fly: the capture producer', () => {
     assert.equal(serialised.includes('GH_REPO'), false);
   });
 
+  it('keeps the size of a Machine the provider reported in the older process-group shape', () => {
+    const raw = providerMachine({
+      config: {
+        metadata: { fly_process_group: 'platform' },
+        process_groups: [
+          { name: 'console', type: 'console', memory_mb: 256 },
+          { name: 'platform', type: 'app', memory_mb: 2048, cpus: 1, cpu_kind: 'shared' },
+        ],
+      },
+    });
+
+    const projected = projectFlyMachine(raw, 'sindustries-platform-production');
+
+    assert.equal(projected.config.guest.memory_mb, 2048);
+    assert.equal(projected.config.guest.cpus, 1);
+    assert.equal(projected.config.guest.cpu_kind, 'shared');
+  });
+
+  it('keeps the size of a Machine whose guest block names no CPU kind', () => {
+    const raw = providerMachine({ config: { guest: { cpus: 1, memory_mb: 512 } } });
+
+    const projected = projectFlyMachine(raw, 'an-app');
+
+    assert.equal(projected.config.guest.memory_mb, 512);
+    assert.equal(projected.config.guest.cpus, 1);
+  });
+
   it('reads the PascalCase allocation shape the provider emits', () => {
     const allocation = projectFlyAllocation(providerAllocation());
 
@@ -979,6 +1008,40 @@ describe('right-size-fly: the capture producer', () => {
     // The filesystem root has no repository above it. (`os.tmpdir()` is not
     // usable here: this host points it INSIDE the workspace repository.)
     assert.equal(findGitRoot('/capture.json'), null);
+  });
+});
+
+describe('right-size-fly: the pricing projection', () => {
+  it('prices a Machine the capture sized from the older provider shape', () => {
+    const capture = {
+      organisation: 'sindustries',
+      capturedAt: CAPTURED_AT,
+      apps: [
+        {
+          name: 'sindustries-platform-production',
+          machines: [
+            {
+              id: '8d99670f11de08',
+              state: 'started',
+              config: {
+                metadata: { fly_process_group: 'platform' },
+                process_groups: [
+                  { name: 'platform', type: 'app', memory_mb: 2048, cpus: 1, cpu_kind: 'shared' },
+                ],
+              },
+            },
+          ],
+          egress: { allocations: [] },
+        },
+      ],
+    };
+
+    const projection = projectCaptureForPricing(capture);
+    const cost = estimateMonthlyCost(projection);
+
+    assert.equal(projection.machines[0].memoryMb, 2048);
+    assert.equal(cost.compute.status, 'priced');
+    assert.equal(cost.compute.items[0].memoryMb, 2048);
   });
 });
 

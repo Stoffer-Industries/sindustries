@@ -202,7 +202,32 @@ function firstString(candidates) {
  *   image: string|null,
  * }|null} the normalised Machine, or null when it cannot be used
  */
-export function parseFlyMachine(raw) {
+/**
+ * Read the VM IDENTITY of a provider Machine payload: its size, its CPU
+ * shape and its process group.
+ *
+ * The provider has emitted two shapes for the same facts: the
+ * provider-native `config.guest` block and the older
+ * `config.process_groups[]` app group. BOTH are read, and the shape that
+ * carries the field wins, because a reader that knows only one of them
+ * reads every Machine of the other shape as having no size — and a
+ * Machine with no size cannot be priced and cannot be compared with the
+ * size the repository declared.
+ *
+ * This is the ONE reader of that fact. The capture projection, the
+ * Machine parser and the pricing projection all call it, so the three
+ * cannot disagree about how big a Machine is. A second reader is a
+ * second source of truth: it reads a field the first one could read and
+ * reports it as missing, and the cost model then prices a Machine the
+ * capture already sized as UNREADABLE.
+ *
+ * A payload that carries no ID cannot identify an assessed object, so it
+ * is refused outright.
+ *
+ * @param {unknown} raw a Machine object from the provider
+ * @returns {{id: string, state: string, processGroup: string|null, memoryMb: number|null, cpuKind: string|null, cpus: number|null}|null}
+ */
+export function readFlyMachineVmIdentity(raw) {
   if (!raw || typeof raw !== 'object') return null;
 
   const id = String(raw.id ?? raw.machine_id ?? '').trim();
@@ -211,7 +236,6 @@ export function parseFlyMachine(raw) {
   const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
   const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
   const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
-  const env = config.env && typeof config.env === 'object' ? config.env : {};
   const groups = Array.isArray(config.process_groups) ? config.process_groups : [];
   const appGroup =
     groups.find(
@@ -221,6 +245,33 @@ export function parseFlyMachine(raw) {
     null;
 
   const memoryMb = Number(appGroup?.memory_mb ?? guest.memory_mb ?? config.memory_mb ?? Number.NaN);
+  const cpus = Number(appGroup?.cpus ?? guest.cpus ?? config.cpus ?? Number.NaN);
+  const cpuKind = [appGroup?.cpu_kind, guest.cpu_kind, config.cpu_kind].find(
+    (value) => typeof value === 'string' && value.trim() !== '',
+  );
+  const processGroup = [metadata.fly_process_group, appGroup?.name].find(
+    (value) => typeof value === 'string' && value.trim() !== '',
+  );
+
+  return {
+    id,
+    state: String(raw.state ?? '').trim().toLowerCase(),
+    processGroup: processGroup ? processGroup.trim() : null,
+    memoryMb: Number.isFinite(memoryMb) && memoryMb > 0 ? memoryMb : null,
+    cpuKind: cpuKind ? cpuKind.trim() : null,
+    cpus: Number.isFinite(cpus) && cpus > 0 ? cpus : null,
+  };
+}
+
+export function parseFlyMachine(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const identity = readFlyMachineVmIdentity(raw);
+  if (!identity) return null;
+
+  const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
+  const env = config.env && typeof config.env === 'object' ? config.env : {};
 
   const image =
     typeof raw.image_ref === 'string'
@@ -228,12 +279,12 @@ export function parseFlyMachine(raw) {
       : firstString([raw.image_ref?.repository, raw.image_ref?.tag]);
 
   return {
-    id,
+    id: identity.id,
     app: firstString([raw.app?.name, raw.app, raw.app_name]),
-    state: String(raw.state ?? '').trim().toLowerCase(),
+    state: identity.state,
     release: firstString([metadata.fly_release_id, raw.release_id, raw.release?.id]),
-    processGroup: firstString([metadata.fly_process_group, appGroup?.name, env.FLY_PROCESS_GROUP]),
-    memoryMb: Number.isFinite(memoryMb) ? memoryMb : null,
+    processGroup: identity.processGroup ?? firstString([env.FLY_PROCESS_GROUP]),
+    memoryMb: identity.memoryMb,
     createdAt: firstString([raw.created_at, raw.createdAt]),
     image,
   };

@@ -81,6 +81,7 @@ import {
   evaluateRollback,
   isActiveMachineState,
   parseFlyMachines,
+  readFlyMachineVmIdentity,
   redactEgressAllocation,
 } from '../platform/fly-right-sizing.mjs';
 import { buildEnvironmentFacts } from '../platform/platform-environment-facts.mjs';
@@ -276,8 +277,14 @@ export function findGitRoot(path) {
 export function projectFlyMachine(raw, appName) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const config = source.config && typeof source.config === 'object' ? source.config : {};
-  const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
   const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
+
+  // ONE reader of the Machine's size. The provider-native guest block
+  // and the older process-group shape both carry it, and a projection
+  // that keeps only one of them reads every Machine of the other shape
+  // as having no size: a capture that cannot say how big it is, which is
+  // the empty-reading failure this tool exists to prevent.
+  const identity = readFlyMachineVmIdentity(source);
 
   const projected = {
     id: String(source.id ?? source.machine_id ?? '').trim(),
@@ -289,12 +296,14 @@ export function projectFlyMachine(raw, appName) {
     updated_at: source.updated_at ? String(source.updated_at) : null,
   };
 
-  if (guest.cpu_kind) projected.config = { ...(projected.config ?? {}), guest: { cpu_kind: String(guest.cpu_kind) } };
-  if (guest.cpus !== undefined) {
-    projected.config.guest.cpus = guest.cpus;
+  const guest = {};
+  if (identity?.cpuKind) guest.cpu_kind = identity.cpuKind;
+  if (identity?.cpus !== null && identity?.cpus !== undefined) guest.cpus = identity.cpus;
+  if (identity?.memoryMb !== null && identity?.memoryMb !== undefined) {
+    guest.memory_mb = identity.memoryMb;
   }
-  if (guest.memory_mb !== undefined) {
-    projected.config.guest.memory_mb = guest.memory_mb;
+  if (Object.keys(guest).length > 0) {
+    projected.config = { ...(projected.config ?? {}), guest };
   }
 
   const keptMetadata = {};
@@ -1100,14 +1109,17 @@ export function projectCaptureForPricing(capture) {
     const appMachines = [];
 
     for (const raw of Array.isArray(entry?.machines) ? entry.machines : []) {
-      const guest = raw?.config?.guest ?? {};
+      // The SAME reader the capture projection used, so the price is
+      // computed from the size the capture recorded and not from a
+      // second reading of the payload that can disagree with it.
+      const identity = readFlyMachineVmIdentity(raw);
       const machine = {
         id: String(raw?.id ?? ''),
         app: name,
         state: String(raw?.state ?? '').toLowerCase(),
-        cpuKind: guest.cpu_kind ? String(guest.cpu_kind) : null,
-        cpus: guest.cpus === undefined ? null : Number(guest.cpus),
-        memoryMb: Number(guest.memory_mb),
+        cpuKind: identity?.cpuKind ?? null,
+        cpus: identity?.cpus ?? null,
+        memoryMb: identity?.memoryMb ?? null,
       };
       appMachines.push(machine);
       machines.push(machine);
