@@ -1133,6 +1133,16 @@ jobs:
       - name: Run operator output redaction unit tests
         run: node --test infra/cloud/platform/tests/redact-output.test.mjs
 
+      # Task 2de2673e — the Fly right-sizing provider layer turns flyctl
+      # output into the versioned evidence shape, and that shape is the one
+      # artifact a Machine may be deleted against, so the parse and the
+      # redaction are the two places a misclassification or a leak would
+      # hide. The suite runs here with the rest of the platform suite: a
+      # test no CI job executes asserts nothing, and the orphan guard in
+      # ci-job-script-inventory.test.sh fails the build when one does not.
+      - name: Run Fly right-sizing provider parsing and redaction tests
+        run: node --test infra/cloud/platform/tests/fly-right-sizing.test.mjs
+
   gh-with-agent-token-tests:
     # Task b0d1b42e (Fix Ambient GITHUB_TOKEN Overriding Per-Agent GH Config
     # Precedence). AC1 + AC2 regression guard for the agents/lib
