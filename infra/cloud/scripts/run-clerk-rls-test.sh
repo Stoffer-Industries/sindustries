@@ -8,10 +8,13 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUPABASE_URL="${SUPABASE_URL:-${GYMTRACK_SUPABASE_URL:-}}"
 SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY:-${GYMTRACK_SUPABASE_PUBLISHABLE_KEY:-}}"
 CLERK_TEST_USER_A_ID="${CLERK_TEST_USER_A_ID:-${CLERK_TEST_USER_A_SUB:-}}"
 CLERK_TEST_USER_B_ID="${CLERK_TEST_USER_B_ID:-${CLERK_TEST_USER_B_SUB:-}}"
+CLERK_FRONTEND_API="${CLERK_FRONTEND_API:-clerk.sindustries.co.nz}"
+CLERK_SIGN_IN_ORIGIN="${CLERK_SIGN_IN_ORIGIN:-https://gymtrack.sindustries.co.nz}"
 
 for command_name in curl jq node; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -82,52 +85,28 @@ CLERK_ISSUER="$(
   ' <<<"$TPA_JSON"
 )"
 
-create_clerk_session() {
+# The Clerk session-minting chain lives in one shared helper. It used to be
+# inlined here, which hid a primitive every product on this instance
+# (budget-mobile, gymtrack, tasks, mission-control) needs - see
+# infra/cloud/scripts/mint-clerk-session-jwt.sh for the flow and the traps:
+# production instances only allow the sign-in-ticket -> session -> token chain,
+# and the redeem step must be form-encoded or it answers 200 with
+# status=needs_identifier.
+mint_clerk_session_token() {
   local user_id="$1"
-  local ticket ticket_json sign_in_json
-
-  # Clerk only permits POST /v1/sessions on development instances. Production
-  # test users must be signed in through the documented sign-in-token flow:
-  # mint a short-lived ticket with the Backend API, redeem it through the
-  # instance Frontend API, then use the resulting real session below.
-  ticket_json="$(
-    jq -n --arg user_id "$user_id" '{user_id: $user_id, expires_in_seconds: 300}' |
-      curl --fail --silent --show-error -X POST \
-        -H "Authorization: Bearer $CLERK_SECRET_KEY" \
-        -H "Content-Type: application/json" \
-        --data-binary @- "https://api.clerk.com/v1/sign_in_tokens"
-  )"
-  ticket="$(jq -er '.token' <<<"$ticket_json")"
-
-  sign_in_json="$(
-    curl --fail --silent --show-error -X POST \
-      -H "Content-Type: application/x-www-form-urlencoded" \
-      -H "Origin: https://gymtrack.sindustries.co.nz" \
-      --data-urlencode 'strategy=ticket' \
-      --data-urlencode "ticket=$ticket" \
-      "https://clerk.sindustries.co.nz/v1/client/sign_ins"
-  )"
-  jq -e '.response.created_session_id // empty' <<<"$sign_in_json" >/dev/null
-  printf '%s\n' "$sign_in_json"
-}
-
-create_clerk_token() {
-  local session_id="$1"
-  curl --fail --silent --show-error -X POST \
-    -H "Authorization: Bearer $CLERK_SECRET_KEY" \
-    -H "Content-Type: application/json" \
-    "https://api.clerk.com/v1/sessions/$session_id/tokens" |
-    jq -er '.jwt'
+  "$SCRIPT_DIR/mint-clerk-session-jwt.sh" "$user_id" \
+    --frontend-api "$CLERK_FRONTEND_API" \
+    --origin "$CLERK_SIGN_IN_ORIGIN" \
+    --json
 }
 
 echo "→ Minting production Clerk sign-in tickets and redeeming sessions"
-SESSION_A_JSON="$(create_clerk_session "$CLERK_TEST_USER_A_ID")"
-SESSION_A_ID="$(jq -er '.response.created_session_id' <<<"$SESSION_A_JSON")"
-SESSION_B_JSON="$(create_clerk_session "$CLERK_TEST_USER_B_ID")"
-SESSION_B_ID="$(jq -er '.response.created_session_id' <<<"$SESSION_B_JSON")"
-echo "→ Minting fresh Clerk session JWTs"
-TOKEN_A="$(create_clerk_token "$SESSION_A_ID")"
-TOKEN_B="$(create_clerk_token "$SESSION_B_ID")"
+SESSION_A_JSON="$(mint_clerk_session_token "$CLERK_TEST_USER_A_ID")"
+SESSION_A_ID="$(jq -er '.sessionId' <<<"$SESSION_A_JSON")"
+TOKEN_A="$(jq -er '.jwt' <<<"$SESSION_A_JSON")"
+SESSION_B_JSON="$(mint_clerk_session_token "$CLERK_TEST_USER_B_ID")"
+SESSION_B_ID="$(jq -er '.sessionId' <<<"$SESSION_B_JSON")"
+TOKEN_B="$(jq -er '.jwt' <<<"$SESSION_B_JSON")"
 
 assert_token_claims() {
   local token="$1"
