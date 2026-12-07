@@ -1143,6 +1143,16 @@ jobs:
       - name: Run Fly right-sizing provider parsing and redaction tests
         run: node --test infra/cloud/platform/tests/fly-right-sizing.test.mjs
 
+      # Task 2de2673e — the declared topology decides which Machines the
+      # task may DELETE, so it is derived from the committed configuration
+      # rather than hand-written. The suite asserts that derivation
+      # produces the shape the classification layer reads, and that a
+      # config it cannot read is an ERROR rather than an omitted app: an
+      # omitted app is an app whose stopped Machines look removable. It
+      # runs here with the provider layer it feeds.
+      - name: Run Fly committed topology producer tests
+        run: node --test infra/cloud/platform/tests/fly-topology.test.mjs
+
       # Task 2de2673e — the guarded operator CLI is the layer that decides
       # whether ONE exact Machine or egress allocation may be changed, on
       # evidence. Every rule it enforces is a refusal (bulk target, stale

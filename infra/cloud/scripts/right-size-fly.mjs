@@ -83,6 +83,7 @@ import {
   redactEgressAllocation,
 } from '../platform/fly-right-sizing.mjs';
 import { buildEnvironmentFacts } from '../platform/platform-environment-facts.mjs';
+import { buildDeclaredTopology } from '../platform/fly-topology.mjs';
 import {
   estimateMonthlyCost,
   evaluateFreePlanEligibility,
@@ -122,6 +123,54 @@ export const TARGET_KIND = Object.freeze({
   MACHINE: 'machine',
   EGRESS: 'egress',
 });
+
+/**
+ * The topology input that means "derive it from the committed repository
+ * configuration".
+ *
+ * The hand-written topology file was a second copy of the repository's
+ * own facts, and it decided what could be DELETED. The derived topology
+ * is produced from the committed configs by the same renderer that
+ * produces what Fly deploys, so it cannot drift from them.
+ */
+export const DERIVED_TOPOLOGY = 'derived';
+
+/**
+ * Resolve the `--topology` input.
+ *
+ * Two inputs are accepted: the literal `derived`, which derives the
+ * declared topology from the committed configuration, and a path to a
+ * topology document. A path is still accepted because a reconciliation
+ * may need to be reproduced against the topology that was in force when
+ * the capture was taken — but the derived topology is what an operator
+ * should use now.
+ *
+ * @param {string} value the `--topology` value
+ * @param {{repoRoot?: string}} options
+ * @returns {{topology: object, source: object}}
+ */
+export function resolveTopologyInput(value, { repoRoot = repoRootDir() } = {}) {
+  const raw = String(value ?? '').trim();
+  if (!raw) {
+    throw new Error(
+      'a topology input is required — pass `--topology derived` to derive the declared ' +
+        'topology from the committed repository configuration, or `--topology <file>`',
+    );
+  }
+  if (raw === DERIVED_TOPOLOGY) {
+    const topology = buildDeclaredTopology({ repoRoot });
+    return {
+      topology,
+      source: {
+        kind: DERIVED_TOPOLOGY,
+        derivedFrom: [
+          ...new Set(topology.sources.map((entry) => entry.config ?? entry.shared)),
+        ],
+      },
+    };
+  }
+  return { topology: readJsonFile(raw), source: { kind: 'file', path: raw } };
+}
 
 /**
  * A blocker is a refusal, and a refusal always names the code that
@@ -874,10 +923,11 @@ export function buildInventory({ capture, topology }) {
  * @param {object} input
  * @param {object} input.capture the provider capture
  * @param {object} input.topology the declared topology
+ * @param {object} [input.topologySource] where the declared topology came from
  * @param {string} [input.generatedAt] ISO-8601 time of the reconciliation
  * @returns {object} the reconciliation record
  */
-export function buildReconciliation({ capture, topology, generatedAt = '' } = {}) {
+export function buildReconciliation({ capture, topology, topologySource = null, generatedAt = '' } = {}) {
   const evidence = buildInventory({ capture, topology });
   const classifications = new Map();
   const processGroups = new Map();
@@ -992,6 +1042,7 @@ export function buildReconciliation({ capture, topology, generatedAt = '' } = {}
     generatedAt: String(generatedAt ?? ''),
     organisation: String(capture?.organisation ?? ''),
     capturedAt: String(capture?.capturedAt ?? ''),
+    topologySource: topologySource ?? { kind: 'unspecified' },
     apps,
     totals: {
       apps: apps.length,
@@ -1363,10 +1414,34 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
 
+    if (command === 'topology') {
+      if (args.out) {
+        const root = findGitRoot(String(args.out));
+        if (root) {
+          throw new Error(
+            `refusing to write the derived topology to ${args.out}: it is inside the git ` +
+              `working tree ${root}, and a committed topology file would be a second copy of ` +
+              'the configuration it is derived from — the drift this command exists to remove',
+          );
+        }
+      }
+      const topology = buildDeclaredTopology({ repoRoot: repoRootDir() });
+      if (args.out) {
+        writeJsonFile(String(args.out), topology);
+        console.error(`wrote ${args.out}`);
+      } else {
+        process.stdout.write(`${JSON.stringify(topology, null, 2)}\n`);
+      }
+      return 0;
+    }
+
     if (command === 'inventory') {
       const capture = readJsonFile(String(args.capture ?? ''));
-      const topology = readJsonFile(String(args.topology ?? ''));
+      const { topology, source } = resolveTopologyInput(args.topology);
       const evidence = buildInventory({ capture, topology });
+      console.error(
+        `topology: ${source.kind === DERIVED_TOPOLOGY ? 'derived from the committed configuration' : source.path}`,
+      );
       if (args.out) {
         writeJsonFile(String(args.out), evidence);
         console.error(`wrote ${args.out}`);
@@ -1496,10 +1571,11 @@ export function main(argv = process.argv.slice(2)) {
 
     if (command === 'reconcile') {
       const capture = readJsonFile(String(args.capture ?? ''));
-      const topology = readJsonFile(String(args.topology ?? ''));
+      const { topology, source } = resolveTopologyInput(args.topology);
       const record = buildReconciliation({
         capture,
         topology,
+        topologySource: source,
         generatedAt: args.now ? String(args.now) : new Date().toISOString(),
       });
       if (args.out) {
@@ -1512,7 +1588,7 @@ export function main(argv = process.argv.slice(2)) {
     }
 
     console.error(
-      '::error::usage: right-size-fly.mjs <capture|inventory|reconcile|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
+      '::error::usage: right-size-fly.mjs <capture|topology|inventory|reconcile|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
     );
     return 2;
   } catch (error) {

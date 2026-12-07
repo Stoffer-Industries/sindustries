@@ -234,8 +234,11 @@ only way a production release is made.
 # Read-only: capture the live organisation (refused inside the repo), classify
 # it against the declared topology, and price it.
 node infra/cloud/scripts/right-size-fly.mjs capture  --out "$HOME/fly-evidence/capture.json"
-node infra/cloud/scripts/right-size-fly.mjs inventory --capture "$HOME/fly-evidence/capture.json" --topology "$HOME/fly-evidence/topology.json"
-node infra/cloud/scripts/right-size-fly.mjs reconcile --capture "$HOME/fly-evidence/capture.json" --topology "$HOME/fly-evidence/topology.json"
+node infra/cloud/scripts/right-size-fly.mjs inventory --capture "$HOME/fly-evidence/capture.json" --topology derived
+node infra/cloud/scripts/right-size-fly.mjs reconcile --capture "$HOME/fly-evidence/capture.json" --topology derived
+
+# Print the declared topology, derived from the committed configuration.
+node infra/cloud/scripts/right-size-fly.mjs topology
 
 # Render a candidate size and prove ONLY the VM memory differs from the
 # committed production overlay.

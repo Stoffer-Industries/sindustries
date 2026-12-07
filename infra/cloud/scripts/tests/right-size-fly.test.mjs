@@ -50,6 +50,7 @@ import {
   planMachineDeletion,
   projectFlyAllocation,
   projectFlyMachine,
+  resolveTopologyInput,
   writeCandidateConfig,
 } from '../right-size-fly.mjs';
 
@@ -1054,5 +1055,92 @@ describe('right-size-fly: the reconciliation', () => {
     const record = JSON.parse(readFileSync(outPath, 'utf8'));
     assert.equal(record.cost.compute.usd, 12.69);
     assert.equal(record.generatedAt, NOW.toISOString());
+  });
+});
+
+describe('right-size-fly: the derived topology', () => {
+  const DERIVED_CAPTURE = {
+    organisation: 'personal',
+    capturedAt: '2026-12-07T09:03:50Z',
+    apps: [
+      {
+        name: 'sindustries-platform-production',
+        machines: [
+          {
+            id: 'm-running',
+            app: 'sindustries-platform-production',
+            state: 'started',
+            config: {
+              guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 },
+              metadata: { fly_process_group: 'platform', fly_release_id: 'rel_1' },
+            },
+          },
+        ],
+        egress: { addresses: [], allocations: [] },
+      },
+    ],
+  };
+  const FILE_TOPOLOGY = {
+    apps: {
+      'sindustries-platform-production': {
+        processGroups: [{ name: 'platform', memoryMb: 2048 }],
+      },
+    },
+  };
+
+  it('derives the declared topology from the committed configuration', () => {
+    const { topology, source } = resolveTopologyInput('derived');
+
+    assert.equal(source.kind, 'derived');
+    assert.ok(source.derivedFrom.includes('infra/cloud/fly/platform.fly.toml'));
+    assert.ok(
+      source.derivedFrom.includes('services/gymtrack-mcp/fly.toml'),
+      'the standalone app config is one of the sources',
+    );
+    assert.equal(
+      topology.apps['sindustries-platform-production'].processGroups[0].memoryMb,
+      2048,
+    );
+    assert.equal(topology.apps['gymtrack-mcp'].processGroups[0].memoryMb, 1024);
+  });
+
+  it('still accepts a topology file, and says where the topology came from', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-topology-'));
+    const topologyPath = join(dir, 'topology.json');
+    writeFileSync(topologyPath, JSON.stringify(FILE_TOPOLOGY));
+
+    const { topology, source } = resolveTopologyInput(topologyPath);
+    assert.equal(source.kind, 'file');
+    assert.equal(source.path, topologyPath);
+    assert.deepEqual(topology, FILE_TOPOLOGY);
+  });
+
+  it('refuses an empty topology input rather than reading nothing as empty', () => {
+    assert.throws(() => resolveTopologyInput(''), /topology input is required/);
+  });
+
+  it('reconciles against the derived topology and records that it did', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-derived-'));
+    const capturePath = join(dir, 'capture.json');
+    const outPath = join(dir, 'reconciliation.json');
+    writeFileSync(capturePath, JSON.stringify(DERIVED_CAPTURE));
+
+    const code = main([
+      'reconcile',
+      '--capture',
+      capturePath,
+      '--topology',
+      'derived',
+      '--out',
+      outPath,
+      '--now',
+      NOW.toISOString(),
+    ]);
+
+    assert.equal(code, 0);
+    const record = JSON.parse(readFileSync(outPath, 'utf8'));
+    assert.equal(record.topologySource.kind, 'derived');
+    assert.ok(record.topologySource.derivedFrom.length > 0);
+    assert.equal(record.apps[0].declared, true);
   });
 });

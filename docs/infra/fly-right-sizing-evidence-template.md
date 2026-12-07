@@ -259,6 +259,7 @@ the reason — never a blank.
 
 | Observation | Result |
 | --- | --- |
+| Declared topology source (`topologySource` in the reconciliation record) | `<derived | file: <path>>` |
 | Live vs declared topology reconciled (counts, sizes, egress) | `<...>` |
 | Compute cost | `<$...>` |
 | Static egress cost | `<$...>` |

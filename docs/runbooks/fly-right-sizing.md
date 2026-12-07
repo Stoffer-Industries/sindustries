@@ -86,8 +86,9 @@ node infra/cloud/scripts/right-size-fly.mjs <command> [flags]
 | Command | What it does | Mutates? |
 | --- | --- | --- |
 | `capture --out <file> [--apps a,b]` | Reads the WHOLE organisation read-only (apps, Machines, egress) and writes a capture | no |
-| `inventory --capture <file> --topology <file> [--out <file>]` | Classifies every Machine and every egress allocation against the declared topology | no |
-| `reconcile --capture <file> --topology <file> [--out <file>]` | Prices the live topology and reports compute vs account free-tier eligibility | no |
+| `inventory --capture <file> --topology derived\|<file> [--out <file>]` | Classifies every Machine and every egress allocation against the declared topology | no |
+| `reconcile --capture <file> --topology derived\|<file> [--out <file>]` | Prices the live topology and reports compute vs account free-tier eligibility | no |
+| `topology [--out <file>]` | Prints the declared topology derived from the committed configuration | no |
 | `candidate-config --surface platform\|health-probe --memory-mb <n> [--environment production] [--out <file>]` | Renders the committed production overlay plus one `[[vm]]` memory block and proves ONLY the VM memory differs | no |
 | `preflight --evidence <file> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
 | `delete-machine --evidence <file> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
@@ -110,8 +111,17 @@ records the post-read. `capture` is the only command that shells out to
 
 ### The declared-topology input
 
-`inventory` and `reconcile` take a `--topology` file: a JSON object whose
-`apps` map names each app, its declared process groups and their memory:
+`inventory` and `reconcile` take `--topology`. **Use `derived`**: the
+declared topology is then PRODUCED from the committed configuration —
+the same renderer that produces what Fly deploys — so it cannot drift
+from the repository:
+
+```sh
+node infra/cloud/scripts/right-size-fly.mjs topology
+```
+
+The derived topology names each app, its declared process groups and
+their memory:
 
 ```json
 {
@@ -123,12 +133,28 @@ records the post-read. `capture` is the only command that shells out to
 }
 ```
 
-**Known gap (honest, not hidden):** the topology file used so far was written
-by hand. The committed overlays are the real source of truth, and a committed
-producer that reads them is still to do. Until it lands, the topology file is
-an operator input that must be checked against the committed overlays before
-any mutation — a wrong topology file silently changes what "declared runtime"
-means, and therefore what is safe to delete.
+Where each fact comes from:
+
+- the platform and health-probe app names come from the **environment
+  manifest** (`infra/cloud/platform/platform-environments.mjs`), and the
+  rendered config must agree with it — a config that names another app
+  is refused, not followed;
+- the app name of a standalone app comes from its own committed config;
+- the process groups and the memory come from the **rendered** config, so
+  a sizing trial that changed a committed overlay changes the declared
+  size with it.
+
+**The producer fails closed.** A missing config, a config with no app
+name, a config that disagrees with the manifest, a config with no
+process group, a config with no declared memory and a config with two
+`[[vm]]` blocks are all errors. None of them is "skip this app": an
+omitted app is an app whose stopped Machines look removable, and a
+missing memory turns every running Machine into a canary.
+
+A `--topology <file>` is still accepted, for reproducing an old
+reconciliation against the topology that was in force when the capture
+was taken. The reconciliation record says which was used
+(`topologySource`).
 
 ---
 
@@ -172,16 +198,16 @@ cannot authorise a newer state.
 node infra/cloud/scripts/right-size-fly.mjs capture \
   --out "$HOME/fly-evidence/capture-$(date -u +%Y%m%dT%H%MZ).json"
 
-# 2. classify it against the declared topology
+# 2. classify it against the declared topology (derived from the committed config)
 node infra/cloud/scripts/right-size-fly.mjs inventory \
   --capture "$HOME/fly-evidence/capture-....json" \
-  --topology "$HOME/fly-evidence/topology.json" \
+  --topology derived \
   --out "$HOME/fly-evidence/evidence-....json"
 
 # 3. price it and answer the free-tier question
 node infra/cloud/scripts/right-size-fly.mjs reconcile \
   --capture "$HOME/fly-evidence/capture-....json" \
-  --topology "$HOME/fly-evidence/topology.json" \
+  --topology derived \
   --out "$HOME/fly-evidence/reconciliation-....json"
 ```
 
@@ -312,7 +338,8 @@ is a hard blocker rather than a warning.
 1. **AC2/AC3 trials** need Quinn's production window and Tom's accepted
    thresholds. Not started.
 2. **AC4 egress** needs the allowlist and dependency-owner facts. Unresolved.
-3. **The committed topology producer** does not exist yet — the topology input
-   is still hand-written.
+3. **The CLI produces a PLAN; it never mutates.** `delete-machine` and
+   `deallocate-egress` authorise a plan and write it out. Executing the
+   provider change is the operator's step, under the window.
 4. **The free-tier question is answered negatively** for this topology. Tom
    decides whether "roughly halved" is the acceptable outcome.
