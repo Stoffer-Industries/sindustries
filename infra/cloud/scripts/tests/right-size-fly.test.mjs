@@ -26,16 +26,19 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   DEFAULT_MAX_EVIDENCE_AGE_MS,
+  buildCandidateConfig,
   buildFlyInventoryCapture,
   buildInventory,
   buildVerificationRecord,
+  candidateSurfaces,
+  diffVmMemoryOnly,
   captureFlyOrganisation,
   computeConfirmationNonce,
   evaluatePreflight,
@@ -46,6 +49,7 @@ import {
   planMachineDeletion,
   projectFlyAllocation,
   projectFlyMachine,
+  writeCandidateConfig,
 } from '../right-size-fly.mjs';
 
 const CAPTURED_AT = '2026-12-07T08:00:00Z';
@@ -811,5 +815,117 @@ describe('right-size-fly: the capture producer', () => {
     // The filesystem root has no repository above it. (`os.tmpdir()` is not
     // usable here: this host points it INSIDE the workspace repository.)
     assert.equal(findGitRoot('/capture.json'), null);
+  });
+});
+
+describe('right-size-fly: the candidate sizing config', () => {
+  it('derives the production platform candidate at 1 GB and proves only the memory changed', () => {
+    const { record, candidate } = buildCandidateConfig({ surface: 'platform', memoryMb: 1024 });
+
+    assert.equal(record.onlyVmMemoryChanged, true);
+    assert.equal(record.refusal, null);
+    assert.equal(record.baselineMemoryMb, 2048);
+    assert.equal(record.candidateMemoryMb, 1024);
+    assert.equal(record.app, 'sindustries-platform-production');
+    assert.equal(record.environment, 'production');
+    assert.ok(record.changedLines.length > 0);
+    for (const change of record.changedLines) {
+      assert.match(change.candidate, /^(memory|memory_mb)\s*=/);
+      assert.match(change.baseline, /^(memory|memory_mb)\s*=/);
+    }
+    assert.match(candidate, /memory = '1024mb'/);
+    assert.match(candidate, /memory_mb = 1024/);
+    // The CPU shape and the rest of the production topology are untouched.
+    assert.match(candidate, /cpu_kind = 'shared'/);
+    assert.match(candidate, /cpus = 1/);
+    assert.match(candidate, /app = 'sindustries-platform-production'/);
+    assert.match(candidate, /strategy = 'canary'/);
+  });
+
+  it('derives the production health-probe candidate at 256 MB', () => {
+    const { record, candidate } = buildCandidateConfig({
+      surface: 'health-probe',
+      memoryMb: 256,
+    });
+
+    assert.equal(record.onlyVmMemoryChanged, true);
+    assert.equal(record.baselineMemoryMb, 512);
+    assert.equal(record.candidateMemoryMb, 256);
+    assert.equal(record.app, 'sindustries-health-probe-production');
+    assert.match(candidate, /memory = '256mb'/);
+    assert.match(candidate, /memory_mb = 256/);
+  });
+
+  it('names the rollback: the committed overlay is the only source of the size', () => {
+    const { record } = buildCandidateConfig({ surface: 'platform', memoryMb: 1024 });
+    assert.equal(record.rollback.overlay, 'infra/cloud/fly/platform.production.overlay.toml');
+  });
+
+  it('refuses an unknown surface and a size that is not a whole number of MB', () => {
+    assert.throws(
+      () => buildCandidateConfig({ surface: 'gymtrack', memoryMb: 512 }),
+      /unknown surface "gymtrack"/,
+    );
+    assert.throws(
+      () => buildCandidateConfig({ surface: 'platform', memoryMb: 0 }),
+      /not a Fly VM size/,
+    );
+  });
+
+  it('refuses a difference that is not a VM memory line', () => {
+    const baseline = "app = 'a'\n[[vm]]\n  memory = '2gb'\n";
+    const candidate = "app = 'b'\n[[vm]]\n  memory = '2gb'\n";
+    const diff = diffVmMemoryOnly(baseline, candidate);
+
+    assert.equal(diff.ok, false);
+    assert.match(diff.reason, /not a VM memory line/);
+  });
+
+  it('refuses a difference outside the [[vm]] block even when it looks like a memory', () => {
+    const baseline = "[env]\n  MEMORY = '2gb'\n";
+    const candidate = "[env]\n  MEMORY = '1gb'\n";
+    const diff = diffVmMemoryOnly(baseline, candidate);
+
+    assert.equal(diff.ok, false);
+  });
+
+  it('reads the surfaces from the environment manifest, not from a copy', () => {
+    const surfaces = candidateSurfaces('production');
+    assert.equal(surfaces.platform.overlay, 'infra/cloud/fly/platform.production.overlay.toml');
+    assert.equal(
+      surfaces['health-probe'].overlay,
+      'infra/cloud/observability/health-probe/fly.production.overlay.toml',
+    );
+  });
+
+  it('writes a candidate config owner-only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-fly-candidate-'));
+    const path = writeCandidateConfig(join(dir, 'candidate.fly.toml'), 'app = \'x\'\n');
+
+    assert.equal(readFileSync(path, 'utf8'), "app = 'x'\n");
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+  });
+
+  it('refuses to write a candidate config inside a git working tree', () => {
+    const originalError = console.error;
+    const errors = [];
+    console.error = (message) => errors.push(String(message));
+    let code;
+    try {
+      code = main([
+        'candidate-config',
+        '--surface',
+        'platform',
+        '--memory-mb',
+        '1024',
+        '--out',
+        `${process.cwd()}/infra/cloud/candidate.production.fly.toml`,
+      ]);
+    } finally {
+      console.error = originalError;
+    }
+
+    assert.equal(code, 2);
+    assert.ok(errors.join('\n').includes('inside the git working tree'));
   });
 });

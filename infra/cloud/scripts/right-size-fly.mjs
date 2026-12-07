@@ -69,7 +69,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   EGRESS_DECISION,
@@ -82,6 +82,22 @@ import {
   parseFlyMachines,
   redactEgressAllocation,
 } from '../platform/fly-right-sizing.mjs';
+import { buildEnvironmentFacts } from '../platform/platform-environment-facts.mjs';
+import { formatMemoryMb, parseMemoryMb, renderFlyConfig } from '../platform/render-fly-config.mjs';
+
+/**
+ * The repository root, derived from this file's own location.
+ *
+ * The candidate-config command renders the COMMITTED production configs,
+ * so it must resolve the same paths the deploy workflow resolves. The
+ * facts module resolves them against its own root, which is the same
+ * repository.
+ *
+ * @returns {string}
+ */
+export function repoRootDir() {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+}
 
 /**
  * How old an evidence document may be and still describe the
@@ -877,6 +893,240 @@ export function buildVerificationRecord({ evidence, postRead }) {
 }
 
 /**
+ * The surfaces a sizing trial can target.
+ *
+ * The shared config path, the production overlay path and the app name
+ * all come from the environment manifest's artefact layout, so the CLI
+ * does not carry a second copy of the file names. A second copy is what
+ * drifts: an overlay renamed in the repo would leave the CLI rendering a
+ * path that no longer exists.
+ *
+ * @param {string} environmentId
+ * @returns {Record<string, {shared: string, overlay: string, app: string}>}
+ */
+export function candidateSurfaces(environmentId = 'production') {
+  const facts = buildEnvironmentFacts(environmentId);
+  const artefacts = facts.artefacts;
+  return {
+    platform: {
+      shared: artefacts.flyConfig.shared,
+      overlay: artefacts.flyConfig.overlay,
+      app: facts.platformApp,
+    },
+    'health-probe': {
+      shared: artefacts.healthProbeFlyConfig.shared,
+      overlay: artefacts.healthProbeFlyConfig.overlay,
+      app: facts.healthProbeApp,
+    },
+  };
+}
+
+/**
+ * The table each line of a rendered config belongs to.
+ *
+ * @param {string[]} lines
+ * @returns {string[]} the table name per line (null before any table)
+ */
+function tableContextFor(lines) {
+  const contexts = [];
+  let table = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const arrayMatch = /^\[\[([^\]]+)\]\]$/.exec(trimmed);
+    const tableMatch = /^\[([^\]]+)\]$/.exec(trimmed);
+    if (arrayMatch) {
+      table = arrayMatch[1];
+      contexts.push(table);
+      continue;
+    }
+    if (tableMatch) {
+      table = tableMatch[1];
+      contexts.push(table);
+      continue;
+    }
+    contexts.push(table);
+  }
+  return contexts;
+}
+
+/**
+ * Prove that two rendered configs differ ONLY in the VM memory.
+ *
+ * This is the check the sizing trial rests on. A candidate config that
+ * changed anything else — a process group, a check, an env value — would
+ * be a different deployment wearing a smaller machine's clothes, and the
+ * evidence gathered from it would describe something nobody deployed.
+ *
+ * @param {string} baseline the rendered COMMITTED production config
+ * @param {string} candidate the rendered candidate config
+ * @returns {{ok: boolean, reason: string|null, changed: Array<object>}}
+ */
+export function diffVmMemoryOnly(baseline, candidate) {
+  const baselineLines = baseline.split('\n');
+  const candidateLines = candidate.split('\n');
+  if (baselineLines.length !== candidateLines.length) {
+    return {
+      ok: false,
+      reason:
+        `the candidate render has ${candidateLines.length} lines and the committed render has ` +
+        `${baselineLines.length} — a candidate that changes the shape of the config is not a ` +
+        'memory candidate',
+      changed: [],
+    };
+  }
+  const contexts = tableContextFor(baselineLines);
+  const changed = [];
+  for (let index = 0; index < baselineLines.length; index += 1) {
+    if (baselineLines[index] === candidateLines[index]) continue;
+    const memory =
+      /^\s*memory\s*=/.test(baselineLines[index]) &&
+      /^\s*memory\s*=/.test(candidateLines[index]);
+    const memoryMb =
+      /^\s*memory_mb\s*=/.test(baselineLines[index]) &&
+      /^\s*memory_mb\s*=/.test(candidateLines[index]);
+    if ((!memory && !memoryMb) || contexts[index] !== 'vm') {
+      return {
+        ok: false,
+        reason:
+          `line ${index + 1} differs and is not a VM memory line: ` +
+          `${baselineLines[index].trim()} -> ${candidateLines[index].trim()}`,
+        changed,
+      };
+    }
+    changed.push({
+      line: index + 1,
+      baseline: baselineLines[index].trim(),
+      candidate: candidateLines[index].trim(),
+    });
+  }
+  return { ok: true, reason: null, changed };
+}
+
+/**
+ * Read the VM memory a rendered config declares.
+ *
+ * @param {string} rendered
+ * @returns {number|null} the size in megabytes, or null when the config
+ *   declares no `[[vm]]` memory
+ */
+export function readVmMemoryMb(rendered) {
+  const lines = rendered.split('\n');
+  let inVm = false;
+  let memory = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\[\[vm\]\]$/.test(trimmed)) {
+      inVm = true;
+      continue;
+    }
+    if (inVm && /^\[/.test(trimmed)) inVm = false;
+    if (!inVm) continue;
+    const memoryMb = /^\s*memory_mb\s*=\s*(\d+)\s*$/.exec(line);
+    if (memoryMb) return Number(memoryMb[1]);
+    const size = /^\s*memory\s*=\s*'([^']+)'/.exec(line);
+    if (size) memory = parseMemoryMb(size[1]);
+  }
+  return memory;
+}
+
+/**
+ * Build the candidate production config for a sizing trial.
+ *
+ * The candidate is the COMMITTED production overlay plus ONE `[[vm]]`
+ * memory block. Nothing else is touched, and the proof that nothing else
+ * is touched is the diff: every line that differs between the committed
+ * render and the candidate render must be a VM memory line inside the
+ * `[[vm]]` block. A candidate that changed anything else is refused
+ * rather than written.
+ *
+ * @param {{surface: string, memoryMb: number, environmentId?: string, repoRoot?: string}} options
+ * @returns {{record: object, candidate: string}}
+ */
+export function buildCandidateConfig({
+  surface,
+  memoryMb,
+  environmentId = 'production',
+  repoRoot = repoRootDir(),
+}) {
+  const surfaces = candidateSurfaces(environmentId);
+  const target = surfaces[surface];
+  if (!target) {
+    throw new Error(
+      `unknown surface "${surface}" — expected one of ${Object.keys(surfaces).join(' or ')}`,
+    );
+  }
+  if (!Number.isInteger(memoryMb) || memoryMb <= 0) {
+    throw new Error(
+      `${memoryMb} is not a Fly VM size — expected a positive whole number of megabytes`,
+    );
+  }
+  if (!target.overlay) {
+    throw new Error(
+      `the ${environmentId} environment has no overlay for the ${surface} surface — a candidate ` +
+        'is derived from the committed overlay, and there is none',
+    );
+  }
+
+  const sharedPath = resolve(repoRoot, target.shared);
+  const overlayPath = resolve(repoRoot, target.overlay);
+  const overlayText = readFileSync(overlayPath, 'utf8');
+  const candidateOverlayText = `${overlayText.replace(/\s+$/, '')}\n\n[[vm]]\n  memory = '${formatMemoryMb(
+    memoryMb,
+  )}'\n`;
+
+  const baseline = renderFlyConfig({ sharedPath, overlayPath, environment: environmentId });
+  const candidate = renderFlyConfig({
+    sharedPath,
+    overlayPath,
+    overlayText: candidateOverlayText,
+    environment: environmentId,
+  });
+  const diff = diffVmMemoryOnly(baseline.rendered, candidate.rendered);
+
+  const record = {
+    schemaVersion: 1,
+    surface,
+    environment: environmentId,
+    app: target.app,
+    sharedConfig: target.shared,
+    overlay: target.overlay,
+    baselineMemoryMb: readVmMemoryMb(baseline.rendered),
+    candidateMemoryMb: memoryMb,
+    onlyVmMemoryChanged: diff.ok,
+    changedLines: diff.changed,
+    refusal: diff.reason,
+    rollback: {
+      overlay: target.overlay,
+      note:
+        'the committed overlay is the only source of the production size — restore it and ' +
+        're-render to roll back',
+    },
+    candidateConfig: null,
+  };
+
+  return { record, candidate: candidate.rendered };
+}
+
+/**
+ * Write a candidate config to disk.
+ *
+ * The file is owner-only: a candidate config is production topology, and
+ * it must never be mistaken for the committed production config, so it
+ * is written outside the working tree (the CLI refuses any path inside
+ * it) and it is not world-readable.
+ *
+ * @param {string} path
+ * @param {string} text
+ * @returns {string} the absolute path written
+ */
+export function writeCandidateConfig(path, text) {
+  const target = resolve(path);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, text, { encoding: 'utf8', mode: 0o600 });
+  return target;
+}
+
+/**
  * Parse `--flag value` style arguments.
  *
  * @param {string[]} argv
@@ -1036,8 +1286,44 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
 
+    if (command === 'candidate-config') {
+      const surface = String(args.surface ?? '');
+      const environmentId = String(args.environment ?? 'production');
+      const out = args.out ? String(args.out) : null;
+      if (!surface) {
+        throw new Error('`candidate-config` needs `--surface platform|health-probe`');
+      }
+      if (!args['memory-mb']) {
+        throw new Error('`candidate-config` needs `--memory-mb <megabytes>`');
+      }
+      if (out) {
+        const root = findGitRoot(out);
+        if (root) {
+          throw new Error(
+            `refusing to write the candidate config to ${out}: it is inside the git working tree ` +
+              `${root}, and a candidate config must never be mistaken for the committed ` +
+              'production config',
+          );
+        }
+      }
+      const { record, candidate } = buildCandidateConfig({
+        surface,
+        memoryMb: Number(args['memory-mb']),
+        environmentId,
+      });
+      if (!record.onlyVmMemoryChanged) {
+        process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+        return 1;
+      }
+      if (out) {
+        record.candidateConfig = writeCandidateConfig(out, candidate);
+      }
+      process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+      return 0;
+    }
+
     console.error(
-      '::error::usage: right-size-fly.mjs <capture|inventory|preflight|delete-machine|deallocate-egress|verify> [flags]',
+      '::error::usage: right-size-fly.mjs <capture|inventory|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
     );
     return 2;
   } catch (error) {
