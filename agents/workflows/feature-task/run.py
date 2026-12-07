@@ -304,7 +304,35 @@ def is_external_evidence_abort(result: dict[str, Any]) -> bool:
 # Without this, one concurrent archival fails the whole sweep and the run
 # reports ok:false for every OTHER task that succeeded (2026-12-07: 45 of 46
 # tasks were clean and the run still failed).
-TASK_ARCHIVED_MARKER = re.compile(r"status code 404|\bTASK_NOT_FOUND\b")
+#
+# Both branches below are real, verified text, not fiction - each comes from
+# a different stage hitting the same archived task:
+#
+# - `status code 404`: `load_task`'s GET goes through `api_get` ->
+#   `authenticated_api_get_request(...).call()?` (api_client.rs), a bare
+#   `ureq::Request::call()` whose `Err(ureq::Error::Status(..))` is NEVER
+#   routed through `handle_api_result`/`api_status_error` - it surfaces
+#   ureq's own message verbatim. Live-reproduced 2026-12-08 against a
+#   nonexistent task id: `cargo run -- load-task --base-url <url> --task-id
+#   00000000-0000-0000-0000-000000000000` -> stderr `Error:
+#   https://.../tasks/00000000...: status code 404`. No `TASK_NOT_FOUND`
+#   anywhere in that text.
+# - `404 TASK_NOT_FOUND`: a later stage's WRITE against the same task (e.g.
+#   `add_comment`) goes through `handle_api_result`, which on a non-2xx
+#   response returns `api_status_error(status, response)` (the structured
+#   `ApiStatusError`, reading `/error/code` + `/error/message` from the JSON
+#   body) wrapped in `.context("API request failed")`. The Tasks API's 404
+#   handler for an archived task answers `{"error":{"code":"TASK_NOT_FOUND",
+#   "message":"Task not found"}}` (services/tasks-api/src/routes/tasks.ts),
+#   so `ApiStatusError::Display` renders `API returned 404 TASK_NOT_FOUND:
+#   Task not found`, and anyhow's Debug chain (what `fn main() -> Result<()>`
+#   prints on exit) keeps `TASK_NOT_FOUND` in the captured stderr.
+#
+# The match requires `404` immediately before `TASK_NOT_FOUND` (not a bare
+# `\bTASK_NOT_FOUND\b`) so an unrelated mention of that code elsewhere in a
+# long stderr blob - e.g. quoted inside an error from a DIFFERENT task later
+# in the same stage - cannot be mistaken for THIS task's own 404.
+TASK_ARCHIVED_MARKER = re.compile(r"status code 404|404\s+TASK_NOT_FOUND\b")
 
 
 def is_task_archived_concurrently(result: dict[str, Any]) -> bool:

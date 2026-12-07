@@ -138,6 +138,7 @@ jobs:
           python -m unittest discover -s agents/skills/ops/tasks-api/scripts -p 'test_*.py'
           python -m unittest discover -s agents/skills/ops/tasks-analytics/tests -p 'test_*.py'
           python -m unittest discover -s agents/skills/growth/prospect-finder/tests -p 'test_*.py'
+          python -m unittest discover -s agents/workflows/feature-task -p 'test_*.py'
 
   cto-craft-tweet-drafts-tests:
     # W34 audit QW1: the cto-craft-tweet-drafts LangGraph pipeline holds
