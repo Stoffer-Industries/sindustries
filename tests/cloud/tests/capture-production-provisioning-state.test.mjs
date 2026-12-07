@@ -37,6 +37,7 @@ import {
   readNeonProductionDatabases,
   resolveOperatorEvidenceInput,
   resolveOperatorEvidencePath,
+  summariseFlyTopology,
 } from '../../../infra/cloud/scripts/capture-production-provisioning-state.mjs';
 
 import { loadProductionExpectations, SUPPORTED_SCHEMA_VERSION } from '../scripts/check-production-provisioning-state.mjs';
@@ -505,9 +506,128 @@ test('only the Machine states are recorded — never the deployed environment', 
     () => readFlyAppMachines('sindustries-platform-production', 'token-abc'),
   );
 
-  assert.deepEqual(Object.keys(result).sort(), ['exists', 'machineCount', 'machineStates']);
+  assert.deepEqual(Object.keys(result).sort(), [
+    'exists',
+    'machineCount',
+    'machineStates',
+    'machines',
+    'unreadableMachineCount',
+  ]);
   assert.equal(JSON.stringify(result).includes('DATABASE_URL'), false);
   assert.equal(JSON.stringify(result).includes('password'), false);
+});
+
+test('the deployed VM size is recorded — the identity of the VM, never its environment', async () => {
+  // The capture recorded each Machine's STATE and nothing else, so it could
+  // prove that a Machine exists but never how big it is. The size trial
+  // (AC2: the probe at 256 MB, AC3: the platform at 1 GB) had no way to
+  // compare a DEPLOYED size with the ACCEPTED one.
+  const result = await withFetch(
+    () =>
+      jsonResponse(200, [
+        {
+          id: '48f2a91c7bd3',
+          state: 'started',
+          config: {
+            guest: { memory_mb: 2048, cpu_kind: 'shared', cpus: 1 },
+            metadata: { fly_process_group: 'platform' },
+            env: { DATABASE_URL: 'postgresql://user:***@prod.neon.tech/db' },
+          },
+        },
+      ]),
+    () => readFlyAppMachines('sindustries-platform-production', 'token-abc'),
+  );
+
+  assert.deepEqual(result.machines, [
+    {
+      id: '48f2a91c7bd3',
+      state: 'started',
+      processGroup: 'platform',
+      memoryMb: 2048,
+      cpuKind: 'shared',
+      cpus: 1,
+    },
+  ]);
+  assert.equal(JSON.stringify(result).includes('DATABASE_URL'), false);
+  assert.equal(JSON.stringify(result).includes('password'), false);
+});
+
+test('the older process_groups shape is read too — a Machine is never read as sizeless', async () => {
+  // The Machines API has emitted both shapes. A reader that knows only one
+  // of them reads half the organisation as having no size, which is the
+  // empty-reading failure this capture exists to prevent.
+  const result = await withFetch(
+    () =>
+      jsonResponse(200, [
+        {
+          id: 'abc123def456',
+          state: 'started',
+          config: {
+            process_groups: [
+              { type: 'app', name: 'app', memory_mb: 512, cpu_kind: 'shared', cpus: 1 },
+            ],
+          },
+        },
+      ]),
+    () => readFlyAppMachines('sindustries-health-probe-production', 'token-abc'),
+  );
+
+  assert.equal(result.machines.length, 1);
+  assert.equal(result.machines[0].memoryMb, 512);
+  assert.equal(result.machines[0].cpuKind, 'shared');
+  assert.equal(result.machines[0].processGroup, 'app');
+});
+
+test('a Machine with no id is refused — an entry that names no object proves nothing', async () => {
+  const result = await withFetch(
+    () => jsonResponse(200, [{ state: 'started', config: { guest: { memory_mb: 512 } } }]),
+    () => readFlyAppMachines('sindustries-platform-production', 'token-abc'),
+  );
+
+  assert.deepEqual(result.machines, []);
+  assert.equal(result.unreadableMachineCount, 1);
+  assert.equal(result.machineCount, 1);
+});
+
+test('the topology summary is derived from the machines that were read', async () => {
+  const summary = summariseFlyTopology([
+    {
+      name: 'sindustries-platform-production',
+      machineCount: 2,
+      machines: [
+        { id: 'a1', state: 'started', memoryMb: 2048, cpuKind: 'shared', cpus: 1 },
+        { id: 'a2', state: 'stopped', memoryMb: 2048, cpuKind: 'shared', cpus: 1 },
+      ],
+    },
+    {
+      name: 'sindustries-health-probe-production',
+      machineCount: 1,
+      machines: [{ id: 'b1', state: 'started', memoryMb: 512, cpuKind: 'shared', cpus: 1 }],
+    },
+  ]);
+
+  assert.equal(summary.appCount, 2);
+  assert.equal(summary.machineCount, 3);
+  assert.equal(summary.startedMachineCount, 2);
+  assert.equal(summary.startedMemoryMb, 2560);
+  assert.equal(summary.machinesWithoutAReadableSize, 0);
+  assert.equal(summary.complete, false);
+  assert.match(summary.incompleteReason, /organisation-wide inventory/);
+  assert.deepEqual(summary.apps[0].shapes, ['shared-1x-2048mb']);
+});
+
+test('a Machine whose size could not be read is counted, never priced at zero', async () => {
+  const summary = summariseFlyTopology([
+    {
+      name: 'sindustries-platform-production',
+      machineCount: 1,
+      machines: [{ id: 'a1', state: 'started', memoryMb: null, cpuKind: 'shared', cpus: 1 }],
+    },
+  ]);
+
+  assert.equal(summary.machinesWithoutAReadableSize, 1);
+  assert.equal(summary.startedMemoryMb, 0);
+  assert.deepEqual(summary.apps[0].shapes, ['shared-1x-?mb']);
 });
 
 test('an app that does not exist is reported as absent, not as unreadable', async () => {

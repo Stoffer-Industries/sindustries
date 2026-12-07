@@ -293,6 +293,20 @@ export function loadOperatorEvidence(path, options = {}) {
  * that into an unmet gate. A silent skip would make an unreadable provider
  * look like a satisfied one.
  */
+/**
+ * Coerce a value to an array.
+ *
+ * A capture is JSON written by another process, so a field that should be
+ * a list can arrive as `null` when a read failed. A summary that assumed
+ * an array would throw on exactly the artifacts that need reading most.
+ *
+ * @param {unknown} value
+ * @returns {Array<any>}
+ */
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
 function failure(reason) {
   return { captured: false, error: reason };
 }
@@ -787,6 +801,139 @@ export async function fetchFlyMachines(app, apiToken) {
 }
 
 /**
+ * Summarise one Machine's VM CONFIG IDENTITY.
+ *
+ * WHY THIS EXISTS
+ *
+ * The capture recorded each Machine's STATE and nothing else. A state
+ * answers "is it running"; it cannot answer "how big is it". So a live
+ * capture could not say whether production runs at the accepted size, and
+ * the size trial (AC2: the probe at 256 MB, AC3: the platform at 1 GB)
+ * had no in-repository way to compare a deployed Machine against the size
+ * the repository declares. The accepted sizes live in the rendered Fly
+ * config; the deployed sizes live on the Machine — and until the capture
+ * carried one, nothing in the repository held both at once.
+ *
+ * THE IDENTITY IS THE VM TABLE, NOT THE MACHINE
+ *
+ * A Machine's `config` also carries `env`, which holds credential-shaped
+ * values, and its `image_ref` identifies a build. Neither is part of the
+ * VM's identity, so neither is read here: this function returns the
+ * memory, the CPU kind and the CPU count of the guest, plus the process
+ * group and the state, and nothing else. The redaction of the artifact is
+ * preserved by construction — a value that is never read cannot leak.
+ *
+ * THE PROVIDER NATIVE PLACES ARE READ FIRST
+ *
+ * `GET /v1/apps/<app>/machines` reports the VM shape in `config.guest`
+ * (`memory_mb`, `cpu_kind`, `cpus`) and the release metadata in
+ * `config.metadata`; the older `config.process_groups[]` shape carries
+ * the same fields on the app's process group. A reader that only knows
+ * one of the two reads a Machine as having no size, which is exactly the
+ * empty-reading failure this capture exists to prevent, so both are read
+ * and the provider-native one wins.
+ *
+ * A Machine with no ID cannot be identified at all, so it is refused: an
+ * entry that names no object proves nothing about it.
+ *
+ * @param {unknown} raw a Machine object from the provider
+ * @returns {{id: string, state: string, processGroup: string|null, memoryMb: number|null, cpuKind: string|null, cpus: number|null}|null}
+ */
+export function summariseFlyMachineVmIdentity(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const id = String(raw.id ?? raw.machine_id ?? '').trim();
+  if (!id) return null;
+
+  const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
+  const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
+  const groups = Array.isArray(config.process_groups) ? config.process_groups : [];
+  const appGroup =
+    groups.find(
+      (group) =>
+        group && typeof group === 'object' && String(group.type ?? '').toLowerCase() === 'app',
+    ) ??
+    groups.find((group) => group && typeof group === 'object' && Boolean(group.name)) ??
+    null;
+
+  const memoryMb = Number(appGroup?.memory_mb ?? guest.memory_mb ?? config.memory_mb ?? Number.NaN);
+  const cpus = Number(appGroup?.cpus ?? guest.cpus ?? config.cpus ?? Number.NaN);
+  const cpuKind = [appGroup?.cpu_kind, guest.cpu_kind, config.cpu_kind].find(
+    (value) => typeof value === 'string' && value.trim() !== '',
+  );
+  const processGroup = [metadata.fly_process_group, appGroup?.name].find(
+    (value) => typeof value === 'string' && value.trim() !== '',
+  );
+
+  return {
+    id,
+    state: typeof raw.state === 'string' && raw.state.trim() ? raw.state.trim().toLowerCase() : 'unknown',
+    processGroup: processGroup ? processGroup.trim() : null,
+    memoryMb: Number.isFinite(memoryMb) && memoryMb > 0 ? memoryMb : null,
+    cpuKind: cpuKind ? cpuKind.trim().toLowerCase() : null,
+    cpus: Number.isFinite(cpus) && cpus > 0 ? cpus : null,
+  };
+}
+
+/**
+ * Summarise the TOPOLOGY of the apps a capture read.
+ *
+ * It is a summary of facts already read, not a second read: the counts
+ * and the deployed memory are derived from the Machine inventories, so
+ * the summary cannot disagree with the app entries it summarises.
+ *
+ * It is scoped, and it says so. The provisioning capture reads the
+ * PRODUCTION apps; the organisation-wide inventory is the right-sizing
+ * reconciliation's job (docs/runbooks/fly-right-sizing.md). A summary
+ * that read as a whole-organisation total would let a reviewer compare
+ * it with an invoice and be wrong by every app the capture never read.
+ *
+ * @param {Array<object>} apps the per-app capture entries
+ * @returns {object} the topology summary
+ */
+export function summariseFlyTopology(apps) {
+  const list = asArray(apps);
+  const startedMachines = (app) =>
+    asArray(app?.machines).filter((machine) => machine?.state === 'started');
+  const memoryOf = (machines) =>
+    machines.reduce((sum, machine) => sum + (Number.isFinite(machine?.memoryMb) ? machine.memoryMb : 0), 0);
+
+  return {
+    scope: 'the production apps this capture reads',
+    complete: false,
+    incompleteReason:
+      'this capture reads the production apps only; the organisation-wide inventory and its billing live in the right-sizing reconciliation (docs/runbooks/fly-right-sizing.md)',
+    appCount: list.length,
+    machineCount: list.reduce((total, app) => total + (app?.machineCount ?? 0), 0),
+    startedMachineCount: list.reduce(
+      (total, app) => total + startedMachines(app).length,
+      0,
+    ),
+    startedMemoryMb: list.reduce((total, app) => total + memoryOf(startedMachines(app)), 0),
+    machinesWithoutAReadableSize: list.reduce(
+      (total, app) =>
+        total + asArray(app?.machines).filter((machine) => !Number.isFinite(machine?.memoryMb)).length,
+      0,
+    ),
+    apps: list.map((app) => ({
+      name: app?.name ?? null,
+      machineCount: app?.machineCount ?? 0,
+      startedMachineCount: startedMachines(app).length,
+      memoryMb: memoryOf(startedMachines(app)),
+      shapes: [
+        ...new Set(
+          startedMachines(app).map(
+            (machine) =>
+              `${machine?.cpuKind ?? 'unknown-cpu'}-${machine?.cpus ?? '?'}x-${machine?.memoryMb ?? '?'}mb`,
+          ),
+        ),
+      ].sort(),
+    })),
+  };
+}
+
+/**
  * Read the deployment state of a Fly app as facts, not as a guess.
  *
  * `exists` is the fact the AC1 gate needs and it has three values, not
@@ -809,14 +956,25 @@ export async function readFlyAppMachines(app, apiToken) {
     return {
       exists: inventory.missing ? false : null,
       machineStates: [],
+      machines: [],
       machineCount: 0,
+      unreadableMachineCount: 0,
       error: inventory.error,
     };
   }
+  const identities = inventory.machines
+    .map((machine) => summariseFlyMachineVmIdentity(machine))
+    .filter(Boolean);
   const machineStates = inventory.machines.map((machine) =>
     typeof machine?.state === 'string' ? machine.state : 'unknown',
   );
-  return { exists: true, machineStates, machineCount: inventory.machines.length };
+  return {
+    exists: true,
+    machineStates,
+    machines: identities,
+    machineCount: inventory.machines.length,
+    unreadableMachineCount: inventory.machines.length - identities.length,
+  };
 }
 
 /**
@@ -1320,6 +1478,11 @@ async function captureFly({ platformApp, healthProbeApp, healthProbeBaseUrl, red
       releaseCreatedAt: release.releaseCreatedAt,
       machineStates: machines.machineStates,
       machineCount: machines.machineCount,
+      // The VM CONFIG IDENTITY of every Machine: the deployed size, the
+      // CPU shape and the process group. Without it the capture could
+      // only prove that a Machine EXISTS, never how big it is.
+      machines: machines.machines,
+      unreadableMachineCount: machines.unreadableMachineCount,
       egressAddresses: {
         captured: egress.captured,
         ipv4Count: egress.ipv4Count,
@@ -1362,6 +1525,9 @@ async function captureFly({ platformApp, healthProbeApp, healthProbeBaseUrl, red
   // reportable even when the app does not exist.
   const platformConfig = await readFlyAppPlatformConfig(platformApp, apiToken);
 
+  // The TOPOLOGY SUMMARY of the apps this capture read.
+  const topology = summariseFlyTopology(apps);
+
   return {
     captured: true,
     organization: organizations.map((organization) => organization?.name).filter(Boolean),
@@ -1371,6 +1537,7 @@ async function captureFly({ platformApp, healthProbeApp, healthProbeBaseUrl, red
     healthProbeTargets,
     redis,
     platformConfig,
+    topology,
   };
 }
 
@@ -1650,7 +1817,21 @@ async function main(argv) {
     // captured under version 12 therefore cannot answer that gate: its
     // count means something else. The cutover readiness checker refuses
     // a version 12 artifact rather than reading its count as capacity.
-    schemaVersion: 13,
+    // Version 14: the DEPLOYED VM SIZES are captured, and a TOPOLOGY
+    // SUMMARY of the apps the capture reads is carried alongside them.
+    // Versions 1-13 recorded each Machine's STATE and its count — which
+    // proves that a Machine exists, never how big it is. So the size
+    // trial (AC2: the probe at 256 MB, AC3: the platform at 1 GB) and
+    // the reconciliation (AC5: the topology and billing impact against
+    // the manifests and the cost model) had no in-repository way to
+    // compare a DEPLOYED size with the ACCEPTED size: the accepted sizes
+    // live in the rendered Fly config and the deployed sizes lived only
+    // on the provider. Version 14 carries the VM config identity of
+    // every Machine — memory, CPU kind, CPU count, process group — and
+    // nothing else: the Machine `config` also carries `env`, whose
+    // values are credential-shaped, and no value here is read that is
+    // not part of the VM's identity.
+    schemaVersion: 14,
     environment: 'production',
     capturedAt,
     providers: { neon, fly, github, cloudflare },

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 13,
+  "schemaVersion": 14,
   "environment": "production",
   "capturedAt": "2026-11-16T00:30:00.000Z",
   "operatorEvidence": {
@@ -154,6 +154,17 @@
             "PLATFORM_TASKS_API_CLERK_AUTHORIZED_PARTIES"
           ],
           "machineCount": 1,
+          "machines": [
+            {
+              "id": "48f2a91c7bd3",
+              "state": "started",
+              "processGroup": "platform",
+              "memoryMb": 2048,
+              "cpuKind": "shared",
+              "cpus": 1
+            }
+          ],
+          "unreadableMachineCount": 0,
           "egressAddresses": {
             "captured": true,
             "ipv4Count": 1,
@@ -177,6 +188,17 @@
             "started"
           ],
           "machineCount": 1,
+          "machines": [
+            {
+              "id": "9c1de45ab672",
+              "state": "started",
+              "processGroup": "app",
+              "memoryMb": 512,
+              "cpuKind": "shared",
+              "cpus": 1
+            }
+          ],
+          "unreadableMachineCount": 0,
           "egressAddresses": {
             "captured": true,
             "ipv4Count": 1,
@@ -257,6 +279,36 @@
         "conflictingKeys": [],
         "malformedOrigins": 0,
         "machineCount": 1
+      },
+      "topology": {
+        "scope": "the production apps this capture reads",
+        "complete": false,
+        "incompleteReason": "this capture reads the production apps only; the organisation-wide inventory and its billing live in the right-sizing reconciliation (docs/runbooks/fly-right-sizing.md)",
+        "appCount": 2,
+        "machineCount": 2,
+        "startedMachineCount": 2,
+        "startedMemoryMb": 2560,
+        "machinesWithoutAReadableSize": 0,
+        "apps": [
+          {
+            "name": "sindustries-platform-production",
+            "machineCount": 1,
+            "startedMachineCount": 1,
+            "memoryMb": 2048,
+            "shapes": [
+              "shared-1x-2048mb"
+            ]
+          },
+          {
+            "name": "sindustries-health-probe-production",
+            "machineCount": 1,
+            "startedMachineCount": 1,
+            "memoryMb": 512,
+            "shapes": [
+              "shared-1x-512mb"
+            ]
+          }
+        ]
       }
     },
     "github": {

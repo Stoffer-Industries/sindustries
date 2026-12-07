@@ -289,12 +289,20 @@ export function evaluateCutoverReadiness(state) {
           'the Neon project could not be read, so the destination database cannot be proven to exist — a cutover that restores into a database that does not exist fails after the dump, with the source already quiesced',
       }),
     );
-  } else if (state?.schemaVersion !== DATABASE_IDENTITY_SCHEMA_VERSION) {
+  } else if (
+    typeof state?.schemaVersion !== 'number' ||
+    state.schemaVersion < DATABASE_IDENTITY_SCHEMA_VERSION
+  ) {
+    // The comparison is a MINIMUM, not an equality. Schema version 14
+    // added the deployed VM sizes and the topology summary to the same
+    // artifact; the `databaseCount` still means distinct logical databases
+    // there, so an equality check would refuse every artifact the current
+    // capture produces and the gate could never be met again.
     rows.push(
       row('neon.cutover-destination-database', 'unmet', {
         owner: 'Quinn (operator)',
         label: 'The cutover\'s destination database exists',
-        reason: `the artifact was captured under schema version ${JSON.stringify(state?.schemaVersion ?? null)}, whose \`databaseCount\` counts Neon ENDPOINT HOSTS rather than distinct databases — one branch can serve one database behind several read-replica endpoints — so its count cannot answer this gate. Re-capture the provisioning state with the current capture script`,
+        reason: `the artifact was captured under schema version ${JSON.stringify(state?.schemaVersion ?? null)}, which predates version ${DATABASE_IDENTITY_SCHEMA_VERSION}, whose \`databaseCount\` counts DISTINCT LOGICAL DATABASES — version 12 and earlier counted Neon ENDPOINT HOSTS, so one branch serving one database behind several read-replica endpoints read as several capacity slots. Re-capture the provisioning state with the current capture script`,
       }),
     );
   } else if (neon.project?.databaseCountReadError) {

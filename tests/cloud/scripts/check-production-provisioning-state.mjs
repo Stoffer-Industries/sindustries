@@ -71,6 +71,7 @@ import {
   loadOperatorTargetExpectations,
   productionDnsSurfaces,
 } from '../../../infra/cloud/platform/production-operator-targets.mjs';
+import { parseMemoryMb } from '../../../infra/cloud/platform/render-fly-config.mjs';
 
 const DEFAULTS = (() => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -82,9 +83,10 @@ const DEFAULTS = (() => {
  *
  * This is the version the capture script emits TODAY
  * (`infra/cloud/scripts/capture-production-provisioning-state.mjs`):
- * version 11 added the production GitHub Environment's approval gate, and
+ * version 11 added the production GitHub Environment's approval gate,
  * version 13 counts DISTINCT LOGICAL Neon DATABASES (a branch and a
- * database name) where version 12 counted distinct endpoint HOSTS.
+ * database name) where version 12 counted distinct endpoint HOSTS, and
+ * version 14 added the DEPLOYED VM SIZES and the topology summary.
  *
  * This constant sat at 10 through three schema bumps while the capture
  * moved to 13. Every live capture the operator produced was therefore
@@ -95,7 +97,7 @@ const DEFAULTS = (() => {
  * `tests/cloud/tests/check-production-provisioning-state.test.mjs`, so the
  * three cannot drift apart silently again.
  */
-export const SUPPORTED_SCHEMA_VERSION = 13;
+export const SUPPORTED_SCHEMA_VERSION = 14;
 
 /**
  * Versions whose semantics differ from the supported version in a way
@@ -111,6 +113,10 @@ const STALE_VERSION_REASONS = new Map([
   [
     12,
     'the artifact was captured under schema version 12, whose `databaseCount` counts Neon ENDPOINT HOSTS rather than distinct logical databases — one branch can serve one database behind several read-replica endpoints — so its count cannot answer how many databases exist. Re-capture the provisioning state with the current capture script',
+  ],
+  [
+    13,
+    'the artifact was captured under schema version 13, which recorded each Machine\u2019s state but NOT its deployed size, so it cannot answer whether production runs at the accepted VM size. Re-capture the provisioning state with the current capture script',
   ],
 ]);
 
@@ -282,6 +288,58 @@ export function findCredentialValues(node, path = '') {
   return found;
 }
 
+/**
+ * The VM size a rendered Fly config declares, in megabytes.
+ *
+ * The ACCEPTED size of a production app lives in the config Fly deploys,
+ * so it is read from the rendered config rather than restated here: a
+ * checker that carries its own copy of the accepted size can agree with a
+ * drifted config, and the size trial (AC2: the probe at 256 MB, AC3: the
+ * platform at 1 GB) would then be judged against a number nobody
+ * deployed.
+ *
+ * Fly spells the size either as `memory_mb = 2048` or as `memory = '2gb'`,
+ * and the two spellings of one size must be comparable, so both are read
+ * and the megabyte form wins when a config states both.
+ *
+ * @param {string} configText
+ * @returns {number|null} the size in megabytes, or null when the config declares none
+ */
+export function vmMemoryMb(configText) {
+  let inVm = false;
+  let memoryMb = null;
+
+  for (const rawLine of String(configText ?? '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^\[\[vm\]\]$/.test(line)) {
+      inVm = true;
+      continue;
+    }
+    if (/^\[/.test(line)) {
+      inVm = false;
+      continue;
+    }
+    if (!inVm) continue;
+    const assignment = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+    if (!assignment) continue;
+    const key = assignment[1];
+    const value = assignment[2].trim().replace(/^['"]|['"]$/g, '');
+    if (key === 'memory_mb') {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed > 0) memoryMb = parsed;
+    } else if (key === 'memory' && memoryMb === null) {
+      try {
+        const parsed = parseMemoryMb(value);
+        if (Number.isFinite(parsed) && parsed > 0) memoryMb = parsed;
+      } catch {
+        memoryMb = null;
+      }
+    }
+  }
+  return memoryMb;
+}
+
 function row(gate, status, { step, owner, label, reason }) {
   return { gate, status, step, owner, label, reason };
 }
@@ -404,6 +462,27 @@ export function versionShapeProblems(state) {
         'the captured GitHub Environment approval gate carries no protection rule types and no required-reviewer count',
     });
   }
+
+  // The DEPLOYED VM SIZES. Schema version 14 added them; an artifact that
+  // claims version 14 while carrying no Machine inventory cannot answer
+  // whether production runs at the accepted size, and a version 13 body
+  // with its number rewritten would read as if it could.
+  for (const app of asArray(state?.providers?.fly?.apps)) {
+    if (!Array.isArray(app?.machines)) {
+      problems.push({
+        gate: 'artifact.shape.fly-machine-vm-identity',
+        reason: `the artifact carries no VM identity for the Fly app ${app?.name ?? '(unnamed)'} — a capture that records no deployed size cannot answer whether production runs at the accepted size`,
+      });
+    }
+  }
+  const topology = state?.providers?.fly?.topology;
+  if (!topology || typeof topology !== 'object' || !Array.isArray(topology.apps)) {
+    problems.push({
+      gate: 'artifact.shape.fly-topology-summary',
+      reason:
+        'the artifact carries no Fly topology summary, so the Machine counts and the deployed memory of the apps it read cannot be compared with the repository manifests',
+    });
+  }
   return problems;
 }
 
@@ -427,6 +506,7 @@ export function evaluateProvisioningState(state, options = {}) {
   ].filter((fingerprint) => typeof fingerprint === 'string' && fingerprint.length > 0);
   const dnsExpectations = options.dnsExpectations ?? { zoneName: null, surfaces: [] };
   const expectedRedisAddon = options.expectedRedisAddon ?? {};
+  const expectedVmMemoryMb = options.expectedVmMemoryMb ?? {};
 
   // The surfaces each operator obligation must have been read back
   // against. They are supplied by the caller — derived from the
@@ -1440,6 +1520,113 @@ export function evaluateProvisioningState(state, options = {}) {
           }),
         );
       }
+    }
+  }
+
+  // --- Fly: AC2/AC3/AC5 — the DEPLOYED VM SIZE against the ACCEPTED size
+  //
+  // The gates above prove the platform app EXISTS, carries a release and
+  // runs a started Machine. None of that says how BIG it is. The accepted
+  // size lives in the rendered Fly config — the file Fly deploys — and the
+  // deployed size lives on the Machine. Until the capture carried both, a
+  // production app running at half the accepted size passed every gate
+  // this checker owns, and the size trial (AC2: the probe at 256 MB,
+  // AC3: the platform at 1 GB) had nothing to compare against.
+  //
+  // The gate fails closed in BOTH directions: a Machine whose size could
+  // not be read is NOT a Machine at the accepted size, and a Machine at a
+  // DIFFERENT size is not one either. "Unreadable" and "different" are
+  // different facts, so they carry different reasons and different
+  // owners — the first is the capture's, the second the operator's.
+  if (providerCaptured('fly')) {
+    const vmSizeGate = 'fly.deployed-vm-size';
+    const vmSizeLabel = 'The deployed production VM size matches the accepted size';
+    const expectedSizes = Object.entries(expectedVmMemoryMb);
+    if (expectedSizes.length === 0) {
+      // The ACCEPTED size is a repository fact read from the rendered
+      // config. When it cannot be read, the gate must NOT disappear: a
+      // gate that vanishes when its expectation is missing is a gate that
+      // passes when it cannot judge.
+      add(
+        row(vmSizeGate, 'unmet', {
+          step: 'Slice D step 3',
+          owner: 'Rowan',
+          label: vmSizeLabel,
+          reason:
+            'the accepted VM size of the production apps could not be read from the rendered production config, so the deployed size cannot be compared with anything',
+        }),
+      );
+    }
+    for (const [appName, expectedMemoryMb] of expectedSizes) {
+      const app = asArray(providers.fly?.apps).find((entry) => entry?.name === appName) ?? null;
+      const started = asArray(app?.machines).filter((machine) => machine?.state === 'started');
+      if (!app) {
+        add(
+          row(vmSizeGate, 'unmet', {
+            step: 'Slice D step 3',
+            owner: 'Rowan (capture)',
+            label: vmSizeLabel,
+            reason: `the capture carries no Fly app ${appName}, so no deployed size can be compared with the accepted size`,
+          }),
+        );
+        continue;
+      }
+      if (!Number.isFinite(expectedMemoryMb) || expectedMemoryMb <= 0) {
+        add(
+          row(vmSizeGate, 'unmet', {
+            step: 'Slice D step 3',
+            owner: 'Rowan',
+            label: vmSizeLabel,
+            reason: `the accepted VM size of the Fly app ${appName} could not be read from the rendered production config, so the deployed size cannot be compared with anything`,
+          }),
+        );
+        continue;
+      }
+      if (started.length === 0) {
+        add(
+          row(vmSizeGate, 'unmet', {
+            step: 'Slice D step 3',
+            owner: 'Quinn (operator)',
+            label: vmSizeLabel,
+            reason: `the Fly app ${appName} runs no started Machine, so no deployed size can be compared with the accepted ${expectedMemoryMb} MB`,
+          }),
+        );
+        continue;
+      }
+      const unreadable = started.filter((machine) => !Number.isFinite(machine?.memoryMb));
+      if (unreadable.length > 0) {
+        add(
+          row(vmSizeGate, 'unmet', {
+            step: 'Slice D step 3',
+            owner: 'Rowan (capture)',
+            label: vmSizeLabel,
+            reason: `the deployed size of ${unreadable.length} started Machine(s) of the Fly app ${appName} could not be read, so it cannot be compared with the accepted ${expectedMemoryMb} MB`,
+          }),
+        );
+        continue;
+      }
+      const sizes = [...new Set(started.map((machine) => machine.memoryMb))].sort((a, b) => a - b);
+      if (sizes.length !== 1 || sizes[0] !== expectedMemoryMb) {
+        add(
+          row(vmSizeGate, 'unmet', {
+            step: 'Slice D step 3',
+            owner: 'Quinn (operator)',
+            label: vmSizeLabel,
+            reason: `the Fly app ${appName} runs ${started.length} started Machine(s) at ${sizes
+              .map((size) => `${size} MB`)
+              .join(', ')}, expected ${expectedMemoryMb} MB`,
+          }),
+        );
+        continue;
+      }
+      add(
+        row(vmSizeGate, 'met', {
+          step: 'Slice D step 3',
+          owner: 'Quinn (operator)',
+          label: vmSizeLabel,
+          reason: `the Fly app ${appName} runs ${started.length} started Machine(s) at the accepted ${expectedMemoryMb} MB`,
+        }),
+      );
     }
   }
 
@@ -2563,6 +2750,14 @@ export async function loadProductionExpectations(repoRoot = DEFAULTS) {
   let expectedPlatformEnvironmentId = '';
   let expectedPlatformCorsOrigins = {};
   let expectedPlatformProcessGroups = [];
+  // The ACCEPTED VM SIZE of each production app, read from the config Fly
+  // deploys for it — the same source the process groups come from. The
+  // deployed size is read from the capture; comparing the two is the gate.
+  //
+  // A parse or render failure leaves the size out of the map entirely, and
+  // the gate then fails as a MISSING REPOSITORY FACT rather than passing
+  // vacuously — the same rule the process-group expectation follows.
+  const expectedVmMemoryMb = {};
   try {
     const rendererUrl = pathToFileURL(
       join(repoRoot, 'infra/cloud/platform/render-fly-config.mjs'),
@@ -2580,13 +2775,31 @@ export async function loadProductionExpectations(repoRoot = DEFAULTS) {
         .filter(Boolean);
     }
     const sharedText = readFileSync(join(repoRoot, 'infra/cloud/fly/platform.fly.toml'), 'utf8');
-    expectedPlatformProcessGroups = processGroupNames(
-      renderer.mergeFlyConfig(sharedText, overlay),
+    const mergedPlatform = renderer.mergeFlyConfig(sharedText, overlay);
+    expectedPlatformProcessGroups = processGroupNames(mergedPlatform);
+    const platformMemoryMb = vmMemoryMb(mergedPlatform);
+    if (platformMemoryMb !== null && environment.platformApp) {
+      expectedVmMemoryMb[environment.platformApp] = platformMemoryMb;
+    }
+
+    const probeShared = readFileSync(
+      join(repoRoot, 'infra/cloud/observability/health-probe/fly.toml'),
+      'utf8',
     );
+    const probeOverlay = renderer.parseOverlay(
+      readFileSync(
+        join(repoRoot, 'infra/cloud/observability/health-probe/fly.production.overlay.toml'),
+        'utf8',
+      ),
+    );
+    const probeMemoryMb = vmMemoryMb(renderer.mergeFlyConfig(probeShared, probeOverlay));
+    if (probeMemoryMb !== null && environment.healthProbeApp) {
+      expectedVmMemoryMb[environment.healthProbeApp] = probeMemoryMb;
+    }
   } catch {
     expectedPlatformEnvironmentId = '';
     expectedPlatformCorsOrigins = {};
-    expectedPlatformProcessGroups = [];
+    expectedPlatformProcessGroups = {};
   }
 
   // The surfaces each operator obligation must have been read back
@@ -2621,6 +2834,7 @@ export async function loadProductionExpectations(repoRoot = DEFAULTS) {
     expectedPlatformEnvironmentId,
     expectedPlatformCorsOrigins,
     expectedPlatformProcessGroups,
+    expectedVmMemoryMb,
     expectedRedisAddon: { ...environment.redisAddon },
     expectedOperatorTargets,
     dnsExpectations: {

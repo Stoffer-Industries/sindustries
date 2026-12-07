@@ -128,6 +128,7 @@ import {
   evaluateProvisioningState,
   loadProductionExpectations,
   SUPPORTED_SCHEMA_VERSION,
+  vmMemoryMb,
 } from '../scripts/check-production-provisioning-state.mjs';
 
 const exec = promisify(execFile);
@@ -1723,4 +1724,124 @@ test('a version 12 artifact is refused with the reason its count means something
   const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
   const gate = rows.find((row) => row.gate === 'artifact.schema-version');
   assert.match(gate.reason, /ENDPOINT HOSTS/);
+});
+
+// ---------------------------------------------------------------------------
+// The deployed VM size against the accepted size.
+//
+// The capture recorded each Machine's STATE and its count, so it could
+// prove that production runs and never how big it runs. The size trial
+// (AC2: the probe at 256 MB, AC3: the platform at 1 GB) and the
+// reconciliation (AC5: the topology against the manifests and the cost
+// model) both need the DEPLOYED size next to the ACCEPTED one, and only
+// the deployed side was missing.
+//
+// The gate fails closed in both directions: a size that could not be read
+// is NOT the accepted size, and a size that is DIFFERENT is not either.
+// "Unreadable" and "different" are different facts with different owners.
+
+test('the accepted size is read from the rendered config, in either spelling', () => {
+  assert.equal(vmMemoryMb("[[vm]]\n  memory = '2gb'\n  cpu_kind = 'shared'\n"), 2048);
+  assert.equal(vmMemoryMb("[[vm]]\n  memory = '512mb'\n"), 512);
+  assert.equal(vmMemoryMb("[[vm]]\n  memory_mb = 2048\n"), 2048);
+  // Both spellings of one size must agree, and the megabyte form wins.
+  assert.equal(vmMemoryMb("[[vm]]\n  memory = '512mb'\n  memory_mb = 512\n"), 512);
+  // A size outside the [[vm]] table is not the VM's size.
+  assert.equal(vmMemoryMb("[env]\n  MEMORY = '2gb'\n"), null);
+  assert.equal(vmMemoryMb(''), null);
+});
+
+test('the accepted production sizes are the ones the repository deploys', () => {
+  assert.equal(EXPECTATIONS.expectedVmMemoryMb['sindustries-platform-production'], 2048);
+  assert.equal(EXPECTATIONS.expectedVmMemoryMb['sindustries-health-probe-production'], 512);
+});
+
+test('a capture whose deployed size matches the accepted size passes the gate', () => {
+  const { rows, failures } = evaluateProvisioningState(loadFixture(), EXPECTATIONS);
+  assert.deepEqual(failures, []);
+  const gate = rows.filter((row) => row.gate === 'fly.deployed-vm-size');
+  assert.equal(gate.length, 2);
+  assert.equal(gate.every((row) => row.status === 'met'), true, JSON.stringify(gate, null, 2));
+});
+
+test('a Machine running at a size other than the accepted size fails the gate', () => {
+  const state = mutate((artifact) => {
+    artifact.providers.fly.apps[0].machines[0].memoryMb = 1024;
+  });
+  assertFails(state, 'fly.deployed-vm-size');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'fly.deployed-vm-size');
+  assert.match(gate.reason, /1024 MB/);
+  assert.match(gate.reason, /expected 2048 MB/);
+  assert.equal(gate.owner, 'Quinn (operator)');
+});
+
+test('a Machine whose size could not be read is not a Machine at the accepted size', () => {
+  const state = mutate((artifact) => {
+    artifact.providers.fly.apps[0].machines[0].memoryMb = null;
+  });
+  assertFails(state, 'fly.deployed-vm-size');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'fly.deployed-vm-size');
+  assert.match(gate.reason, /could not be read/);
+  assert.equal(gate.owner, 'Rowan (capture)');
+});
+
+test('an app running two sizes fails the gate — production is one shape', () => {
+  const state = mutate((artifact) => {
+    const app = artifact.providers.fly.apps[0];
+    app.machineCount = 2;
+    app.machineStates = ['started', 'started'];
+    app.machines = [
+      { ...app.machines[0] },
+      { ...app.machines[0], id: '48f2a91c7bd4', memoryMb: 1024 },
+    ];
+  });
+  assertFails(state, 'fly.deployed-vm-size');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'fly.deployed-vm-size');
+  assert.match(gate.reason, /1024 MB, 2048 MB/);
+});
+
+test('the gate does not disappear when the accepted size cannot be read', () => {
+  // A gate that vanishes when its expectation is missing is a gate that
+  // passes when it cannot judge.
+  const { rows, failures } = evaluateProvisioningState(loadFixture(), {
+    ...EXPECTATIONS,
+    expectedVmMemoryMb: {},
+  });
+  assert.equal(failures.length > 0, true);
+  const gate = rows.find((row) => row.gate === 'fly.deployed-vm-size');
+  assert.equal(gate.status, 'unmet');
+  assert.match(gate.reason, /could not be read from the rendered production config/);
+  assert.equal(gate.owner, 'Rowan');
+});
+
+test('an artifact that carries no VM identity is refused by the shape contract', () => {
+  // The version 13 body: the Machine states but no deployed size. Relabelling
+  // it as version 14 must not be read as if it carried the newer shape.
+  const state = mutate((artifact) => {
+    for (const app of artifact.providers.fly.apps) delete app.machines;
+  });
+  assertFails(state, 'artifact.shape.fly-machine-vm-identity');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'artifact.shape.fly-machine-vm-identity');
+  assert.match(gate.reason, /no VM identity/);
+});
+
+test('an artifact that carries no topology summary is refused by the shape contract', () => {
+  const state = mutate((artifact) => {
+    delete artifact.providers.fly.topology;
+  });
+  assertFails(state, 'artifact.shape.fly-topology-summary');
+});
+
+test('a version 13 artifact is refused with the reason its size is missing', () => {
+  const state = mutate((artifact) => {
+    artifact.schemaVersion = 13;
+  });
+  assertFails(state, 'artifact.schema-version');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'artifact.schema-version');
+  assert.match(gate.reason, /deployed size/);
 });

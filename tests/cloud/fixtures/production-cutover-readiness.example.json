@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 13,
+  "schemaVersion": 14,
   "environment": "production",
   "capturedAt": "2026-11-19T00:00:00.000Z",
   "providers": {
@@ -52,7 +52,7 @@
         "TASKS_API_DEST_DSN",
         "CONTENT_SCHEDULER_API_DEST_DSN",
         "NEONDB_OWNER_DSN",
-      "RECOVERY_TASKS_API_DSN",
+        "RECOVERY_TASKS_API_DSN",
         "RECOVERY_CONTENT_SCHEDULER_API_DSN"
       ],
       "variableNames": [],
