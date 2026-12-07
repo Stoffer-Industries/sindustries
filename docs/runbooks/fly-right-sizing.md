@@ -204,6 +204,7 @@ means no nonce is issued.
 | `egress-allowlisted` | The allocation appears in a live allowlist | Retained. Removing it would break a dependency |
 | `egress-unresolved` | No owner has confirmed the allocation is unused | Get the dependency owner's confirmation (AC4) before asking again |
 | `egress-unowned` | The allocation has no declared dependency owner | Name the owner first; an unowned allocation is retained by default |
+| `egress-nothing-to-deallocate` | The app holds NO static egress allocation — every allocation it carries is plan-included | There is nothing to deallocate. A shared or anycast address is not a billable static egress IP, and releasing it is not an AC4 win |
 | `health-unreadable` | No health read was supplied, or the read contains no route | Supply a real health read. **A missing read is not a healthy read** |
 | `unhealthy-route` | A named route is not healthy | Fix or roll back before changing anything else |
 | `missing-rollback` | No rollback was recorded | Record the rollback first; a change that cannot be undone is not authorised |
@@ -215,6 +216,19 @@ means no nonce is issued.
 | `environment-unknown` | The named environment is not one this tool knows | Use `production` or `staging` |
 | `environment-unreadable` | The app scope of the environment could not be read | Fix the read; an unreadable scope is never an empty one |
 | `environment-mismatch` | The target's app belongs to the OTHER environment | A staging app is not changed under a production scope, and the other way round |
+
+**Not a preflight blocker — a refusal of the command itself:**
+
+| Refusal | What it refuses | What the operator must do |
+| --- | --- | --- |
+| `nonce-mismatch` | The `--confirm` nonce does not match this target, this environment and this evidence snapshot | Re-run `preflight` against the SAME evidence and copy the nonce it prints. A nonce minted from an older capture authorises nothing |
+
+**This table is checked, not trusted.**
+`infra/cloud/scripts/tests/right-size-fly.test.mjs` reads this section and the
+refusal sites in the code, and fails when the two disagree — in either
+direction. A refusal the operator is never told about is a refusal the
+operator cannot act on, and a documented refusal the tool can no longer emit
+is a guard that has quietly changed.
 
 **The provider is reached through one guarded runner.** Every `fly` command
 this tool runs goes through `runFlyJson`, and that runner refuses every

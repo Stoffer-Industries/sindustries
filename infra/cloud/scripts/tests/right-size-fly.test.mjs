@@ -1872,3 +1872,116 @@ describe('right-size-fly: the read-only fly guard', () => {
     assert.equal(/method\s*:/.test(source), false, 'the tool has no HTTP request method');
   });
 });
+
+/**
+ * The operator runbook is the only map an operator has of what can refuse
+ * a change. Slice 18 added a refusal (`egress-nothing-to-deallocate`) and
+ * `nonce-mismatch` had never been named either — so the tool could refuse
+ * for reasons the runbook does not mention. A refusal the operator is
+ * never told about is a refusal the operator cannot act on.
+ *
+ * So the two sides are CHECKED against each other, in both directions:
+ * every refusal the code can emit is named in the runbook's guard section,
+ * and every refusal the runbook names is one the code can still emit.
+ *
+ * The source of truth is the CODE (the refusal sites themselves), not a
+ * hand-maintained list: a registry of codes is a second source of truth,
+ * and it drifts from the emission sites exactly like the runbook did.
+ */
+describe('right-size-fly: the operator runbook keeps up with the refusals', () => {
+  const CODE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
+
+  const cliSource = () => readFileSync(new URL('../right-size-fly.mjs', import.meta.url), 'utf8');
+  const platformSource = () =>
+    readFileSync(new URL('../../platform/fly-right-sizing.mjs', import.meta.url), 'utf8');
+  const runbookSource = () =>
+    readFileSync(new URL('../../../../docs/runbooks/fly-right-sizing.md', import.meta.url), 'utf8');
+
+  /** Every refusal code the code can emit. */
+  const emittedCodes = () => {
+    const codes = new Set();
+    for (const source of [cliSource(), platformSource()]) {
+      for (const match of source.matchAll(/blocker\(\s*'([^']+)'/g)) {
+        if (CODE.test(match[1])) codes.add(match[1]);
+      }
+      for (const match of source.matchAll(/code:\s*'([^']+)'/g)) {
+        if (CODE.test(match[1])) codes.add(match[1]);
+      }
+    }
+    return codes;
+  };
+
+  /** Every refusal code the runbook's guard section names. */
+  const documentedCodes = () => {
+    const text = runbookSource();
+    const start = text.indexOf('## 3. The guards');
+    assert.ok(start > 0, 'the runbook must carry the guards section');
+    const section = text.slice(start).split(/\n## /, 1)[0];
+    const codes = new Set();
+    for (const match of section.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)) {
+      if (CODE.test(match[1])) codes.add(match[1]);
+    }
+    return codes;
+  };
+
+  it('names every refusal the tool can emit', () => {
+    const missing = [...emittedCodes()]
+      .filter((code) => !documentedCodes().has(code))
+      .sort();
+    assert.deepEqual(
+      missing,
+      [],
+      `the operator runbook does not name these refusals: ${missing.join(', ')}`,
+    );
+  });
+
+  it('does not name a refusal the tool can no longer emit', () => {
+    const stale = [...documentedCodes()]
+      .filter((code) => !emittedCodes().has(code))
+      .sort();
+    assert.deepEqual(
+      stale,
+      [],
+      `the operator runbook names refusals the tool cannot emit: ${stale.join(', ')}`,
+    );
+  });
+
+  it('passes every refusal code as a literal, so the check can see it', () => {
+    const sites = [...cliSource().matchAll(/blocker\(/g)].map((match) =>
+      cliSource().slice(match.index, match.index + 40),
+    );
+    const nonLiteral = sites.filter(
+      (site) =>
+        !/^blocker\(\s*'/.test(site) &&
+        !/^blocker\(code,/.test(site) &&
+        !/^blocker\(entry\.code/.test(site),
+    );
+    assert.deepEqual(
+      nonLiteral,
+      [],
+      'a refusal code must be a literal, or the runbook check cannot see it',
+    );
+
+    const platform = platformSource();
+    const codeSites = [...platform.matchAll(/code:\s*/g)].map((match) =>
+      platform.slice(match.index, match.index + 30),
+    );
+    const nonLiteralCodes = codeSites.filter(
+      (site) => !/^code:\s*'/.test(site) && !/^code:\s*string/.test(site),
+    );
+    assert.deepEqual(
+      nonLiteralCodes,
+      [],
+      'a refusal code must be a literal, or the runbook check cannot see it',
+    );
+  });
+
+  it('names the two refusals the tool had never documented', () => {
+    const documented = documentedCodes();
+    assert.ok(
+      documented.has('egress-nothing-to-deallocate'),
+      'the refusal slice 18 added must be named for the operator',
+    );
+    assert.ok(documented.has('nonce-mismatch'), 'the confirmation-nonce refusal must be named');
+  });
+});
