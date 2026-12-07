@@ -1046,6 +1046,15 @@ jobs:
         # at source.
         run: bash infra/cloud/scripts/tests/budget-mobile-ota-inputs.test.sh
 
+      - name: Run Clerk session JWT minting contract test
+        # The shared `mint-clerk-session-jwt.sh` helper is how every product
+        # on the Clerk instance proves an authenticated API call. Its request
+        # shape is load-bearing - a JSON body to /v1/client/sign_ins answers
+        # HTTP 200 with status=needs_identifier, which reads like a bad
+        # credential - so the shape and the failure contract are pinned here
+        # with a stubbed curl (no network, no credentials).
+        run: bash infra/cloud/scripts/tests/mint-clerk-session-jwt.test.sh
+
       # Task 219fb673 — the consolidated platform's supervisor owns the
       # real failure modes: a child that crashes on boot, a secret that was
       # never registered, a deploy that sends SIGTERM and expects a clean
