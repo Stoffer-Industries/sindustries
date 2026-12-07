@@ -193,60 +193,124 @@ export FLY_API_TOKEN
 declare -a JSON_OBJECTS=()
 ANY_DEGRADED=0
 
+# Every FLY_APP_FOR value is the same consolidated app (staging is ONE
+# Fly app since task 219fb673). Fetch its status ONCE here — not once per
+# target — both to avoid a redundant flyctl call per alias and, more
+# importantly, to learn whether it has a STARTED Machine before deciding
+# whether to read its public /__status endpoint at all.
+#
+# `fly status --json` returns the app status envelope: name, status,
+# deployed, version, machines, and (on some versions) release and
+# services. The envelope's shape CHANGED between flyctl releases — the
+# live 0.4.111 envelope has no "Services", no "ProcessTypes" and no
+# "Release" key, and its machine fields are lowercase — so the parsing
+# below accepts every shape the tool has shipped.
+#
+# flyctl's stderr is captured rather than discarded: a TLS, credential
+# or auth failure is otherwise indistinguishable from a missing app.
+PLATFORM_APP="sindustries-platform-staging"
+info "checking $PLATFORM_APP"
+FLY_ERR_FILE="$(mktemp)"
+if ! PRELIM_APP_JSON="$(run_flyctl status --app "$PLATFORM_APP" --json 2>"$FLY_ERR_FILE")"; then
+  FLY_ERR="$(sanitize_fly_error "$(cat "$FLY_ERR_FILE")")"
+  rm -f "$FLY_ERR_FILE"
+  # A certificate failure means the operator's host could not verify
+  # Fly's certificate. The call already ran with direct egress and the
+  # system trust store, so the ambient proxy is not the cause any more
+  # — but on a host that has no direct route at all, or whose root CA
+  # lives only in the ambient bundle, the operator needs to know that
+  # the escape hatch exists.
+  case "$FLY_ERR" in
+    *"certificate is not trusted"*|*"x509:"*)
+      FLY_ERR="$FLY_ERR - this host could not verify Fly's certificate; flyctl ran with direct egress (proxy variables unset) — if your host reaches the internet only through a proxy, set FLY_STATUS_USE_AMBIENT_PROXY=1 (see infra/cloud/README.md)"
+      ;;
+  esac
+  fail "flyctl status failed for $PLATFORM_APP${FLY_ERR:+ — $FLY_ERR}" 2
+fi
+rm -f "$FLY_ERR_FILE"
+
+# Does the platform have a STARTED Machine right now? Task 39b79a40 made
+# staging on-demand (http_service.min_machines_running = 0), so "no
+# started Machine" is the EXPECTED steady state, not a fault. This check
+# reads only Fly's control-plane API (never the app itself), which is
+# why it is safe to run unconditionally.
+PLATFORM_HAS_STARTED_MACHINE=0
+if printf '%s' "$PRELIM_APP_JSON" | python3 -c '
+import json, sys
+try:
+    app = json.load(sys.stdin)
+except Exception:
+    app = {}
+machines = app.get("Machines") or []
+states = [(m.get("State") or m.get("state") or "") for m in machines]
+sys.exit(0 if any(s == "started" for s in states) else 1)
+'; then
+  PLATFORM_HAS_STARTED_MACHINE=1
+fi
+export PLATFORM_HAS_STARTED_MACHINE
+
 # The supervisor's status payload, fetched ONCE and shared by every
 # target. It is the only place the per-child state is visible after the
 # consolidation, so a failure to read it is reported rather than hidden:
-# a missing payload means "unknown", not "healthy".
+# a missing payload means "unknown", not "healthy" — UNLESS the platform
+# has no started Machine, in which case "unknown" would be the wrong
+# word for "stopped, as designed", AND fetching it would itself be a
+# mutation: `auto_start_machines = true` means a GET to /__status wakes
+# a stopped Machine, which is exactly the always-on cost task 39b79a40
+# removes. An operator running `status` to check on staging must never
+# be the thing that starts it.
 SUPERVISOR_JSON=""
-if command -v curl >/dev/null 2>&1; then
-  SUPERVISOR_JSON="$(curl --fail --silent --show-error --max-time 10 "$PLATFORM_STATUS_URL" 2>/dev/null || true)"
-fi
-if [[ -z "$SUPERVISOR_JSON" ]]; then
-  warn "could not read the supervisor status from $PLATFORM_STATUS_URL; per-child state will be reported as unknown"
+if [[ "$PLATFORM_HAS_STARTED_MACHINE" -eq 1 ]]; then
+  if command -v curl >/dev/null 2>&1; then
+    SUPERVISOR_JSON="$(curl --fail --silent --show-error --max-time 10 "$PLATFORM_STATUS_URL" 2>/dev/null || true)"
+  fi
+  if [[ -z "$SUPERVISOR_JSON" ]]; then
+    warn "could not read the supervisor status from $PLATFORM_STATUS_URL; per-child state will be reported as unknown"
+  fi
+else
+  info "no started Machine for $PLATFORM_APP — staging is on-demand (task 39b79a40); skipping the public /__status read so this check cannot itself wake the platform"
 fi
 
 for service in "${TARGETS[@]}"; do
   FLY_APP="${FLY_APP_FOR[$service]}"
   EXPECTED_PT="${EXPECTED_PROCESS_TYPES[$service]}"
 
-  info "checking $FLY_APP"
-
-  # `fly status --json` returns the app status envelope: name, status,
-  # deployed, version, machines, and (on some versions) release and
-  # services. The envelope's shape CHANGED between flyctl releases — the
-  # live 0.4.111 envelope has no "Services", no "ProcessTypes" and no
-  # "Release" key, and its machine fields are lowercase — so the parsing
-  # below accepts every shape the tool has shipped.
-  #
-  # flyctl's stderr is captured rather than discarded: a TLS, credential
-  # or auth failure is otherwise indistinguishable from a missing app.
-  FLY_ERR_FILE="$(mktemp)"
-  if ! APP_JSON="$(run_flyctl status --app "$FLY_APP" --json 2>"$FLY_ERR_FILE")"; then
-    FLY_ERR="$(sanitize_fly_error "$(cat "$FLY_ERR_FILE")")"
+  # Every alias names the same app the preliminary check above already
+  # queried. Reuse that result rather than querying flyctl again — this
+  # keeps the invariant explicit (a FLY_APP_FOR entry that is NOT the
+  # platform app would need its own fetch here, but none exists today)
+  # instead of assuming it silently.
+  if [[ "$FLY_APP" == "$PLATFORM_APP" ]]; then
+    APP_JSON="$PRELIM_APP_JSON"
+  else
+    FLY_ERR_FILE="$(mktemp)"
+    if ! APP_JSON="$(run_flyctl status --app "$FLY_APP" --json 2>"$FLY_ERR_FILE")"; then
+      FLY_ERR="$(sanitize_fly_error "$(cat "$FLY_ERR_FILE")")"
+      rm -f "$FLY_ERR_FILE"
+      case "$FLY_ERR" in
+        *"certificate is not trusted"*|*"x509:"*)
+          FLY_ERR="$FLY_ERR - this host could not verify Fly's certificate; flyctl ran with direct egress (proxy variables unset) — if your host reaches the internet only through a proxy, set FLY_STATUS_USE_AMBIENT_PROXY=1 (see infra/cloud/README.md)"
+          ;;
+      esac
+      fail "flyctl status failed for $FLY_APP${FLY_ERR:+ — $FLY_ERR}" 2
+    fi
     rm -f "$FLY_ERR_FILE"
-    # A certificate failure means the operator's host could not verify
-    # Fly's certificate. The call already ran with direct egress and the
-    # system trust store, so the ambient proxy is not the cause any more
-    # — but on a host that has no direct route at all, or whose root CA
-    # lives only in the ambient bundle, the operator needs to know that
-    # the escape hatch exists.
-    case "$FLY_ERR" in
-      *"certificate is not trusted"*|*"x509:"*)
-        FLY_ERR="$FLY_ERR - this host could not verify Fly's certificate; flyctl ran with direct egress (proxy variables unset) — if your host reaches the internet only through a proxy, set FLY_STATUS_USE_AMBIENT_PROXY=1 (see infra/cloud/README.md)"
-        ;;
-    esac
-    fail "flyctl status failed for $FLY_APP${FLY_ERR:+ — $FLY_ERR}" 2
   fi
-  rm -f "$FLY_ERR_FILE"
 
   # Shape into the report we want.
-  REPORT="$(APP_JSON="$APP_JSON" EXPECTED_PT="$EXPECTED_PT" SERVICE="$service" FLY_APP="$FLY_APP" SUPERVISOR_JSON="$SUPERVISOR_JSON" \
+  REPORT="$(APP_JSON="$APP_JSON" EXPECTED_PT="$EXPECTED_PT" SERVICE="$service" FLY_APP="$FLY_APP" SUPERVISOR_JSON="$SUPERVISOR_JSON" PLATFORM_HAS_STARTED_MACHINE="$PLATFORM_HAS_STARTED_MACHINE" \
     python3 - <<'PY'
 import json, os, sys
 app = json.loads(os.environ["APP_JSON"])
 expected_pt = os.environ["EXPECTED_PT"]
 service = os.environ["SERVICE"]
 fly_app = os.environ["FLY_APP"]
+# Task 39b79a40: when the platform has no started Machine, that is the
+# EXPECTED on-demand steady state, not a fault, and the supervisor's
+# /__status was deliberately never read (reading it would itself wake a
+# stopped Machine). This flag tells the shaping logic below to report
+# "stopped" rather than "unknown"/"unhealthy".
+platform_has_started_machine = os.environ.get("PLATFORM_HAS_STARTED_MACHINE") == "1"
 
 machines = []
 machine_process_groups = []
@@ -348,7 +412,14 @@ platform_ready = bool(supervisor.get("ready")) if supervisor_available else Fals
 # The child that backs this target. "platform" is the whole app, so it
 # reports every child.
 child_state = None
-if service != "platform":
+if not platform_has_started_machine:
+    # Report the on-demand stopped state by name rather than falling
+    # through to the generic "no child found" / "unknown" paths below.
+    if service == "platform":
+        child_state = {"name": "platform", "state": "stopped (expected: on-demand)"}
+    else:
+        child_state = {"name": service, "state": "not running — platform stopped"}
+elif service != "platform":
     for child in children:
         if child["name"] == service:
             child_state = child
@@ -360,7 +431,10 @@ else:
     }
 
 child_healthy = None
-if child_state is not None:
+if not platform_has_started_machine:
+    # Stopped-on-demand is not a health judgment either way.
+    child_healthy = None
+elif child_state is not None:
     child_healthy = child_state["state"] == "running"
 elif supervisor_available:
     # A service target with no matching child in the payload is a real
@@ -368,7 +442,13 @@ elif supervisor_available:
     child_healthy = False
 
 degraded = (len(machines) == 0) or (not expected_present)
-if not supervisor_available:
+if not platform_has_started_machine:
+    # Expected on-demand state (task 39b79a40): a stopped platform with
+    # its expected Machine/process-type present is not a degraded one.
+    # Deliberately skip the "supervisor unavailable" branch below too —
+    # the supervisor was never asked, on purpose.
+    pass
+elif not supervisor_available:
     # The per-child state is UNKNOWN, and "unknown" is not "healthy": the
     # report says so instead of claiming a service is serving.
     degraded = True

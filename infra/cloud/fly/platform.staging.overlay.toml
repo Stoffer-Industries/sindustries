@@ -1,0 +1,50 @@
+# platform.staging.overlay.toml — environment-owned values for the
+# consolidated STAGING platform app.
+#
+# This file is an OVERLAY, not a copy. The platform topology — image,
+# supervisor, router, migration chain, one process group, one HTTP
+# service, VM shape, canary strategy — lives in the shared
+# infra/cloud/fly/platform.fly.toml and is NOT repeated here. Only the
+# values that differ per environment appear below.
+#
+# Render the effective config with:
+#   node infra/cloud/platform/render-fly-config.mjs \
+#     --shared infra/cloud/fly/platform.fly.toml \
+#     --overlay infra/cloud/fly/platform.staging.overlay.toml \
+#     --out infra/cloud/fly/platform.staging.fly.toml \
+#     --environment staging
+#
+# The rendered file is written NEXT TO the shared config on purpose: Fly
+# resolves a config's relative build paths (the Dockerfile path, the build
+# context) against the config file's own directory, so a rendered config
+# in a different directory would deploy a different image. The rendered
+# path is gitignored: it is generated output, never a source file.
+#
+# WHY THE ZERO FLOOR
+#
+# The staging platform used to keep one Machine running at all times so
+# the auto-post worker could drain its queue overnight. Staging has no
+# traffic that justifies a permanent machine: it exists to be started for
+# an explicit validation window and stopped again. The floor is therefore
+# 0 here, and the shared/production floor stays 1 — production keeps the
+# always-on guarantee its auto-post worker depends on.
+#
+# The trade is recorded rather than hidden: with the floor at 0, staging
+# auto-post queues cannot drain while the platform is stopped, so a staged
+# publish waits for the next explicit window. See
+# docs/runbooks/staging-on-demand.md.
+#
+# The floor is a COUNT, so it renders as a bare integer — a quoted '0' is
+# not a valid Fly Machine floor.
+
+app = 'sindustries-platform-staging'
+
+[env]
+  # Binds the router to the staging environment manifest at runtime. The
+  # shared config already carries this value for staging; the overlay
+  # repeats it because the renderer refuses an environment-bound render
+  # whose overlay does not name its environment.
+  PLATFORM_ENVIRONMENT_ID = 'staging'
+
+[http_service]
+  min_machines_running = 0

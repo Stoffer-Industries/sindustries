@@ -40,6 +40,7 @@ import { mergeFlyConfig, parseOverlay, renderFlyConfig } from '../render-fly-con
 
 const PLATFORM_SHARED = 'infra/cloud/fly/platform.fly.toml';
 const PLATFORM_PRODUCTION_OVERLAY = 'infra/cloud/fly/platform.production.overlay.toml';
+const PLATFORM_STAGING_OVERLAY = 'infra/cloud/fly/platform.staging.overlay.toml';
 const HEALTH_PROBE_SHARED = 'infra/cloud/observability/health-probe/fly.toml';
 const HEALTH_PROBE_PRODUCTION_OVERLAY =
   'infra/cloud/observability/health-probe/fly.production.overlay.toml';
@@ -144,9 +145,23 @@ describe('overlay parsing fails closed', () => {
     );
   });
 
-  it('rejects an unsupported line shape', () => {
+  it('rejects a bare numeric value in [env] (a count belongs only to [http_service])', () => {
+    // PORT = 8080 now matches the typed-numeric assignment shape added for
+    // the staging zero-floor overlay (task 39b79a40), so it is rejected
+    // with a specific [env]-scoped message rather than the generic
+    // "unsupported line" error.
     assert.throws(
       () => parseOverlay('[env]\n  PORT = 8080\n'),
+      /\[env\] key `PORT` to a number — every \[env\] value is a quoted string/,
+    );
+  });
+
+  it('rejects an unsupported line shape', () => {
+    // A line that matches neither the quoted-string nor the bare-integer
+    // assignment shape (and is not a table header) is still rejected as
+    // unsupported.
+    assert.throws(
+      () => parseOverlay("[env]\n  PORT = 8080px\n"),
       /unsupported line/,
     );
   });
@@ -696,5 +711,169 @@ describe('the narrow VM memory override', () => {
     assert.equal(countTables(rendered, 'processes'), 1);
     assert.equal(countTables(rendered, 'http_service'), 1);
     assert.match(rendered, /strategy = 'canary'/);
+  });
+});
+
+// --------------------------------------------------------------------------
+// Task 39b79a40 (staging on-demand): staging's [http_service] overlay sets
+// ONLY the Machine floor (min_machines_running = 0), unlike production's
+// overlay which sets no [http_service] key at all and inherits the
+// shared file's floor of 1. These tests cover the same three directions
+// as the production overlay tests above, for the new table.
+// --------------------------------------------------------------------------
+
+describe('the staging platform overlay matches the manifest', () => {
+  const overlay = parseOverlay(read(PLATFORM_STAGING_OVERLAY));
+  const staging = PLATFORM_ENVIRONMENTS.staging;
+
+  it('names the manifest staging platform app', () => {
+    assert.equal(overlay.app, staging.platformApp);
+  });
+
+  it('sets only the Machine floor in [http_service]', () => {
+    assert.deepEqual(Object.keys(overlay.httpService), ['min_machines_running']);
+    assert.equal(overlay.httpService.min_machines_running, 0);
+  });
+
+  it('binds PLATFORM_ENVIRONMENT_ID to staging and sets no other [env] override', () => {
+    // Unlike production's overlay (which also carries three CORS
+    // allow-lists), staging already matches the shared file's own
+    // default CORS values, so PLATFORM_ENVIRONMENT_ID is the only [env]
+    // key the staging overlay needs.
+    assert.deepEqual(overlay.env, { PLATFORM_ENVIRONMENT_ID: 'staging' });
+  });
+});
+
+describe('the rendered staging platform config', () => {
+  const rendered = renderFlyConfig({
+    sharedPath: repoUrl(PLATFORM_SHARED).pathname,
+    overlayPath: repoUrl(PLATFORM_STAGING_OVERLAY).pathname,
+    environment: 'staging',
+  }).rendered;
+
+  it('deploys to the consolidated staging app', () => {
+    assert.equal(valueOf(rendered, 'app'), 'sindustries-platform-staging');
+  });
+
+  it('renders the Machine floor as a bare integer zero, not a quoted string', () => {
+    assert.match(rendered, /^\s*min_machines_running = 0$/m);
+    assert.doesNotMatch(rendered, /min_machines_running = '0'/);
+  });
+
+  it('keeps the one-app / one-process-group / one-http-service shape', () => {
+    assert.equal(countTables(rendered, 'processes'), 1);
+    assert.equal(countTables(rendered, 'http_service'), 1);
+    assert.equal(countTables(rendered, 'vm'), 1);
+  });
+
+  it('stamps the provenance of the rendered file', () => {
+    assert.match(rendered, /^# GENERATED FILE — do not edit by hand\./m);
+    assert.match(rendered, /^#   environment:  staging$/m);
+    assert.match(rendered, /^#   overlay file: .*platform\.staging\.overlay\.toml$/m);
+  });
+});
+
+describe('the staging and production floors diverge from the same shared file', () => {
+  it('staging renders 0 while production renders 1', () => {
+    const stagingRendered = renderFlyConfig({
+      sharedPath: repoUrl(PLATFORM_SHARED).pathname,
+      overlayPath: repoUrl(PLATFORM_STAGING_OVERLAY).pathname,
+      environment: 'staging',
+    }).rendered;
+    const productionRendered = renderFlyConfig({
+      sharedPath: repoUrl(PLATFORM_SHARED).pathname,
+      overlayPath: repoUrl(PLATFORM_PRODUCTION_OVERLAY).pathname,
+      environment: 'production',
+    }).rendered;
+    assert.match(stagingRendered, /^\s*min_machines_running = 0$/m);
+    assert.match(productionRendered, /^\s*min_machines_running = 1$/m);
+  });
+
+  it('the shared file itself still defaults to the production-safe floor of 1', () => {
+    // The shared file is not staging-flavoured any more: both
+    // environments now need an explicit render to diverge from it, and
+    // the safe default for an accidentally-unrendered deploy is 1
+    // (never leave an unattended app with no Machine floor).
+    const shared = read(PLATFORM_SHARED);
+    assert.match(shared, /^\s*min_machines_running = 1$/m);
+  });
+});
+
+describe('the [http_service] overlay table fails closed', () => {
+  it('rejects an unsupported [http_service] key', () => {
+    assert.throws(
+      () =>
+        parseOverlay(
+          "app = 'sindustries-platform-staging'\n\n[http_service]\n  auto_stop_machines = 'suspend'\n",
+        ),
+      /\[http_service\] key `auto_stop_machines`/,
+    );
+  });
+
+  it('rejects a quoted string for min_machines_running — the floor is a count, not a string', () => {
+    assert.throws(
+      () => parseOverlay("app = 'x'\n\n[http_service]\n  min_machines_running = '0'\n"),
+      /\[http_service\] key `min_machines_running` to a string/,
+    );
+  });
+
+  it('rejects a negative Machine floor (not a valid bare-integer assignment)', () => {
+    assert.throws(
+      () => parseOverlay("app = 'x'\n\n[http_service]\n  min_machines_running = -1\n"),
+      /unsupported line/,
+    );
+  });
+
+  it('rejects a duplicate min_machines_running assignment', () => {
+    assert.throws(
+      () =>
+        parseOverlay(
+          "app = 'x'\n\n[http_service]\n  min_machines_running = 0\n  min_machines_running = 1\n",
+        ),
+      /more than once/,
+    );
+  });
+
+  it('rejects a staging overlay that names the production app (wrong-app overlay)', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'render-fly-config-'));
+    const overlayPath = join(directory, 'platform.wrong-app.overlay.toml');
+    writeFileSync(
+      overlayPath,
+      "app = 'sindustries-platform-production'\n\n[http_service]\n  min_machines_running = 0\n",
+      'utf8',
+    );
+    try {
+      assert.throws(
+        () =>
+          renderFlyConfig({
+            sharedPath: repoUrl(PLATFORM_SHARED).pathname,
+            overlayPath,
+            environment: 'staging',
+          }).rendered,
+        /names app "sindustries-platform-production".*renders the staging platform app "sindustries-platform-staging"/,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an [http_service] overlay key the shared config does not define (missing shared key)', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'render-fly-config-'));
+    const sharedPath = join(directory, 'no-http-service.shared.fly.toml');
+    writeFileSync(sharedPath, "app = 'x'\n\n[env]\n  FOO = 'bar'\n", 'utf8');
+    const overlayPath = join(directory, 'platform.overlay.toml');
+    writeFileSync(
+      overlayPath,
+      "app = 'x'\n\n[http_service]\n  min_machines_running = 0\n",
+      'utf8',
+    );
+    try {
+      assert.throws(
+        () => renderFlyConfig({ sharedPath, overlayPath }).rendered,
+        /\[http_service\] key `min_machines_running`, which the shared config does not define/,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

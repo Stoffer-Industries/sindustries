@@ -23,7 +23,6 @@ jobs:
       gymtrack_mcp: ${{ steps.filter.outputs.gymtrack_mcp }}
       budget_mobile: ${{ steps.filter.outputs.budget_mobile }}
       feature_task: ${{ steps.filter.outputs.feature_task }}
-      health_probe: ${{ steps.filter.outputs.health_probe }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -79,6 +78,13 @@ jobs:
               # path. It is workflow_call only (no independent trigger),
               # but a change to it must re-run the platform surface.
               - '.github/workflows/deploy-production-platform.yml'
+            # Task 39b79a40 (2026-12) retired the push-triggered staging
+            # platform deploy: staging is now on-demand only
+            # (docs/runbooks/staging-on-demand.md), so no push-to-main
+            # `changes` output exists for it any more. Production's
+            # platform deploy path is unconditional in
+            # deploy-production-platform.yml (workflow_call, invoked
+            # outside this file) and needs no path filter here.
             gymtrack:
               - 'apps/gymtrack/**'
               - 'package.json'
@@ -99,18 +105,6 @@ jobs:
               - 'package-lock.json'
             feature_task:
               - 'agents/workflows/feature-task/**'
-            health_probe:
-              - 'infra/cloud/observability/**'
-              - 'infra/otel-collector/**'
-              - 'infra/docker-compose.observability.yml'
-              - 'scripts/dev/**'
-              - 'packages/otel-node/**'
-              - 'package.json'
-              - 'package-lock.json'
-              - '.github/workflows/deploy-staging-health-probe.yml'
-              # Task fb1240c0 (Slice C) — the production health-probe
-              # deploy path.
-              - '.github/workflows/deploy-production-health-probe.yml'
 
   python-workflow-tests:
     name: python workflow tests
@@ -2017,19 +2011,12 @@ jobs:
   # deploy-content-scheduler-api-staging and deploy-auto-post-worker-staging
   # jobs removed 2026-11-07: the four underlying Fly apps were destroyed at
   # Tom's explicit instruction, ahead of the cutover landing. `platform`
-  # below is now the only deploy surface for these four services.
-
-  deploy-platform-staging:
-    name: platform staging
-    needs: [changes, merge-gate]
-    if: >-
-      always() &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      needs.merge-gate.result == 'success' &&
-      needs.changes.outputs.platform == 'true'
-    uses: ./.github/workflows/deploy-staging-platform.yml
-    secrets: inherit
+  # (the consolidated staging app) was then the only deploy surface for
+  # these four services — but task 39b79a40 (2026-12) removed its
+  # push-to-main deploy entirely. Staging is on-demand only now: an
+  # operator starts it explicitly via deploy-staging-platform.yml's
+  # workflow_dispatch trigger (docs/runbooks/staging-on-demand.md). A
+  # normal merge to main no longer deploys or wakes staging.
 
   # Task 3c004590 - the production platform deploy path.
   #
@@ -2072,18 +2059,6 @@ jobs:
       needs.merge-gate.result == 'success' &&
       needs.changes.outputs.gymtrack == 'true'
     uses: ./.github/workflows/gymtrack-deploy.yml
-    secrets: inherit
-
-  deploy-health-probe-staging:
-    name: health-probe staging
-    needs: [changes, merge-gate]
-    if: >-
-      always() &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      needs.merge-gate.result == 'success' &&
-      needs.changes.outputs.health_probe == 'true'
-    uses: ./.github/workflows/deploy-staging-health-probe.yml
     secrets: inherit
 
   deploy-gymtrack-mcp-production:

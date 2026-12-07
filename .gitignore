@@ -51,6 +51,7 @@ infra/cloud/.env.production.local
 # build paths against the config file's own directory. A rendered file is
 # generated output, never a source file — never commit one.
 infra/cloud/fly/platform.production.fly.toml
+infra/cloud/fly/platform.staging.fly.toml
 infra/cloud/observability/health-probe/fly.production.fly.toml
 
 # brain/ is workspace-only thinking-work (bookmarks, reviews, specs, posts) —

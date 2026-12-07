@@ -44,8 +44,13 @@ on:
         required: false
         default: '600'
 
+# Shared with deploy-staging-platform.yml: the two workflows that start
+# or stop the staging platform's Machines must never run at the same
+# time. `cancel-in-progress: false` queues a second dispatch instead of
+# killing a run mid-cleanup, which could leave a Machine running with no
+# step left to stop it.
 concurrency:
-  group: cloud-staging
+  group: staging-platform-lifecycle
   cancel-in-progress: false
 
 permissions:
@@ -228,27 +233,37 @@ jobs:
           npm --workspace services/budget-api run prisma:migrate
           echo "budget_migrate_ok=true" >> "$GITHUB_OUTPUT"
 
-      # Wake the content-scheduler machines before the AC2 harness so
-      # scheduler.health does not have to wait through a 15-second
-      # AbortController timeout while the Fly Machine cold-starts.
-      # Dispatch runs 37649053268, 37649068433, 37649135686, and
-      # 37649924730 (all 2026-10-07T16:03-16:10Z) failed scheduler.health
-      # with code 20 ("This operation was aborted") because the
-      # autostopped machines never woke up within the harness's 15s
-      # timeout — the verdict JSON reported contentScheduler.version=null
-      # for that reason, which cascaded into matchesIntent=false.
-      - name: Wake content-scheduler machines
+      # Start the staging validation window before the AC2 harness runs.
+      # Task 39b79a40 made staging on-demand (floor 0): the platform can be
+      # fully stopped between runs, not just the content-scheduler child,
+      # so this step is the general "open the window" step the rest of
+      # the job validates inside, not a content-scheduler-specific wake.
+      # (It still exists for the historical reason it was added:
+      # dispatch runs 37649053268, 37649068433, 37649135686, and
+      # 37649924730, all 2026-10-07T16:03-16:10Z, failed scheduler.health
+      # with code 20 ("This operation was aborted") because an autostopped
+      # machine never woke up within the harness's 15s timeout — the
+      # verdict JSON reported contentScheduler.version=null for that
+      # reason, which cascaded into matchesIntent=false.)
+      #
+      # The IDs this step actually starts are recorded under $RUNNER_TEMP
+      # so the cleanup step below stops exactly those Machines and nothing
+      # that happened to already be running for an unrelated reason.
+      - name: Start staging validation window
         if: env.SCHEDULER_API_URL != ''
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP_PLATFORM: sindustries-platform-staging
         run: |
           set -euo pipefail
+          started_ids_file="${RUNNER_TEMP}/staging-started-machine-ids.txt"
+          : > "${started_ids_file}"
           # Staging is ONE Fly app since the 2026-11-07 consolidation (task
           # 219fb673): the four per-service staging apps were destroyed and
           # content-scheduler-api now runs as a supervisor child inside the
           # platform. The platform Machine is the unit that can be cold, so
           # that is the app this step wakes.
-          app="sindustries-platform-staging"
+          app="${FLY_APP_PLATFORM}"
           # Find currently-stopped machines and start each one. Using
           # `fly machines list --json` (not `fly machines start --app`)
           # because Fly's bulk-start sometimes errors when a machine is
@@ -258,14 +273,17 @@ jobs:
           stopped_ids=$(fly machines list --app "${app}" --json 2>/dev/null \
             | jq -r '.[] | select(.state == "stopped") | .id' || true)
           if [[ -z "${stopped_ids}" ]]; then
-            echo "no stopped machines — skipping wake"
+            echo "no stopped machines — skipping start; validation window opens against whatever is already running"
             exit 0
           fi
           while IFS= read -r mid; do
             [[ -z "${mid}" ]] && continue
-            echo "waking machine ${mid}"
-            fly machines start "${mid}" --app "${app}" || \
+            echo "starting machine ${mid}"
+            if fly machines start "${mid}" --app "${app}"; then
+              echo "${mid}" >> "${started_ids_file}"
+            else
               echo "warn: failed to start ${mid} (continuing)"
+            fi
           done <<<"${stopped_ids}"
           # Allow up to 60s for cold-start + readiness probe. The
           # harness's 15s per-request timeout will then easily hit a
@@ -413,6 +431,45 @@ jobs:
           echo "drill_exit=$drill_exit" >> "$GITHUB_OUTPUT"
           exit $drill_exit
 
+      # Close the staging validation window. AC3 requires the window to
+      # close whether the steps above it passed, failed, or were
+      # cancelled — a validation run that left Machines running would
+      # recreate the always-on cost task 39b79a40 removes. Stops only the
+      # Machine IDs the "Start staging validation window" step itself
+      # started (recorded under $RUNNER_TEMP), so this never touches a
+      # Machine that was running for an unrelated reason, and it is
+      # scoped to $FLY_APP_PLATFORM only — the staging platform app,
+      # never a production name (see the staging-on-demand-production-
+      # guard test).
+      #
+      # A cleanup failure here is reported as a job failure (the step
+      # exits non-zero): artifacts are still uploaded and the summary
+      # still runs because both of those steps use `if: always()`, but
+      # the run as a whole must not report green while a Machine is left
+      # running.
+      - name: Close staging validation window
+        if: always()
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP_PLATFORM: sindustries-platform-staging
+        run: |
+          set -uo pipefail
+          started_ids_file="${RUNNER_TEMP}/staging-started-machine-ids.txt"
+          if [[ ! -s "${started_ids_file}" ]]; then
+            echo "no machine IDs were recorded as started by this run; nothing to stop"
+            exit 0
+          fi
+          status=0
+          while IFS= read -r mid; do
+            [[ -z "${mid}" ]] && continue
+            echo "stopping machine ${mid} on ${FLY_APP_PLATFORM}"
+            if ! fly machines stop "${mid}" --app "${FLY_APP_PLATFORM}"; then
+              echo "::error::failed to stop machine ${mid} on ${FLY_APP_PLATFORM} — the staging validation window did not close cleanly"
+              status=1
+            fi
+          done < "${started_ids_file}"
+          exit "${status}"
+
       - name: Upload redacted results
         if: always()
         uses: actions/upload-artifact@v4
@@ -438,6 +495,8 @@ jobs:
         env:
           WORKFLOWS_RESULT: ${{ steps.workflows.outputs.workflows_exit }}
           DRILL_RESULT: ${{ steps.drill.outputs.drill_exit }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP_PLATFORM: sindustries-platform-staging
         run: |
           set -euo pipefail
           {
@@ -459,5 +518,18 @@ jobs:
               jq -r '"  - verdict: " + .verdict' artifacts/staging-failure-drill.json
               jq -r '.checks[] | "  - check " + .name + ": " + .status + (if .error then " (" + (.error.code|tostring) + ")" else "" end)' artifacts/staging-failure-drill.json
               jq -r '.cleanup.operations[] | "  - cleanup " + .name + ": " + (.ok|tostring)' artifacts/staging-failure-drill.json
+            fi
+            echo ""
+            echo "### Staging validation window — final machine states"
+            if command -v fly >/dev/null 2>&1; then
+              final_states=$(fly machines list --app "${FLY_APP_PLATFORM}" --json 2>/dev/null || echo "[]")
+              count=$(printf '%s' "${final_states}" | jq -r 'length')
+              if [[ "${count}" == "0" ]]; then
+                echo "  - (no machines)"
+              else
+                printf '%s' "${final_states}" | jq -r '.[] | "  - " + .id + ": " + .state'
+              fi
+            else
+              echo "  - (flyctl not available to query final state)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
