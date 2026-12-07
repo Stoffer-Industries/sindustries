@@ -1472,6 +1472,12 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
  *   - the read must be LATER than the pre-read: a read taken before the
  *     change (or at the same instant) describes the organisation as it was
  *     BEFORE the change, so it proves nothing about it.
+ *   - the read must be OF the organisation that was changed: a read of
+ *     another organisation is a read of another organisation, whatever its
+ *     contents look like;
+ *   - the read must COVER the organisation: it has to name every app the
+ *     pre-change read covered, because a read that skips an app says
+ *     nothing about that app.
  *
  * The headroom THRESHOLD is deliberately not judged here. It differs per
  * surface and only Tom can accept it, so the record carries the observed
@@ -1484,9 +1490,19 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
  *   PRE-change read (the evidence document's own capture time). The order
  *   of the two reads is what makes the second one a POST-change read, so
  *   a judgement without it cannot be made.
+ * @param {string|null} [input.preReadOrganisation] the organisation the
+ *   PRE-change read describes. Without it the two reads cannot be matched
+ *   to each other at all.
+ * @param {string[]|null} [input.preReadAppNames] the apps the PRE-change
+ *   read covered. The post-change read has to cover the same apps.
  * @returns {{ ok: boolean, blockers: Array<{ code: string, message: string }> }}
  */
-export function evaluatePostChangeRead({ postRead, preReadCapturedAt = null } = {}) {
+export function evaluatePostChangeRead({
+  postRead,
+  preReadCapturedAt = null,
+  preReadOrganisation = null,
+  preReadAppNames = null,
+} = {}) {
   const blockers = [];
   const read =
     postRead && typeof postRead === 'object' && !Array.isArray(postRead) ? postRead : null;
@@ -1535,6 +1551,69 @@ export function evaluatePostChangeRead({ postRead, preReadCapturedAt = null } = 
         `the post-change read was captured at ${String(read.capturedAt)}, which is not after the pre-change read at ${String(preReadCapturedAt)}, so it describes the organisation as it was BEFORE the change`,
       ),
     );
+  }
+
+  // IDENTITY. A post-change read is only evidence of the changed
+  // organisation if it is a read OF that organisation. The read has to
+  // name the organisation it describes, and that name has to be the one
+  // the change was made in: a read of another organisation is a read of
+  // another organisation, however healthy and stable it looks, and its
+  // capture time is later than the pre-read's for reasons that have
+  // nothing to do with the trial.
+  const postOrganisation = String(read.organisation ?? '').trim();
+  const preOrganisation = String(preReadOrganisation ?? '').trim();
+  if (!preOrganisation) {
+    blockers.push(
+      blocker(
+        'post-read-organisation-unprovable',
+        'the pre-change read names no organisation, so the organisation the post-change read describes cannot be established',
+      ),
+    );
+  } else if (!postOrganisation) {
+    blockers.push(
+      blocker(
+        'post-read-organisation-unknown',
+        'the post-change read names no organisation, so it cannot be matched to the organisation that was changed',
+      ),
+    );
+  } else if (postOrganisation.toLowerCase() !== preOrganisation.toLowerCase()) {
+    blockers.push(
+      blocker(
+        'post-read-organisation-mismatch',
+        `the post-change read describes organisation ${postOrganisation}, but the change was made in ${preOrganisation}`,
+      ),
+    );
+  }
+
+  // COVERAGE. The post-change read is the SAME read as the pre-change
+  // read: the same organisation, the same apps. A read that names only
+  // some of the organisation's apps says nothing about the ones it
+  // skipped, so it cannot verify the whole change.
+  const preApps = Array.isArray(preReadAppNames)
+    ? preReadAppNames.map((name) => String(name ?? '').trim()).filter(Boolean)
+    : [];
+  const postApps = topologyAppNames(read.topology);
+  if (postApps === null) {
+    if (read.topology !== null && read.topology !== undefined) {
+      blockers.push(
+        blocker(
+          'post-read-incomplete',
+          "the post-change read's topology names no app list, so it cannot be matched to the organisation that was changed",
+        ),
+      );
+    }
+  } else {
+    const missing = preApps.filter(
+      (name) => !postApps.some((seen) => seen.toLowerCase() === name.toLowerCase()),
+    );
+    if (missing.length > 0) {
+      blockers.push(
+        blocker(
+          'post-read-app-absent',
+          `the post-change read does not name ${missing.join(', ')}, which the pre-change read covered, so it proves nothing about them`,
+        ),
+      );
+    }
   }
 
   // Availability: the same rules the preflight applies before a change.
@@ -1597,6 +1676,29 @@ export function evaluatePostChangeRead({ postRead, preReadCapturedAt = null } = 
 }
 
 /**
+ * The app names a topology section carries.
+ *
+ * A topology is an app list, so the apps it names are the whole of what
+ * it covers. A topology whose app list cannot be read covers nothing, and
+ * a caller has to be able to tell "no apps" from "no list" — so an
+ * unreadable list is null and an empty list is null too.
+ *
+ * @param {unknown} topology the topology section of a read
+ * @returns {string[]|null} the app names, or null when the list cannot be read
+ */
+function topologyAppNames(topology) {
+  if (Array.isArray(topology)) {
+    const names = topology.map((entry) => String(entry?.name ?? '').trim()).filter(Boolean);
+    return names.length > 0 ? names : null;
+  }
+  if (!topology || typeof topology !== 'object') return null;
+  const apps = topology.apps;
+  if (!Array.isArray(apps)) return null;
+  const names = apps.map((entry) => String(entry?.name ?? '').trim()).filter(Boolean);
+  return names.length > 0 ? names : null;
+}
+
+/**
  * The headroom facts a post-change read carries, for the record.
  *
  * The threshold is the operator's judgement (only Tom can accept it, and it
@@ -1653,9 +1755,21 @@ export function buildVerificationRecord({ evidence, postRead }) {
   // moment the organisation was read BEFORE the change. The verification
   // is only about the changed organisation if the post-read was taken
   // after it, so the order is judged rather than assumed.
+  //
+  // The evidence also says WHICH organisation was read and WHICH apps it
+  // covered. The post-read is judged against those facts: a read of
+  // another organisation, or a read that skips one of the organisation's
+  // apps, proves nothing about the change — and both of those reads pass
+  // every other check, so without this judgement they read as a
+  // successful trial.
+  const preReadAppNames = Array.isArray(evidence?.apps)
+    ? evidence.apps.map((app) => app?.name ?? '')
+    : null;
   const verification = evaluatePostChangeRead({
     postRead: read,
     preReadCapturedAt: evidence?.capturedAt ?? null,
+    preReadOrganisation: evidence?.organisation ?? null,
+    preReadAppNames,
   });
 
   const change = evidence?.change && typeof evidence.change === 'object' ? evidence.change : {};
@@ -1666,10 +1780,12 @@ export function buildVerificationRecord({ evidence, postRead }) {
       verifiedAt: String(read.capturedAt ?? ''),
       verification: {
         status: verification.ok ? 'verified' : 'failed',
-        judged: ['availability', 'stability', 'completeness', 'chronology'],
+        judged: ['availability', 'stability', 'completeness', 'chronology', 'identity', 'coverage'],
         unjudged: ['headroom-threshold'],
         preReadCapturedAt: String(evidence?.capturedAt ?? ''),
         postReadCapturedAt: String(read.capturedAt ?? ''),
+        organisation: String(evidence?.organisation ?? ''),
+        postReadOrganisation: String(read.organisation ?? ''),
         headroom: headroomFacts(read.memory),
         blockers: verification.blockers,
       },

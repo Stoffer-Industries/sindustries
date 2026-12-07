@@ -93,7 +93,7 @@ node infra/cloud/scripts/right-size-fly.mjs <command> [flags]
 | `preflight --evidence <file> --environment <production\|staging> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
 | `delete-machine --evidence <file> --environment <production\|staging> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
 | `deallocate-egress --evidence <file> --environment <production\|staging> --app <app> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deallocation of ONE app's egress allocations | no — it produces the plan; the operator executes the provider change |
-| `verify --evidence <file> --post-read <file> [--out <file>]` | JUDGES the post-change read (availability, stability, completeness) and appends it to the evidence record; a failed verification exits non-zero | no |
+| `verify --evidence <file> --post-read <file> [--out <file>]` | JUDGES the post-change read (availability, stability, completeness, chronology, identity, coverage) and appends it to the evidence record; a failed verification exits non-zero | no |
 
 **The CLI never performs the mutation.** It reads, classifies, prices, refuses
 and produces a plan; the operator executes the provider change against Fly and
@@ -227,11 +227,14 @@ means no nonce is issued.
 
 `verify` judges the read that comes AFTER the change. The preflight's health
 rules (`health-unreadable`, `unhealthy-route`) apply to it unchanged, plus
-three that only make sense after a change: production must be STABLE, the
-read must be COMPLETE, and the read must be LATER than the pre-change read.
-A failed verification is recorded in the evidence AND exits non-zero, so a
-trial that left production unhealthy cannot read as a green run — and a read
-taken before the change cannot pass as a verification of it.
+five that only make sense after a change: production must be STABLE, the
+read must be COMPLETE, the read must be LATER than the pre-change read, it
+must be OF the organisation that was changed, and it must COVER that
+organisation. A failed verification is recorded in the evidence AND exits
+non-zero, so a trial that left production unhealthy cannot read as a green
+run — a read taken before the change cannot pass as a verification of it, and
+a read of another organisation (or of one app of this one) is not a
+verification of this organisation at all.
 
 | Refusal | What it refuses | What the operator must do |
 | --- | --- | --- |
@@ -239,6 +242,10 @@ taken before the change cannot pass as a verification of it.
 | `post-read-incomplete` | A section of the post-change read could not be read, is empty, or carries no OOM/restart counters | Read the section. An unread section proves nothing — the same rule the preflight applies |
 | `post-read-not-after-change` | The post-change read was captured at or BEFORE the pre-change read | Take the read AFTER the change. A read from before the trial describes the organisation as it was before the change, so it proves nothing about it |
 | `post-read-order-unprovable` | One of the two capture times cannot be read, so the order of the reads cannot be established | Re-capture the pre-change read, then the post-change read. An unreadable timestamp is not an order |
+| `post-read-organisation-mismatch` | The post-change read names an organisation other than the one the change was made in | Take the read of the organisation you changed. A read of another organisation is a read of another organisation, whatever it looks like |
+| `post-read-organisation-unknown` | The post-change read names no organisation, so it cannot be matched to the organisation that was changed | Name the organisation in the post-read. An unnamed read cannot be matched to the one you changed |
+| `post-read-organisation-unprovable` | The pre-change read names no organisation, so the organisation the post-change read describes cannot be established | Re-capture the pre-change read. Without an organisation on both sides the two reads cannot be matched |
+| `post-read-app-absent` | The post-change read's topology does not name an app the pre-change read covered | Read the whole organisation. A read that skips an app says nothing about that app, so it cannot verify the change to it |
 | `production-unstable` | The post-change read records an OOM or a restart since the pre-read | Roll back to the committed size and record "retain `<size>` MB" with the evidence |
 
 **The headroom threshold is the operator's judgement, not the tool's.** The

@@ -207,6 +207,20 @@ function makeEvidence(overrides = {}) {
 }
 
 /**
+ * The organisation and the apps the pre-change read covered.
+ *
+ * The post-change read is judged against these facts: it has to be a read
+ * of the SAME organisation, covering the SAME apps. Without them the two
+ * reads cannot be matched to each other at all.
+ */
+const EVIDENCE_ORGANISATION = 'sindustries-test';
+const EVIDENCE_APP_NAMES = [
+  'sindustries-platform-production',
+  'sindustries-retired-staging',
+  'sindustries-allowlisted-app',
+];
+
+/**
  * The blocker codes a result carries.
  *
  * @param {{ blockers: Array<{ code: string }> }} result
@@ -750,8 +764,15 @@ describe('right-size-fly: the verification record', () => {
 describe('right-size-fly: the post-change read is judged', () => {
   const goodPostRead = () => ({
     capturedAt: '2026-12-07T08:20:00Z',
+    organisation: EVIDENCE_ORGANISATION,
     health: { routes: [{ path: '/__status', ok: true }] },
-    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    topology: {
+      apps: [
+        { name: 'sindustries-platform-production', machineCount: 1 },
+        { name: 'sindustries-retired-staging', machineCount: 1 },
+        { name: 'sindustries-allowlisted-app', machineCount: 0 },
+      ],
+    },
     events: { ooms: 0, restarts: 0 },
     memory: { limitMb: 256, peakWorkingSetMb: 180 },
   });
@@ -759,13 +780,13 @@ describe('right-size-fly: the post-change read is judged', () => {
   const codes = (result) => result.blockers.map((entry) => entry.code);
 
   it('passes a complete, healthy, stable post-read', () => {
-    const result = evaluatePostChangeRead({ postRead: goodPostRead(), preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead: goodPostRead(), preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.deepEqual(result.blockers, []);
     assert.equal(result.ok, true);
   });
 
   it('fails a post-read with no read at all', () => {
-    const result = evaluatePostChangeRead({ postRead: null, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead: null, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-missing'));
   });
@@ -773,7 +794,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read with no capture time', () => {
     const postRead = goodPostRead();
     delete postRead.capturedAt;
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-missing'));
   });
@@ -781,7 +802,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read whose health route is not ok', () => {
     const postRead = goodPostRead();
     postRead.health = { routes: [{ path: '/__status', ok: false }] };
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('unhealthy-route'));
   });
@@ -789,7 +810,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read with no health read at all', () => {
     const postRead = goodPostRead();
     postRead.health = null;
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('health-unreadable'));
   });
@@ -797,17 +818,17 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read that records an OOM or a restart', () => {
     const withOom = goodPostRead();
     withOom.events = { ooms: 1, restarts: 0 };
-    assert.ok(codes(evaluatePostChangeRead({ postRead: withOom, preReadCapturedAt: CAPTURED_AT })).includes('production-unstable'));
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withOom, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES })).includes('production-unstable'));
 
     const withRestart = goodPostRead();
     withRestart.events = { ooms: 0, restarts: 2 };
-    assert.ok(codes(evaluatePostChangeRead({ postRead: withRestart, preReadCapturedAt: CAPTURED_AT })).includes('production-unstable'));
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withRestart, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES })).includes('production-unstable'));
   });
 
   it('fails a post-read whose events section carries no counters', () => {
     const postRead = goodPostRead();
     postRead.events = { nothing: 'useful' };
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-incomplete'));
   });
@@ -815,7 +836,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read whose section could not be read', () => {
     const postRead = goodPostRead();
     postRead.topology = null;
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-incomplete'));
   });
@@ -829,7 +850,7 @@ describe('right-size-fly: the post-change read is judged', () => {
       rollback: ROLLBACK,
       health,
     });
-    const post = evaluatePostChangeRead({ postRead: { ...goodPostRead(), health }, preReadCapturedAt: CAPTURED_AT });
+    const post = evaluatePostChangeRead({ postRead: { ...goodPostRead(), health }, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.ok(codes(preflight).includes('unhealthy-route'));
     assert.ok(codes(post).includes('unhealthy-route'));
   });
@@ -870,8 +891,11 @@ describe('right-size-fly: the post-change read is judged', () => {
 describe('right-size-fly: the post-change read must come after the pre-change read', () => {
   const goodPostRead = () => ({
     capturedAt: '2026-12-07T08:20:00Z',
+    organisation: EVIDENCE_ORGANISATION,
     health: { routes: [{ path: '/__status', ok: true }] },
-    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    topology: {
+      apps: EVIDENCE_APP_NAMES.map((name) => ({ name, machineCount: 1 })),
+    },
     events: { ooms: 0, restarts: 0 },
     memory: { limitMb: 256, peakWorkingSetMb: 180 },
   });
@@ -880,14 +904,14 @@ describe('right-size-fly: the post-change read must come after the pre-change re
 
   it('fails a post-read captured BEFORE the pre-change read', () => {
     const postRead = { ...goodPostRead(), capturedAt: '2026-12-07T07:30:00Z' };
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-not-after-change'));
   });
 
   it('fails a post-read captured at the SAME instant as the pre-change read', () => {
     const postRead = { ...goodPostRead(), capturedAt: CAPTURED_AT };
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-not-after-change'));
   });
@@ -895,7 +919,7 @@ describe('right-size-fly: the post-change read must come after the pre-change re
   it('fails when the pre-change read carries no readable capture time', () => {
     const result = evaluatePostChangeRead({
       postRead: goodPostRead(),
-      preReadCapturedAt: null,
+      preReadCapturedAt: null, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES,
     });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-order-unprovable'));
@@ -903,7 +927,7 @@ describe('right-size-fly: the post-change read must come after the pre-change re
 
   it('fails when the post-change read carries an unreadable capture time', () => {
     const postRead = { ...goodPostRead(), capturedAt: 'not-a-timestamp' };
-    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-order-unprovable'));
   });
@@ -911,7 +935,7 @@ describe('right-size-fly: the post-change read must come after the pre-change re
   it('accepts a post-read captured after the pre-change read', () => {
     const result = evaluatePostChangeRead({
       postRead: goodPostRead(),
-      preReadCapturedAt: CAPTURED_AT,
+      preReadCapturedAt: CAPTURED_AT, preReadOrganisation: EVIDENCE_ORGANISATION, preReadAppNames: EVIDENCE_APP_NAMES,
     });
     assert.deepEqual(result.blockers, []);
     assert.equal(result.ok, true);
@@ -930,6 +954,104 @@ describe('right-size-fly: the post-change read must come after the pre-change re
     );
     assert.equal(updated.change.verification.preReadCapturedAt, CAPTURED_AT);
     assert.equal(updated.change.verification.postReadCapturedAt, '2026-12-07T07:30:00Z');
+  });
+});
+
+/**
+ * Slice 23: the post-change read must be OF the organisation that was
+ * changed, and must cover it.
+ *
+ * The post-read was judged on its own contents — health, counters,
+ * completeness, and (slice 22) its order against the pre-read. Nothing
+ * bound it to the organisation: the read did not have to name one, and
+ * nothing checked that the organisation it named was the one the change
+ * was made in. Nor did the read have to cover the organisation: a
+ * topology naming ONE of the organisation's apps verified a change to
+ * all of them.
+ *
+ * So a read of another organisation — or of a part of this one — passed
+ * every other check and read as a successful trial. Reproduced live
+ * before the fix: `status: "verified"`, no blockers, for a post-read
+ * naming `some-other-customer-org` and one of two apps.
+ */
+describe('right-size-fly: the post-change read must be of the organisation that was changed', () => {
+  const goodPostRead = () => ({
+    capturedAt: '2026-12-07T08:20:00Z',
+    organisation: EVIDENCE_ORGANISATION,
+    health: { routes: [{ path: '/__status', ok: true }] },
+    topology: {
+      apps: EVIDENCE_APP_NAMES.map((name) => ({ name, machineCount: 1 })),
+    },
+    events: { ooms: 0, restarts: 0 },
+    memory: { limitMb: 256, peakWorkingSetMb: 180 },
+  });
+
+  const codes = (result) => result.blockers.map((entry) => entry.code);
+
+  const judge = (postRead, overrides = {}) =>
+    evaluatePostChangeRead({
+      postRead,
+      preReadCapturedAt: CAPTURED_AT,
+      preReadOrganisation: EVIDENCE_ORGANISATION,
+      preReadAppNames: EVIDENCE_APP_NAMES,
+      ...overrides,
+    });
+
+  it('fails a post-read of ANOTHER organisation', () => {
+    const postRead = { ...goodPostRead(), organisation: 'some-other-customer-org' };
+    const result = judge(postRead);
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-organisation-mismatch'));
+  });
+
+  it('fails a post-read that names no organisation at all', () => {
+    const postRead = goodPostRead();
+    delete postRead.organisation;
+    const result = judge(postRead);
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-organisation-unknown'));
+  });
+
+  it('fails when the pre-change read names no organisation, because the match is unprovable', () => {
+    const result = judge(goodPostRead(), { preReadOrganisation: null });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-organisation-unprovable'));
+  });
+
+  it('fails a post-read that skips an app the pre-change read covered', () => {
+    const postRead = goodPostRead();
+    postRead.topology = {
+      apps: [{ name: 'sindustries-platform-production', machineCount: 1 }],
+    };
+    const result = judge(postRead);
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-app-absent'));
+  });
+
+  it('fails a post-read whose topology names no app list', () => {
+    const postRead = goodPostRead();
+    postRead.topology = { machines: [] };
+    const result = judge(postRead);
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-incomplete'));
+  });
+
+  it('accepts a post-read of the same organisation covering the same apps', () => {
+    const result = judge(goodPostRead());
+    assert.deepEqual(result.blockers, []);
+    assert.equal(result.ok, true);
+  });
+
+  it('records the organisation it verified, so the identity is visible in the record', () => {
+    const updated = buildVerificationRecord({
+      evidence: makeEvidence(),
+      postRead: { ...goodPostRead(), organisation: 'some-other-customer-org' },
+    });
+    assert.equal(updated.change.verification.status, 'failed');
+    assert.equal(updated.change.verification.organisation, EVIDENCE_ORGANISATION);
+    assert.equal(updated.change.verification.postReadOrganisation, 'some-other-customer-org');
+    assert.ok(updated.change.verification.judged.includes('identity'));
+    assert.ok(updated.change.verification.judged.includes('coverage'));
   });
 });
 
@@ -962,8 +1084,11 @@ describe('right-size-fly: the CLI judges the verification', () => {
 
   const goodPostRead = () => ({
     capturedAt: '2026-12-07T08:20:00Z',
+    organisation: EVIDENCE_ORGANISATION,
     health: { routes: [{ path: '/__status', ok: true }] },
-    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    topology: {
+      apps: EVIDENCE_APP_NAMES.map((name) => ({ name, machineCount: 1 })),
+    },
     events: { ooms: 0, restarts: 0 },
     memory: { limitMb: 256, peakWorkingSetMb: 180 },
   });
@@ -990,6 +1115,33 @@ describe('right-size-fly: the CLI judges the verification', () => {
     assert.ok(
       record.change.verification.blockers.some(
         (entry) => entry.code === 'post-read-not-after-change',
+      ),
+    );
+  });
+
+  it('exits non-zero when the post-change read is of ANOTHER organisation', () => {
+    const { code, record } = runVerify({
+      ...goodPostRead(),
+      organisation: 'some-other-customer-org',
+    });
+    assert.notEqual(code, 0);
+    assert.equal(record.change.verification.status, 'failed');
+    assert.ok(
+      record.change.verification.blockers.some(
+        (entry) => entry.code === 'post-read-organisation-mismatch',
+      ),
+    );
+  });
+
+  it('exits non-zero when the post-change read skips an app the pre-change read covered', () => {
+    const postRead = goodPostRead();
+    postRead.topology = { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] };
+    const { code, record } = runVerify(postRead);
+    assert.notEqual(code, 0);
+    assert.equal(record.change.verification.status, 'failed');
+    assert.ok(
+      record.change.verification.blockers.some(
+        (entry) => entry.code === 'post-read-app-absent',
       ),
     );
   });
