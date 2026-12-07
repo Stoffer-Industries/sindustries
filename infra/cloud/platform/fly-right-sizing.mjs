@@ -1,0 +1,603 @@
+/**
+ * fly-right-sizing.mjs — provider parsing and redaction for the Fly
+ * right-sizing evidence (task 2de2673e, "Right-size Fly infrastructure").
+ *
+ * WHY THIS EXISTS
+ *
+ * The right-sizing task needs an inventory of the whole Fly organisation
+ * before anything may be resized or deleted: which apps exist, which
+ * Machines belong to a declared runtime, which are leftovers, how much
+ * memory each carries, and which static egress allocations are still
+ * referenced by an external allowlist.
+ *
+ * The repository cannot answer any of that on its own — Fly owns live app,
+ * Machine, release, egress and billing state — so the operator reads it from
+ * the provider and the repository must then turn it into something it can
+ * reason about and, later, act on.
+ *
+ * WHAT THIS MODULE IS, AND IS NOT
+ *
+ * This module is the PARSING AND REDACTION layer only. It reads provider
+ * payloads and produces the versioned evidence shape the tech design
+ * defines. It does not talk to Fly, it does not mutate anything, and it
+ * never decides to delete a Machine.
+ *
+ * The two rules that shape every function here:
+ *
+ *   1. UNREADABLE IS NEVER EMPTY. A payload this module cannot understand
+ *      yields "unknown"/"unresolved", never "nothing to clean up". An
+ *      inventory that silently drops what it failed to read is worse than
+ *      no inventory: it would let the operator believe the organisation is
+ *      smaller than it is.
+ *
+ *   2. STATE IS NOT STALENESS PROOF. A stopped Machine is not a stale
+ *      Machine. Stopped canaries and stopped Machines of a retired app are
+ *      also the rollback material for a deployment that went wrong, so the
+ *      classification is DERIVED FROM THE DECLARED TOPOLOGY, and only a
+ *      Machine that is provably outside the declared topology AND stopped
+ *      is a cleanup candidate.
+ *
+ * REDACTION
+ *
+ * The evidence artifact is committed and pasted into task comments on a
+ * public repository, so it may never carry a raw address, a token or a
+ * secret. Addresses are reduced to fingerprints by the shared
+ * egress-allowlist-facts module, so the capture side and the comparison
+ * side derive the identity the same way — a checker carrying its own copy
+ * of the identity rule could agree with a drifted capture.
+ *
+ * Provider IDs are kept: a Machine ID is what proves WHICH object was
+ * assessed, and it is not a secret.
+ *
+ * Pure Node, no deps.
+ */
+
+import { isIP } from 'node:net';
+
+import { ipFingerprint } from './egress-allowlist-facts.mjs';
+
+/**
+ * The version of the evidence shape this module produces and accepts.
+ *
+ * An evidence document that carries a different version is REFUSED, not
+ * best-effort parsed: the whole point of the versioned shape is that a
+ * reader can tell what the fields mean, and a reader who cannot tell must
+ * not act on it.
+ */
+export const EVIDENCE_SCHEMA_VERSION = 1;
+
+/**
+ * How a Machine is classified against the declared topology.
+ *
+ * - declared-runtime: it IS a declared runtime Machine. Never a cleanup
+ *   candidate, in any state.
+ * - canary: it belongs to a declared app but is NOT the declared runtime
+ *   shape — an extra released Machine of a declared app.
+ * - stale: it belongs to an app the repository does not declare (a retired
+ *   per-service TOML) and it is stopped.
+ * - unknown: everything else, including anything unreadable.
+ */
+export const MACHINE_CLASSIFICATION = Object.freeze({
+  DECLARED_RUNTIME: 'declared-runtime',
+  CANARY: 'canary',
+  STALE: 'stale',
+  UNKNOWN: 'unknown',
+});
+
+/**
+ * What the operator may do with a static egress allocation.
+ *
+ * - retain: it is referenced (allowlisted, or owned by a live dependency).
+ * - deallocate: it is not allowlisted and its owner confirmed it is unused.
+ * - unresolved: not enough is known. This is the default, and it is the
+ *   only safe default for an allocation.
+ */
+export const EGRESS_DECISION = Object.freeze({
+  RETAIN: 'retain',
+  DEALLOCATE: 'deallocate',
+  UNRESOLVED: 'unresolved',
+});
+
+/**
+ * The Machine states in which the Machine is still doing (or about to do)
+ * something. A Machine in one of these is not a cleanup candidate.
+ */
+export const ACTIVE_MACHINE_STATES = Object.freeze([
+  'created',
+  'starting',
+  'started',
+  'stopping',
+  'replacing',
+  'restoring',
+]);
+
+/**
+ * The Machine states in which the Machine is not serving.
+ *
+ * "stopped" is the only state a cleanup candidate may have: it is the
+ * state the tech design names ("remove stopped/canary Machines"), and it
+ * is the state in which a Machine is neither serving nor on its way to
+ * serve.
+ */
+export const STOPPED_MACHINE_STATE = 'stopped';
+
+/**
+ * The classifications that may EVER be a cleanup candidate. A
+ * declared-runtime Machine and an unknown Machine are excluded by
+ * construction, not by a later check.
+ */
+export const REMOVABLE_CLASSIFICATIONS = Object.freeze([
+  MACHINE_CLASSIFICATION.CANARY,
+  MACHINE_CLASSIFICATION.STALE,
+]);
+
+/**
+ * Is this Machine state active?
+ *
+ * @param {unknown} state
+ * @returns {boolean}
+ */
+export function isActiveMachineState(state) {
+  return ACTIVE_MACHINE_STATES.includes(String(state ?? '').trim().toLowerCase());
+}
+
+/**
+ * Parse one Machine out of a provider payload.
+ *
+ * Fly's Machines API returns a Machine with its shape under `config`:
+ * the process groups live in `config.process_groups`, the app process
+ * group is the one whose `type` is "app", and the memory of a process
+ * group is its own `memory_mb`.
+ *
+ * The console process group is not a runtime — it is an operator's shell —
+ * so it is never the process group of record.
+ *
+ * A payload that carries no ID cannot identify an assessed object, so it
+ * is refused outright: an evidence record that names no object proves
+ * nothing about it.
+ *
+ * @param {unknown} raw a Machine object from the provider
+ * @returns {{
+ *   id: string,
+ *   app: string|null,
+ *   state: string,
+ *   release: string|null,
+ *   processGroup: string|null,
+ *   memoryMb: number|null,
+ *   createdAt: string|null,
+ *   image: string|null,
+ * }|null} the normalised Machine, or null when it cannot be used
+ */
+export function parseFlyMachine(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const id = String(raw.id ?? raw.machine_id ?? '').trim();
+  if (!id) return null;
+
+  const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const groups = Array.isArray(config.process_groups) ? config.process_groups : [];
+  const appGroup = groups.find(
+    (group) => group && typeof group === 'object' && String(group.type ?? '').toLowerCase() === 'app',
+  );
+
+  const memoryMb = Number(appGroup?.memory_mb ?? config.memory_mb ?? Number.NaN);
+
+  return {
+    id,
+    app: raw.app ? String(raw.app) : raw.app_name ? String(raw.app_name) : null,
+    state: String(raw.state ?? '').trim().toLowerCase(),
+    release: raw.release_id ? String(raw.release_id) : null,
+    processGroup: appGroup?.name ? String(appGroup.name) : null,
+    memoryMb: Number.isFinite(memoryMb) ? memoryMb : null,
+    createdAt: raw.created_at ? String(raw.created_at) : null,
+    image: raw.image_ref ? String(raw.image_ref) : null,
+  };
+}
+
+/**
+ * Parse a provider Machine list.
+ *
+ * @param {unknown} raw
+ * @returns {Array<object>} the parsed Machines; unreadable entries are
+ *   dropped, and the caller is expected to notice the count difference.
+ */
+export function parseFlyMachines(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.machines) ? raw.machines : [];
+  const parsed = [];
+  for (const entry of list) {
+    const machine = parseFlyMachine(entry);
+    if (machine) parsed.push(machine);
+  }
+  return parsed;
+}
+
+/**
+ * Does this Machine match the declared runtime shape of its app?
+ *
+ * The declared shape is the set of process groups the repository renders
+ * for that app, with the memory each one is declared to have. A Machine of
+ * a declared app that carries a different shape is not the declared
+ * runtime: it is an extra released Machine — a canary, or the Machine left
+ * behind by a rolled-back release.
+ *
+ * @param {object} machine a parsed Machine
+ * @param {object} declaration the declared app shape
+ * @returns {boolean}
+ */
+function matchesDeclaredShape(machine, declaration) {
+  const declaredGroups = Array.isArray(declaration?.processGroups) ? declaration.processGroups : [];
+  if (declaredGroups.length === 0) return false;
+  if (!machine.processGroup) return false;
+
+  const declared = declaredGroups.find(
+    (group) => String(group?.name ?? '') === machine.processGroup,
+  );
+  if (!declared) return false;
+
+  const declaredMemory = Number(declared.memoryMb);
+  if (!Number.isFinite(declaredMemory)) return true;
+  if (!Number.isFinite(machine.memoryMb)) return false;
+
+  return declaredMemory === machine.memoryMb;
+}
+
+/**
+ * Classify one Machine against the declared topology.
+ *
+ * The classification is derived, and the derivation is deliberately narrow:
+ *
+ *   - an ACTIVE Machine of a DECLARED app that matches the declared shape
+ *     is a declared runtime — never removable;
+ *   - an ACTIVE Machine of a DECLARED app that does NOT match the declared
+ *     shape is a canary, but it is still running, so it is not removable
+ *     yet;
+ *   - a STOPPED Machine of a DECLARED app is UNKNOWN, not stale: a
+ *     stopped Machine of a live app is rollback material, and "stopped"
+ *     alone is not evidence that it is unreferenced;
+ *   - a STOPPED Machine of an app the repository does not declare is
+ *     stale — that is the only shape of proof the repository can carry
+ *     without the operator;
+ *   - an ACTIVE Machine of an UNDECLARED app is UNKNOWN: it is running
+ *     something, and the repository cannot prove it is unused.
+ *
+ * @param {object} machine a parsed Machine
+ * @param {object} topology
+ * @param {object} topology.apps map of app name -> { processGroups: [{ name, memoryMb }] }
+ * @returns {{ classification: string, evidence: string[] }}
+ */
+export function classifyFlyMachine(machine, topology) {
+  const apps = topology?.apps && typeof topology.apps === 'object' ? topology.apps : {};
+  const appName = String(machine?.app ?? '');
+  const declaration = appName && Object.hasOwn(apps, appName) ? apps[appName] : null;
+  const state = String(machine?.state ?? '').trim().toLowerCase();
+  const active = isActiveMachineState(state);
+
+  if (!machine?.id) {
+    return {
+      classification: MACHINE_CLASSIFICATION.UNKNOWN,
+      evidence: ['machine has no provider id, so it cannot be identified'],
+    };
+  }
+
+  if (!declaration) {
+    if (state === STOPPED_MACHINE_STATE) {
+      return {
+        classification: MACHINE_CLASSIFICATION.STALE,
+        evidence: [
+          `app "${appName || '(unnamed)'}" is not declared by the repository and the machine is stopped`,
+          'removal still requires the documented app/release, creation reason, lack of routing and preserved declared count',
+        ],
+      };
+    }
+    return {
+      classification: MACHINE_CLASSIFICATION.UNKNOWN,
+      evidence: [
+        active
+          ? `app "${appName || '(unnamed)'}" is not declared by the repository and the machine is ${state}; a running machine of an undeclared app is not provably unused`
+          : `app "${appName || '(unnamed)'}" is not declared by the repository and the machine is ${state || '(state unreadable)'}`,
+      ],
+    };
+  }
+
+  if (active) {
+    if (matchesDeclaredShape(machine, declaration)) {
+      return {
+        classification: MACHINE_CLASSIFICATION.DECLARED_RUNTIME,
+        evidence: [
+          `machine ${machine.id} is the declared runtime of app "${appName}" (process group ${machine.processGroup}, ${machine.memoryMb ?? 'unknown'} MB)`,
+        ],
+      };
+    }
+    return {
+      classification: MACHINE_CLASSIFICATION.CANARY,
+      evidence: [
+        `machine ${machine.id} runs app "${appName}" but does not match the declared shape (process group ${machine.processGroup ?? 'unknown'}, ${machine.memoryMb ?? 'unknown'} MB)`,
+        `the machine is ${state}, so it is still active and is not a cleanup candidate`,
+      ],
+    };
+  }
+
+  if (state === STOPPED_MACHINE_STATE) {
+    if (matchesDeclaredShape(machine, declaration)) {
+      return {
+        classification: MACHINE_CLASSIFICATION.UNKNOWN,
+        evidence: [
+          `machine ${machine.id} is stopped but matches the declared runtime shape of app "${appName}"; a stopped machine of a declared app is rollback material, not proof of staleness`,
+        ],
+      };
+    }
+    return {
+      classification: MACHINE_CLASSIFICATION.CANARY,
+      evidence: [
+        `machine ${machine.id} is a stopped extra machine of declared app "${appName}" (process group ${machine.processGroup ?? 'unknown'}, ${machine.memoryMb ?? 'unknown'} MB)`,
+        `removal still requires the documented app/release, creation reason, lack of routing and preserved declared count`,
+      ],
+    };
+  }
+
+  return {
+    classification: MACHINE_CLASSIFICATION.UNKNOWN,
+    evidence: [
+      `machine ${machine.id} of app "${appName}" is in state "${state || '(unreadable)'}", which is neither active nor stopped, so it is not classifiable`,
+    ],
+  };
+}
+
+/**
+ * Is this classification a cleanup candidate at all?
+ *
+ * @param {string} classification
+ * @returns {boolean}
+ */
+export function isRemovableClassification(classification) {
+  return REMOVABLE_CLASSIFICATIONS.includes(classification);
+}
+
+/**
+ * May this Machine be removed?
+ *
+ * A candidate must be classified removable AND stopped. A canary that is
+ * still running is serving something.
+ *
+ * @param {{ classification: string, state: string }} record
+ * @returns {boolean}
+ */
+export function isCleanupCandidate(record) {
+  if (!isRemovableClassification(record?.classification)) return false;
+  return String(record?.state ?? '').trim().toLowerCase() === STOPPED_MACHINE_STATE;
+}
+
+/**
+ * Reduce one static egress allocation to fingerprints, owners and a
+ * decision.
+ *
+ * The decision is derived, and it fails closed:
+ *
+ *   - an allocation whose addresses are ALLOWLISTED is retained — an
+ *     allowlist entry is a live dependency;
+ *   - an allocation is deallocated only when EVERY address is confirmed
+ *     unused by its owner AND none of them is allowlisted;
+ *   - an allocation with no readable addresses is UNRESOLVED. An
+ *     allocation the provider would not describe is not an allocation
+ *     with nothing attached to it.
+ *
+ * @param {unknown} allocation { app, addresses: [...] }
+ * @param {object} context
+ * @param {string[]} context.allowlistedFingerprints fingerprints that appear in a live allowlist
+ * @param {Record<string, string>} context.ownersByFingerprint fingerprint -> dependency owner
+ * @param {string[]} context.confirmedUnusedFingerprints fingerprints whose owner confirmed them unused
+ * @returns {{ fingerprints: string[], owners: string[], decision: string }}
+ */
+export function redactEgressAllocation(allocation, context = {}) {
+  const allowlisted = new Set(context.allowlistedFingerprints ?? []);
+  const ownersByFingerprint = context.ownersByFingerprint ?? {};
+  const confirmedUnused = new Set(context.confirmedUnusedFingerprints ?? []);
+
+  const addresses = Array.isArray(allocation?.addresses) ? allocation.addresses : [];
+  const fingerprints = [];
+  for (const address of addresses) {
+    const fingerprint = ipFingerprint(address);
+    if (fingerprint && !fingerprints.includes(fingerprint)) fingerprints.push(fingerprint);
+  }
+
+  const owners = [];
+  for (const fingerprint of fingerprints) {
+    const owner = ownersByFingerprint[fingerprint];
+    if (owner && !owners.includes(owner)) owners.push(owner);
+  }
+
+  if (fingerprints.length === 0) {
+    return {
+      fingerprints,
+      owners,
+      allowlistedFingerprints: [],
+      decision: EGRESS_DECISION.UNRESOLVED,
+      reason: 'the provider returned no readable address for this allocation, which is not the same as an allocation with nothing attached',
+    };
+  }
+
+  const allowlistedHits = fingerprints.filter((fingerprint) => allowlisted.has(fingerprint));
+  if (allowlistedHits.length > 0) {
+    return {
+      fingerprints,
+      owners,
+      allowlistedFingerprints: allowlistedHits,
+      decision: EGRESS_DECISION.RETAIN,
+      reason: `${allowlistedHits.length} of ${fingerprints.length} address(es) appear in a live allowlist`,
+    };
+  }
+
+  const unconfirmed = fingerprints.filter((fingerprint) => !confirmedUnused.has(fingerprint));
+  if (unconfirmed.length > 0) {
+    return {
+      fingerprints,
+      owners,
+      allowlistedFingerprints: allowlistedHits,
+      decision: EGRESS_DECISION.UNRESOLVED,
+      reason: `${unconfirmed.length} of ${fingerprints.length} address(es) have no owner confirmation that they are unused`,
+    };
+  }
+
+  const unowned = fingerprints.filter((fingerprint) => !ownersByFingerprint[fingerprint]);
+  if (unowned.length > 0) {
+    return {
+      fingerprints,
+      owners,
+      allowlistedFingerprints: allowlistedHits,
+      decision: EGRESS_DECISION.UNRESOLVED,
+      reason: `${unowned.length} of ${fingerprints.length} address(es) have no declared dependency owner`,
+    };
+  }
+
+  return {
+    fingerprints,
+    owners,
+    allowlistedFingerprints: allowlistedHits,
+    decision: EGRESS_DECISION.DEALLOCATE,
+    reason: 'no address is allowlisted and every owner confirmed the allocation is unused',
+  };
+}
+
+/**
+ * Does this value contain a raw address literal?
+ *
+ * The evidence artifact is committed and pasted into public task
+ * comments, so an address in it is a disclosure. The check is a scan of
+ * the serialised value, because the leak usually arrives through a field
+ * nobody thought of — a provider note, an error string, a name.
+ *
+ * @param {unknown} value
+ * @returns {string|null} the offending text, or null when there is none
+ */
+export function findRawAddress(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+  if (typeof text !== 'string') return null;
+
+  // The candidate is VALIDATED, not pattern-matched. A loose pattern
+  // produces two failure modes that are both worse than a false negative:
+  // it misses real addresses (the guard passes a leak through) and it
+  // flags ordinary text (an ISO timestamp is not an address). `isIP` is
+  // the exact arbiter, so the scan only asks "is this token an address?".
+  const runs = text.match(/[0-9A-Fa-f:.%]+/g) ?? [];
+  for (const run of runs) {
+    for (const candidate of [run, ...run.split(':')]) {
+      // A zone index (`fe80::1%eth0`) and brackets (`[2a09::1]`) are
+      // decoration around the address, not part of it.
+      const bare = candidate.replace(/%.*$/, '').replace(/^\[|\]$/g, '');
+      if (isIP(bare) === 4 || isIP(bare) === 6) return bare;
+    }
+  }
+  return null;
+}
+
+/**
+ * Refuse any value that carries a raw address.
+ *
+ * @param {unknown} value
+ * @param {string} [label]
+ * @throws {Error} when a raw address is present
+ */
+export function assertNoRawAddress(value, label = 'evidence') {
+  const found = findRawAddress(value);
+  if (found) {
+    throw new Error(
+      `${label} carries a raw address ("${found}"); evidence may carry fingerprints only`,
+    );
+  }
+}
+
+/**
+ * Build the versioned right-sizing evidence document.
+ *
+ * @param {object} input
+ * @param {string} input.capturedAt ISO-8601 capture time
+ * @param {string} input.organisation the Fly organisation
+ * @param {Array<object>} input.apps the per-app records
+ * @param {object} [input.billing]
+ * @param {object} [input.change]
+ * @returns {object} the evidence document
+ */
+export function buildRightSizingEvidence(input = {}) {
+  const evidence = {
+    schemaVersion: EVIDENCE_SCHEMA_VERSION,
+    capturedAt: String(input.capturedAt ?? ''),
+    organisation: String(input.organisation ?? ''),
+    apps: Array.isArray(input.apps) ? input.apps : [],
+    change: input.change ?? null,
+    billing: input.billing ?? null,
+  };
+  assertNoRawAddress(evidence, 'right-sizing evidence');
+  return evidence;
+}
+
+/**
+ * Validate an evidence document.
+ *
+ * A document that fails validation must not be acted on. The checks are
+ * the invariants that make the artifact trustworthy:
+ *
+ *   - the schema version is one this module understands;
+ *   - no raw address is present;
+ *   - no declared-runtime Machine is marked removable;
+ *   - no egress allocation is marked deallocable while one of its
+ *     addresses is allowlisted.
+ *
+ * @param {unknown} evidence
+ * @throws {Error} when the document must not be acted on
+ */
+export function assertRightSizingEvidence(evidence) {
+  if (!evidence || typeof evidence !== 'object') {
+    throw new Error('right-sizing evidence is not an object');
+  }
+  if (evidence.schemaVersion !== EVIDENCE_SCHEMA_VERSION) {
+    throw new Error(
+      `right-sizing evidence carries schema version ${JSON.stringify(evidence.schemaVersion)}; this module understands ${EVIDENCE_SCHEMA_VERSION} only`,
+    );
+  }
+
+  assertNoRawAddress(evidence, 'right-sizing evidence');
+
+  for (const app of Array.isArray(evidence.apps) ? evidence.apps : []) {
+    for (const machine of Array.isArray(app?.machines) ? app.machines : []) {
+      if (machine?.classification === MACHINE_CLASSIFICATION.DECLARED_RUNTIME && machine?.removable) {
+        throw new Error(
+          `right-sizing evidence marks a declared-runtime machine removable (${machine.id ?? 'unknown id'})`,
+        );
+      }
+      if (machine?.removable && !isCleanupCandidate(machine)) {
+        throw new Error(
+          `right-sizing evidence marks machine ${machine.id ?? 'unknown id'} removable without a removable classification and a stopped state`,
+        );
+      }
+    }
+  }
+
+  for (const app of Array.isArray(evidence.apps) ? evidence.apps : []) {
+    const egress = app?.egress;
+    if (!egress || typeof egress !== 'object') continue;
+    if (egress.decision !== EGRESS_DECISION.DEALLOCATE) continue;
+    const allowlisted = new Set(egress.allowlistedFingerprints ?? []);
+    const clash = (egress.fingerprints ?? []).some((fingerprint) => allowlisted.has(fingerprint));
+    if (clash) {
+      throw new Error(
+        `right-sizing evidence marks an allowlisted egress allocation deallocable (app ${app.name ?? 'unknown'})`,
+      );
+    }
+  }
+}
+
+/**
+ * The Machines an operator MAY consider removing, and nothing else.
+ *
+ * @param {object} evidence
+ * @returns {Array<object>}
+ */
+export function cleanupCandidates(evidence) {
+  const candidates = [];
+  for (const app of Array.isArray(evidence?.apps) ? evidence.apps : []) {
+    for (const machine of Array.isArray(app?.machines) ? app.machines : []) {
+      if (machine?.removable) candidates.push({ app: app?.name ?? null, ...machine });
+    }
+  }
+  return candidates;
+}
