@@ -222,6 +222,57 @@ the ambient bundle), set `FLY_STATUS_USE_AMBIENT_PROXY=1` and the
 operator's environment is passed through to the flyctl call untouched.
 
 
+## Fly right-sizing (task 2de2673e)
+
+`infra/cloud/scripts/right-size-fly.mjs` is the guarded operator CLI for the
+right-sizing task: it inventories the whole Fly organisation, prices it against
+Fly's published price table, and refuses any mutation it cannot prove is safe.
+It is NOT a deploy path — the deploy workflows in this directory remain the
+only way a production release is made.
+
+```sh
+# Read-only: capture the live organisation (refused inside the repo), classify
+# it against the declared topology, and price it.
+node infra/cloud/scripts/right-size-fly.mjs capture  --out "$HOME/fly-evidence/capture.json"
+node infra/cloud/scripts/right-size-fly.mjs inventory --capture "$HOME/fly-evidence/capture.json" --topology "$HOME/fly-evidence/topology.json"
+node infra/cloud/scripts/right-size-fly.mjs reconcile --capture "$HOME/fly-evidence/capture.json" --topology "$HOME/fly-evidence/topology.json"
+
+# Render a candidate size and prove ONLY the VM memory differs from the
+# committed production overlay.
+node infra/cloud/scripts/right-size-fly.mjs candidate-config --surface health-probe --memory-mb 256 --out "$HOME/fly-evidence/probe-256mb.toml"
+```
+
+**The rules the tool enforces.** A capture carries raw egress addresses and a
+candidate config is production topology, so both are written OUTSIDE the
+working tree, mode 0600 — the CLI refuses a path inside a git tree. A mutation
+touches exactly ONE object: a comma, a glob or a space in a target is refused,
+not trimmed. `preflight` is fail-closed and issues a confirmation nonce only
+when there are no blockers: stale evidence (>30 minutes), an unknown or
+undeclared target, a Machine that is still serving, a concurrent release, a
+config drift against the manifests, an allowlisted or unowned egress
+allocation, an unreadable or unhealthy health read, and a missing rollback are
+all hard blockers. "Unreadable" is never reported as "empty".
+
+**Documentation.** The procedure — who owns the window, the five-step
+`preRead -> decision -> action -> postRead -> rollback` chain, the guard table
+and the rollback per surface — is in
+[`docs/runbooks/fly-right-sizing.md`](../../docs/runbooks/fly-right-sizing.md).
+The dated evidence record is
+[`docs/infra/fly-right-sizing-evidence-template.md`](../../docs/infra/fly-right-sizing-evidence-template.md);
+it carries counts, types, sizes and one-way fingerprints only, never a raw IP,
+a token or a candidate config.
+
+**State of the task (as of 2026-12-07).** The live organisation is 5 apps,
+9 Machines (4 running), 14 IP allocations (4 static): a compute floor of
+$32.76/month plus $14.40/month of static egress. Static egress is the biggest
+lever, not memory, and the free tier is NOT reachable by resizing — the free
+plan's $5 credit does not cover static egress IPs, and 4 running Machines are
+above its 3-Machine limit. There is also no provably-stale Machine to delete:
+every stopped Machine is rollback material of a declared app. The production
+trials (probe 512->256 MB, platform 2048->1024 MB) and the egress audit need
+an operator window and the dependency-owner facts that do not exist yet.
+
+
 ## First-time environment creation
 
 Quinn runs `infra/cloud/scripts/bootstrap-staging.sh` once. The script:

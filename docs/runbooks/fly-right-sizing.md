@@ -1,0 +1,318 @@
+# Fly right-sizing — operator runbook
+
+**Task:** `2de2673e-58e1-4eff-86c3-625fb9ba5cb8` — 💻 Right-size Fly infrastructure
+**Approved tech design:** [`docs/specs/right-size-fly-infrastructure-tech-design.md`](../specs/right-size-fly-infrastructure-tech-design.md)
+**Tooling:** [`infra/cloud/scripts/right-size-fly.mjs`](../../infra/cloud/scripts/right-size-fly.mjs)
+**Evidence template:** [`docs/infra/fly-right-sizing-evidence-template.md`](../infra/fly-right-sizing-evidence-template.md)
+**Owner of the tooling:** Rowan. **Owner of the production window:** Quinn. **Owner of the accept/retain decision:** Tom.
+
+This runbook covers the Fly organisation only. Task `39b79a40` owns staging
+on-demand behaviour and the removal of staging health probes; this runbook may
+read staging but must not change it.
+
+---
+
+## 0. What the live organisation looks like (captured 2026-12-07T11:04:48Z)
+
+Read-only, taken with the shipped CLI (`capture` → `reconcile`), no mutation.
+
+| App | Machines | Egress | Declared runtime |
+| --- | --- | --- | --- |
+| `sindustries-platform-production` | 1 running 2048 MB (`platform`), 1 stopped 2048 MB | 4 (1 static egress v4, 1 static egress v6) | `8d99670f11de08` |
+| `sindustries-platform-staging` | 1 running 2048 MB (`platform`), 1 stopped 2048 MB | 2 | `80ee91ef596748` |
+| `sindustries-health-probe-production` | 1 running 512 MB (`app`), 1 stopped 512 MB | 4 (1 static egress v4, 1 static egress v6) | `8911e0dcee3148` |
+| `sindustries-health-probe-staging` | 1 running 512 MB (`app`) | 2 | `8d96607b204048` |
+| `gymtrack-mcp` | 2 stopped 1024 MB (`app`) | 2 | none (app is suspended) |
+
+**Totals:** 5 apps, 9 Machines (4 running / 5 stopped), 14 IP allocations (4 static), 5120 MB live memory.
+
+**Cost, priced against the published Fly price table (read 2026-12-08):**
+
+| Line | Monthly | Notes |
+| --- | --- | --- |
+| Compute | **$32.76** | 4 running Machines; the platform pair at $12.69 each, the probe pair at $3.69 each |
+| Static egress | **$14.40** | 4 static egress IPs at $3.60 each — **the biggest single lever** |
+| Floor (compute + static egress) | **$47.16** | extensions, data transfer, certificates, support and stopped-Machine rootfs are **unresolved**, not zero |
+| Platform resize 2048 → 1024 MB | −$11.98 | both platforms, the second-biggest lever |
+| Probe resize 512 → 256 MB | −$3.00 | both probes |
+
+**Free tier:** not reachable by resizing. The free plan includes $5/month and
+3 Machines, and its credit does **not** cover static egress IPs, extensions or
+support plans. Live compute is 6.5× the credit and there are 4 running Machines
+against a limit of 3, and the static egress is billed outside the credit
+entirely. After every lever above the floor lands near **$18/month**. The
+realistic goal of this task is roughly halving a ~$47/month floor; reaching
+$0 needs a structural change (fewer running apps), which is a different
+decision.
+
+**AC1 finding:** there is **no provably-stale Machine** in the organisation.
+Every stopped Machine belongs to an app the repository declares and matches
+that app's declared shape, so under the shipped classification each one is
+**rollback material, not cleanup material**. Deletion yields zero candidates
+until an app is genuinely undeclared *and* its stopped Machines are documented
+as unreferenced.
+
+---
+
+## 1. The rule that governs every change
+
+> No production deploy, restart, resize or IP deallocation happens without an
+> explicit pre-change read-back, a rollback path, and a post-change health
+> verification.
+
+Every change in this runbook is recorded as the same five-step chain:
+
+```
+preRead  →  decision  →  action  →  postRead  →  rollback
+```
+
+`decision` is one of `apply | retain | deallocate`. **`retain` is a valid
+outcome** — "the probe stays at 512 MB because the trial showed no headroom"
+is a complete, shippable result for AC2. A change is not finished until its
+`postRead` is recorded, and a change that was rolled back is finished when the
+rollback's own `postRead` is recorded.
+
+The chain lives in the evidence record, not in a chat message. Use the
+template: `docs/infra/fly-right-sizing-evidence-template.md`.
+
+---
+
+## 2. The tool
+
+```sh
+node infra/cloud/scripts/right-size-fly.mjs <command> [flags]
+```
+
+| Command | What it does | Mutates? |
+| --- | --- | --- |
+| `capture --out <file> [--apps a,b]` | Reads the WHOLE organisation read-only (apps, Machines, egress) and writes a capture | no |
+| `inventory --capture <file> --topology <file> [--out <file>]` | Classifies every Machine and every egress allocation against the declared topology | no |
+| `reconcile --capture <file> --topology <file> [--out <file>]` | Prices the live topology and reports compute vs account free-tier eligibility | no |
+| `candidate-config --surface platform\|health-probe --memory-mb <n> [--environment production] [--out <file>]` | Renders the committed production overlay plus one `[[vm]]` memory block and proves ONLY the VM memory differs | no |
+| `preflight --evidence <file> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
+| `delete-machine --evidence <file> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
+| `deallocate-egress --evidence <file> --app <app> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deallocation of ONE app's egress allocations | no — it produces the plan; the operator executes the provider change |
+| `verify --evidence <file> --post-read <file> [--out <file>]` | Appends the post-change read to the evidence record | no |
+
+**The CLI never performs the mutation.** It reads, classifies, prices, refuses
+and produces a plan; the operator executes the provider change against Fly and
+records the post-read. `capture` is the only command that shells out to
+`flyctl`, and it only reads.
+
+**Two hard rules the tool enforces for you:**
+
+1. **Captures and candidate configs are never written inside the repository.**
+   A capture carries raw egress addresses and a candidate config is production
+   topology; both are written outside the working tree, mode 0600. The CLI
+   refuses a path inside a git tree rather than writing it.
+2. **A mutation touches exactly ONE object.** A comma, a glob or a space in a
+   target is refused (`bulk-target-refused`), not trimmed.
+
+### The declared-topology input
+
+`inventory` and `reconcile` take a `--topology` file: a JSON object whose
+`apps` map names each app, its declared process groups and their memory:
+
+```json
+{
+  "apps": {
+    "sindustries-platform-production": {
+      "processGroups": [{ "name": "platform", "memoryMb": 2048 }]
+    }
+  }
+}
+```
+
+**Known gap (honest, not hidden):** the topology file used so far was written
+by hand. The committed overlays are the real source of truth, and a committed
+producer that reads them is still to do. Until it lands, the topology file is
+an operator input that must be checked against the committed overlays before
+any mutation — a wrong topology file silently changes what "declared runtime"
+means, and therefore what is safe to delete.
+
+---
+
+## 3. The guards (what refuses a change, and why)
+
+`preflight` is fail-closed: every blocker below stops the change. `ok: false`
+means no nonce is issued.
+
+| Blocker | What it refuses | What the operator must do |
+| --- | --- | --- |
+| `evidence-invalid` | The evidence document does not satisfy the evidence schema | Rebuild the evidence with `inventory`; an unknown schema version fails closed |
+| `evidence-unreadable` | The evidence carries no readable capture time | Re-capture; an unreadable time is not a fresh capture |
+| `evidence-stale` | The evidence is **older than 30 minutes** | Take a fresh `capture` and re-run `preflight` |
+| `target-unknown` | The target is not in the evidence | A target nobody assessed cannot be changed |
+| `target-not-classified` | The Machine classifies as `unknown` | Classify it first — unknown is not provably removable |
+| `target-declared-runtime` | The Machine IS the declared runtime of its app | **Never removable.** A running production Machine is not a cleanup candidate |
+| `target-active` | The Machine is still serving | Stop it deliberately, or do not change it |
+| `target-not-stopped` | The Machine is in a state that is neither active nor stopped | Read the state; do not guess |
+| `concurrent-release` | The provider now reports a different release than the evidence did | A deploy is in flight. Re-capture and re-run preflight after it settles |
+| `config-drift` | The manifests now declare a different size than the evidence recorded | The declared shape moved. Re-capture, re-read the overlays, re-decide |
+| `egress-allowlisted` | The allocation appears in a live allowlist | Retained. Removing it would break a dependency |
+| `egress-unresolved` | No owner has confirmed the allocation is unused | Get the dependency owner's confirmation (AC4) before asking again |
+| `egress-unowned` | The allocation has no declared dependency owner | Name the owner first; an unowned allocation is retained by default |
+| `health-unreadable` | No health read was supplied, or the read contains no route | Supply a real health read. **A missing read is not a healthy read** |
+| `unhealthy-route` | A named route is not healthy | Fix or roll back before changing anything else |
+| `missing-rollback` | No rollback was recorded | Record the rollback first; a change that cannot be undone is not authorised |
+| `bulk-target-refused` | The target names more than one object | One exact object per change |
+| `preflight-refused` | The preflight did not pass | Clear the blockers above |
+
+**The confirmation nonce** is derived from the evidence and the target
+(`sha256(schemaVersion|capturedAt|kind|id)`, first 16 hex characters). It
+changes when the evidence changes, so a nonce pasted from an older preflight
+cannot authorise a newer state.
+
+---
+
+## 4. Procedure A — read-only inventory (safe, repeatable, no window needed)
+
+```sh
+# 1. capture the live organisation (read-only; refused inside the repo)
+node infra/cloud/scripts/right-size-fly.mjs capture \
+  --out "$HOME/fly-evidence/capture-$(date -u +%Y%m%dT%H%MZ).json"
+
+# 2. classify it against the declared topology
+node infra/cloud/scripts/right-size-fly.mjs inventory \
+  --capture "$HOME/fly-evidence/capture-....json" \
+  --topology "$HOME/fly-evidence/topology.json" \
+  --out "$HOME/fly-evidence/evidence-....json"
+
+# 3. price it and answer the free-tier question
+node infra/cloud/scripts/right-size-fly.mjs reconcile \
+  --capture "$HOME/fly-evidence/capture-....json" \
+  --topology "$HOME/fly-evidence/topology.json" \
+  --out "$HOME/fly-evidence/reconciliation-....json"
+```
+
+Read the reconciliation for the totals, the cost and the two eligibility
+verdicts. **`compute` eligibility and `account` eligibility are different
+questions** — a topology can fit the compute allowance and still not be free,
+because static egress, extensions and support are billed outside the credit.
+
+---
+
+## 5. Procedure B — AC2: the production health probe at 256 MB
+
+**Human-gated.** Quinn schedules the production window; Tom has already
+accepted the headroom thresholds (no OOM, no restart, peak working set ≤80%
+under representative load, stable latency and error rate). This procedure
+mutates production and must not be run unattended.
+
+```sh
+# 0. render the candidate and read the diff BEFORE the window
+node infra/cloud/scripts/right-size-fly.mjs candidate-config \
+  --surface health-probe --memory-mb 256 \
+  --out "$HOME/fly-evidence/probe-256mb.toml"
+```
+
+The candidate record must show `onlyVmMemoryChanged: true` and exactly two
+changed lines (`memory` and `memory_mb`). If it does not, the candidate is
+refused — do not work around it.
+
+**Then, inside the window:**
+
+1. **preRead.** Capture fresh evidence; confirm no deploy is in flight and
+   record the current release, the Machine ids, restarts/OOM counts, the
+   egress fingerprints and the health routes.
+2. **decision.** `apply` (256 MB) or `retain` (512 MB).
+3. **action.** Canary-deploy the candidate.
+4. **Observe, do not assume.** Startup, `/healthz` and `/metrics`, **two
+   production Fly-probe cycles and one hourly DB-probe cycle**, telemetry,
+   the restart counter, OOM events and the memory headroom.
+5. **postRead.** The same read as the preRead. `verify --evidence … --post-read …`
+   appends it; a section that could not be read is recorded as `unresolved`,
+   never as empty.
+6. **Outcome.** On pass, add the `[[vm]]` override to
+   `infra/cloud/observability/health-probe/fly.production.overlay.toml`. On
+   failure, roll back and record "retain 512 MB" with the evidence. Staging
+   sizes do not change.
+
+## 6. Procedure C — AC3: the consolidated production platform at 1 GB
+
+Same shape, different surface, and a heavier observation list because one
+Machine hosts every child service.
+
+```sh
+node infra/cloud/scripts/right-size-fly.mjs candidate-config \
+  --surface platform --memory-mb 1024 \
+  --out "$HOME/fly-evidence/platform-1gb.toml"
+```
+
+Observe: every supervisor child (the platform has several), the Fly checks,
+`/__status`, an **authenticated read**, a **reversible write**, a
+**queue enqueue-to-consume** cycle, Fly events (restarts/OOMs) and memory
+headroom. The design names one open question that only Tom can answer: which
+reversible write or queue job to use, so that no external post and no
+customer-visible finance mutation is triggered.
+
+On pass, add the `[[vm]]` override to
+`infra/cloud/fly/platform.production.overlay.toml`. On failure, roll back and
+record "retain 2 GB" with the evidence.
+
+## 7. Procedure D — AC4: egress
+
+1. Name the **dependency owner** of every allocation. An unowned allocation is
+   retained by default.
+2. Compare the allocation fingerprints against the live allowlists
+   (`infra/cloud/platform/egress-allowlist-facts.mjs`). An allowlisted
+   allocation is retained.
+3. The dependency owner confirms the allocation is unused.
+4. Only then does `preflight --egress-app <app>` become possible. The
+   allocation's `decision` must be `deallocate`, it must have owners, and no
+   fingerprint may be allowlisted.
+5. **Rollback is reallocation**, and it is not the same address: a reallocated
+   address differs, so the external allowlist has to change with it. Record the
+   rollback path (and the allowlist change) BEFORE deallocating.
+
+**Currently unresolved for all 5 apps.** The 4 static egress IPs on the two
+production apps are the ones that actually cost money ($14.40/month). The
+allowlist and owner facts do not exist yet, so this procedure cannot run
+until they are supplied.
+
+## 8. Procedure E — AC1: Machine deletion
+
+Only a Machine that is classified `stale` or `canary`, is stopped, is not the
+declared runtime, has no owner-routing, and has its declared count preserved
+elsewhere is eligible. **There are currently zero such Machines.** Do not
+manufacture one: the five stopped Machines are the rollback material of
+declared apps.
+
+---
+
+## 9. Rollback
+
+| Change | Rollback | Notes |
+| --- | --- | --- |
+| Probe resize | Re-deploy the committed production overlay (512 MB) | The committed overlay is the only source of the production size |
+| Platform resize | Re-deploy the committed production overlay (2 GB) | Same; the candidate was never committed |
+| Machine deletion | Fly cannot restore a deleted Machine | This is why the rollback requirement is a **preflight blocker**, not a note |
+| Egress deallocation | Reallocate — a NEW address | The external allowlist must be updated too; record that as part of the rollback |
+
+**A deleted Machine is gone.** That asymmetry is the reason `missing-rollback`
+is a hard blocker rather than a warning.
+
+---
+
+## 10. Where the evidence lives
+
+- **Captures, candidates, evidence and reconciliation JSON:** outside the
+  repository, mode 0600. A capture carries raw egress addresses; a candidate
+  config is production topology. Neither belongs in source control.
+- **The dated evidence record:** a copy of
+  `docs/infra/fly-right-sizing-evidence-template.md` filled in and committed
+  to the implementation branch as `docs/infra/fly-right-sizing-YYYY-MM-DD.md`.
+  It carries **counts, types, sizes and one-way fingerprints only** — never a
+  raw IP, a token, a secret value or a production request body.
+- **The task comment:** each change is summarised on task `2de2673e` with the
+  commit, the evidence and the outcome.
+
+## 11. Open items that block this runbook from completing the task
+
+1. **AC2/AC3 trials** need Quinn's production window and Tom's accepted
+   thresholds. Not started.
+2. **AC4 egress** needs the allowlist and dependency-owner facts. Unresolved.
+3. **The committed topology producer** does not exist yet — the topology input
+   is still hand-written.
+4. **The free-tier question is answered negatively** for this topology. Tom
+   decides whether "roughly halved" is the acceptable outcome.
