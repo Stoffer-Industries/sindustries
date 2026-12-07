@@ -1303,9 +1303,21 @@ export async function readFlyRedisAddon(addon, apiToken) {
  * owners, so they are recorded differently: the second carries a
  * REASON, never an empty count.
  *
+ * The read also proves whether it is COMPLETE. The provider reports how
+ * many addresses it holds (`totalCount`) beside the page it returns, and
+ * that count is the only thing that separates "this app holds these two
+ * addresses" from "this app holds these two of the fifty we asked for".
+ * A read that fetched fewer addresses than the provider holds is a
+ * PARTIAL read: it carries the addresses it saw, and it cannot answer a
+ * question about the app's full address set. The Neon allowlist gates
+ * compare that set EXACTLY, so a partial set would let the gate report
+ * "the allowlist names exactly the allocated addresses" while comparing
+ * against a subset — or accuse the operator of not allowlisting an
+ * address that was never read.
+ *
  * @param {string} name
  * @param {(body: string) => Promise<object>} query the GraphQL query function
- * @returns {Promise<{captured: boolean, ipv4Count: number, ipv6Count: number, regions: string[], fingerprints: string[], error: string|null}>}
+ * @returns {Promise<{captured: boolean, totalCount: number|null, fetchedCount: number, complete: boolean, ipv4Count: number, ipv6Count: number, regions: string[], fingerprints: string[], incompleteReason: string|null, error: string|null}>}
  */
 export async function readFlyEgressAddresses(name, query) {
   try {
@@ -1316,33 +1328,56 @@ export async function readFlyEgressAddresses(name, query) {
     if (!app) {
       return {
         captured: false,
+        totalCount: null,
+        fetchedCount: 0,
+        complete: false,
         ipv4Count: 0,
         ipv6Count: 0,
         regions: [],
         fingerprints: [],
+        incompleteReason: null,
         error: `the Fly app ${name} does not exist, so its egress addresses cannot be read`,
       };
     }
-    const nodes = app.egressIpAddresses?.nodes ?? [];
+    const connection = app.egressIpAddresses ?? null;
+    const nodes = connection?.nodes ?? [];
     const addresses = nodes.map((node) => node?.ip).filter(Boolean);
     const regions = [
       ...new Set(nodes.map((node) => node?.region).filter((region) => typeof region === 'string')),
     ];
+    const totalCount = Number.isFinite(Number(connection?.totalCount))
+      ? Number(connection.totalCount)
+      : null;
+    const fetchedCount = nodes.length;
+    const complete = totalCount !== null && totalCount === fetchedCount;
+    const incompleteReason = complete
+      ? null
+      : totalCount === null
+        ? `the provider did not report how many app-scoped egress addresses the Fly app ${name} holds, so the read cannot prove that it is complete`
+        : `the provider holds ${totalCount} app-scoped egress address(es) for the Fly app ${name} but the read fetched only ${fetchedCount}, so the address set is incomplete`;
     return {
       captured: true,
+      totalCount,
+      fetchedCount,
+      complete,
       ipv4Count: addresses.filter((address) => !isIpv6Address(address)).length,
       ipv6Count: addresses.filter((address) => isIpv6Address(address)).length,
       regions,
       fingerprints: fingerprintIpSet(addresses),
+      incompleteReason,
       error: null,
     };
   } catch (error) {
     return {
       captured: false,
+      totalCount: null,
+      fetchedCount: 0,
+      complete: false,
       ipv4Count: 0,
       ipv6Count: 0,
       regions: [],
       fingerprints: [],
+      incompleteReason: null,
       error: `the egress addresses of the Fly app ${name} could not be read (${error.message})`,
     };
   }
@@ -1467,10 +1502,17 @@ async function captureFly({ platformApp, healthProbeApp, healthProbeBaseUrl, red
       unreadableMachineCount: machines.unreadableMachineCount,
       egressAddresses: {
         captured: egress.captured,
+        // Whether the read was COMPLETE. The Neon allowlist gates
+        // compare the app's address set EXACTLY, so they may only decide
+        // from a set the provider says it fetched in full.
+        totalCount: egress.totalCount,
+        fetchedCount: egress.fetchedCount,
+        complete: egress.complete,
         ipv4Count: egress.ipv4Count,
         ipv6Count: egress.ipv6Count,
         regions: egress.regions,
         fingerprints: egress.fingerprints,
+        ...(egress.incompleteReason ? { incompleteReason: egress.incompleteReason } : {}),
         ...(egress.error ? { error: egress.error } : {}),
       },
       ...(release.releaseError ? { releaseError: release.releaseError } : {}),
@@ -1813,7 +1855,18 @@ async function main(argv) {
     // nothing else: the Machine `config` also carries `env`, whose
     // values are credential-shaped, and no value here is read that is
     // not part of the VM's identity.
-    schemaVersion: 14,
+    // Version 15: the app-scoped EGRESS READ proves that it is
+    // COMPLETE. The provider reports how many addresses it holds
+    // (`totalCount`) beside the page it returns, and the capture asked
+    // for that count and threw it away: a read that fetched fewer
+    // addresses than the provider holds was recorded as the app's whole
+    // address set. The Neon allowlist gates compare that set EXACTLY, so
+    // a partial set could report "the allowlist names exactly the
+    // allocated addresses" while comparing a subset, or accuse the
+    // operator of not allowlisting an address that was never read.
+    // Version 15 records the provider's count, the count the read
+    // fetched, and whether the two agree.
+    schemaVersion: 15,
     environment: 'production',
     capturedAt,
     providers: { neon, fly, github, cloudflare },

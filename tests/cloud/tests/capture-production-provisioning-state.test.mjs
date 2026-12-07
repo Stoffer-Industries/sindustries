@@ -1502,6 +1502,12 @@ test('the app-scoped egress read records counts, regions and fingerprints — ne
   assert.equal(result.ipv6Count, 1);
   assert.deepEqual(result.regions, ['syd']);
   assert.equal(result.fingerprints.length, 2);
+  // The read fetched everything the provider holds, so it may answer a
+  // question about the app's WHOLE address set.
+  assert.equal(result.totalCount, 2);
+  assert.equal(result.fetchedCount, 2);
+  assert.equal(result.complete, true);
+  assert.equal(result.incompleteReason, null);
   for (const fingerprint of result.fingerprints) {
     assert.match(fingerprint, /^[0-9a-f]{16}$/);
   }
@@ -1539,6 +1545,51 @@ test('an app that does not exist is distinct from an unreadable egress read', as
   // An unreadable read is never an empty inventory: "could not look" and
   // "allocated nothing" name different owners.
   assert.deepEqual(unreadable.fingerprints, []);
+});
+
+// A read that fetched fewer addresses than the provider holds is a
+// PARTIAL read. The provider reports the count beside the page it
+// returns, and the capture asked for that count: a read that ignores it
+// records the page as the app's whole address set, and the allowlist
+// gates compare that set EXACTLY.
+
+test('a truncated egress read is recorded as incomplete, not as the whole address set', async () => {
+  const result = await readFlyEgressAddresses('sindustries-platform-production', async () => ({
+    app: {
+      name: 'sindustries-platform-production',
+      egressIpAddresses: {
+        totalCount: 3,
+        nodes: [
+          { ip: '203.0.113.10', region: 'syd' },
+          { ip: '2001:db8::10', region: 'syd' },
+        ],
+      },
+    },
+  }));
+  assert.equal(result.captured, true, 'the read itself succeeded');
+  assert.equal(result.complete, false, 'but it did not fetch the whole set');
+  assert.equal(result.totalCount, 3);
+  assert.equal(result.fetchedCount, 2);
+  assert.match(result.incompleteReason, /holds 3 app-scoped egress address\(es\)/);
+  assert.match(result.incompleteReason, /fetched only 2/);
+  // The addresses it DID read are still carried — as fingerprints.
+  assert.equal(result.fingerprints.length, 2);
+  assert.equal(JSON.stringify(result).includes('203.0.113.10'), false, 'no address in the read');
+});
+
+test('an egress read that reports no total count cannot prove it is complete', async () => {
+  const result = await readFlyEgressAddresses('sindustries-platform-production', async () => ({
+    app: {
+      name: 'sindustries-platform-production',
+      egressIpAddresses: {
+        nodes: [{ ip: '203.0.113.10', region: 'syd' }],
+      },
+    },
+  }));
+  assert.equal(result.captured, true);
+  assert.equal(result.complete, false);
+  assert.equal(result.totalCount, null);
+  assert.match(result.incompleteReason, /did not report how many/);
 });
 
 // --- The production Environment's approval gate (task f2c23e26) ---------

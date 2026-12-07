@@ -1546,6 +1546,9 @@ test('a production app with no allocated app-scoped egress address fails the sou
     if (platform) {
       platform.egressAddresses = {
         captured: true,
+        totalCount: 0,
+        fetchedCount: 0,
+        complete: true,
         ipv4Count: 0,
         ipv6Count: 0,
         regions: [],
@@ -1582,6 +1585,70 @@ test('an unreadable egress-address read fails the source gate and names the capt
   const gate = rows.find((row) => row.gate === 'neon.ip-allowlist-source');
   assert.match(gate.reason, /could not be read/);
   assert.equal(gate.owner, 'Rowan', 'a read that failed is the capture’s, not the operator’s');
+});
+
+// A read that fetched fewer addresses than the provider holds is a
+// PARTIAL read. The allowlist gates compare the address set EXACTLY, so
+// a partial set must not be able to decide them — and it must not
+// produce a false accusation either.
+
+test('a truncated egress read fails the source gate and names the capture', () => {
+  const state = mutate((artifact) => {
+    const platform = artifact.providers.fly.apps.find(
+      (app) => app?.name === EXPECTATIONS.platformApp,
+    );
+    if (platform) {
+      platform.egressAddresses = {
+        captured: true,
+        totalCount: 3,
+        fetchedCount: 2,
+        complete: false,
+        ipv4Count: 1,
+        ipv6Count: 1,
+        regions: ['syd'],
+        fingerprints: ['631f08140b24b727', '3c7170530be6a102'],
+        incompleteReason:
+          'the provider holds 3 app-scoped egress address(es) for the Fly app sindustries-platform-production but the read fetched only 2, so the address set is incomplete',
+      };
+    }
+  });
+  assertFails(state, 'neon.ip-allowlist-source');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'neon.ip-allowlist-source');
+  assert.match(gate.reason, /read in full/);
+  assert.match(gate.reason, /holds 3 app-scoped egress address\(es\)/);
+  assert.equal(gate.owner, 'Rowan', 'a partial read is the capture’s, not the operator’s');
+});
+
+test('a truncated egress read cannot decide the allowlist match', () => {
+  const state = mutate((artifact) => {
+    const platform = artifact.providers.fly.apps.find(
+      (app) => app?.name === EXPECTATIONS.platformApp,
+    );
+    if (platform) {
+      platform.egressAddresses = {
+        captured: true,
+        totalCount: 3,
+        fetchedCount: 2,
+        complete: false,
+        ipv4Count: 1,
+        ipv6Count: 1,
+        regions: ['syd'],
+        fingerprints: ['631f08140b24b727', '3c7170530be6a102'],
+        incompleteReason:
+          'the provider holds 3 app-scoped egress address(es) for the Fly app sindustries-platform-production but the read fetched only 2, so the address set is incomplete',
+      };
+    }
+  });
+  assertFails(state, 'neon.ip-allowlist-match');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'neon.ip-allowlist-match');
+  assert.match(gate.reason, /cannot be compared/);
+  assert.match(gate.reason, /read in part/);
+  // The gate must NOT accuse the operator of an address it never read.
+  assert.doesNotMatch(gate.reason, /missing from the allowlist/);
+  assert.doesNotMatch(gate.reason, /are not allocated to a production app/);
+  assert.equal(gate.owner, 'Rowan', 'a partial read is the capture’s, not the operator’s');
 });
 
 test('a Neon allowlist that omits an allocated source address fails the match gate', () => {

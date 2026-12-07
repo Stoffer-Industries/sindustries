@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 14,
+  "schemaVersion": 15,
   "environment": "production",
   "capturedAt": "2026-11-16T00:30:00.000Z",
   "operatorEvidence": {
@@ -167,6 +167,9 @@
           "unreadableMachineCount": 0,
           "egressAddresses": {
             "captured": true,
+            "totalCount": 2,
+            "fetchedCount": 2,
+            "complete": true,
             "ipv4Count": 1,
             "ipv6Count": 1,
             "regions": [
@@ -201,6 +204,9 @@
           "unreadableMachineCount": 0,
           "egressAddresses": {
             "captured": true,
+            "totalCount": 2,
+            "fetchedCount": 2,
+            "complete": true,
             "ipv4Count": 1,
             "ipv6Count": 1,
             "regions": [

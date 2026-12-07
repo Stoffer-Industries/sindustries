@@ -85,8 +85,11 @@ const DEFAULTS = (() => {
  * (`infra/cloud/scripts/capture-production-provisioning-state.mjs`):
  * version 11 added the production GitHub Environment's approval gate,
  * version 13 counts DISTINCT LOGICAL Neon DATABASES (a branch and a
- * database name) where version 12 counted distinct endpoint HOSTS, and
- * version 14 added the DEPLOYED VM SIZES and the topology summary.
+ * database name) where version 12 counted distinct endpoint HOSTS,
+ * version 14 added the DEPLOYED VM SIZES and the topology summary, and
+ * version 15 makes the app-scoped egress read report whether it fetched
+ * the WHOLE address set (the provider's count beside the page it
+ * returned) so the allowlist gates can refuse to compare a partial set.
  *
  * This constant sat at 10 through three schema bumps while the capture
  * moved to 13. Every live capture the operator produced was therefore
@@ -97,7 +100,7 @@ const DEFAULTS = (() => {
  * `tests/cloud/tests/check-production-provisioning-state.test.mjs`, so the
  * three cannot drift apart silently again.
  */
-export const SUPPORTED_SCHEMA_VERSION = 14;
+export const SUPPORTED_SCHEMA_VERSION = 15;
 
 /**
  * Versions whose semantics differ from the supported version in a way
@@ -1028,12 +1031,25 @@ export function evaluateProvisioningState(state, options = {}) {
     const sourceFingerprints = [];
     const unallocated = [];
     const unreadable = [];
+    // A read that was PARTIAL is its own fact: the read succeeded, and
+    // the provider holds more addresses than it returned. The gates
+    // below compare the address set EXACTLY, so a partial set cannot
+    // answer them — and the fingerprints of a partial set are not added
+    // to the source set, because that set is what "exactly" is measured
+    // against.
+    const incomplete = [];
     for (const name of productionApps) {
       const entry = flyApps.find((app) => app?.name === name) ?? null;
       const egress = entry?.egressAddresses;
       if (!egress || egress.captured !== true) {
         unreadable.push(
           `${name} (${egress?.error ?? 'the artifact records no egress-address read'})`,
+        );
+        continue;
+      }
+      if (egress.complete !== true) {
+        incomplete.push(
+          `${name} (${egress.incompleteReason ?? 'the artifact records no completeness for the egress-address read'})`,
         );
         continue;
       }
@@ -1083,6 +1099,16 @@ export function evaluateProvisioningState(state, options = {}) {
             `the app-scoped egress addresses could not be read for: ${unreadable.join('; ')}`,
         }),
       );
+    } else if (incomplete.length > 0) {
+      add(
+        row(sourceGate, 'unmet', {
+          step: 'Slice D step 2',
+          owner: 'Rowan',
+          label,
+          reason:
+            `the app-scoped egress address set could not be read in full for: ${incomplete.join('; ')}. A partial set cannot answer whether the allowlist names exactly the allocated addresses, so the gate refuses it rather than comparing a subset`,
+        }),
+      );
     } else if (unallocated.length > 0) {
       add(
         row(sourceGate, 'unmet', {
@@ -1113,7 +1139,8 @@ export function evaluateProvisioningState(state, options = {}) {
       (fingerprint) => typeof fingerprint === 'string' && fingerprint.length > 0,
     );
     const allowlistCount = Number(neonProject.allowedIpCount ?? 0);
-    const sourceGateUnmet = unallocated.length > 0 || unreadable.length > 0;
+    const sourceGateUnmet =
+      unallocated.length > 0 || unreadable.length > 0 || incomplete.length > 0;
 
     if (neonFreeTierIsolationAccepted) {
       add(
@@ -1123,6 +1150,16 @@ export function evaluateProvisioningState(state, options = {}) {
           label: 'Neon allowlist matches the allocated source addresses',
           reason:
             'the Free-tier replacement control does not use a Neon IP allowlist, so there is no allowlist/source-address match to decide',
+        }),
+      );
+    } else if (incomplete.length > 0) {
+      add(
+        row(matchGate, 'unmet', {
+          step: 'Slice D step 2',
+          owner: 'Rowan',
+          label: 'Neon allowlist matches the allocated source addresses',
+          reason:
+            `the Neon allowlist cannot be compared with the source addresses while the source address set was read in part: ${incomplete.join('; ')}. Comparing a partial set would either miss an address the allowlist names or accuse the operator of not allowlisting an address the capture never read`,
         }),
       );
     } else if (sourceGateUnmet) {
