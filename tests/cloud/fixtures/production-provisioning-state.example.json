@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 10,
+  "schemaVersion": 13,
   "environment": "production",
   "capturedAt": "2026-11-16T00:30:00.000Z",
   "operatorEvidence": {
@@ -90,7 +90,11 @@
           "f3d09b6c451c231a"
         ],
         "protectedBranchesOnly": false,
-        "blockPublicConnections": false
+        "blockPublicConnections": false,
+        "branchCount": 1,
+        "productionBranchCount": 1,
+        "databaseCount": 1,
+        "databaseCountReadError": null
       },
       "branch": {
         "id": "br-long-haze-a7wrd3ci",
@@ -275,7 +279,16 @@
       ],
       "variableNames": [
         "PRODUCTION_FLY_ORG"
-      ]
+      ],
+      "approvalGate": {
+        "captured": true,
+        "protectionRuleTypes": [
+          "required_reviewers"
+        ],
+        "requiredReviewerCount": 1,
+        "waitTimerMinutes": null,
+        "canAdminsBypass": false
+      }
     },
     "cloudflare": {
       "captured": true,

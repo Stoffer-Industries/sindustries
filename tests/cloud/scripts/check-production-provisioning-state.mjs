@@ -77,8 +77,42 @@ const DEFAULTS = (() => {
   return join(here, '..', '..', '..');
 })();
 
-/** The artifact shape this checker understands. */
-export const SUPPORTED_SCHEMA_VERSION = 10;
+/**
+ * The artifact shape this checker understands.
+ *
+ * This is the version the capture script emits TODAY
+ * (`infra/cloud/scripts/capture-production-provisioning-state.mjs`):
+ * version 11 added the production GitHub Environment's approval gate, and
+ * version 13 counts DISTINCT LOGICAL Neon DATABASES (a branch and a
+ * database name) where version 12 counted distinct endpoint HOSTS.
+ *
+ * This constant sat at 10 through three schema bumps while the capture
+ * moved to 13. Every live capture the operator produced was therefore
+ * refused with "expected schemaVersion 10, found 13" — and the committed
+ * example fixture was pinned at 10 as well, so the gate stayed green
+ * against a shape the capture no longer emits. The fixture and this
+ * constant are now both held to the capture's emitted version by
+ * `tests/cloud/tests/check-production-provisioning-state.test.mjs`, so the
+ * three cannot drift apart silently again.
+ */
+export const SUPPORTED_SCHEMA_VERSION = 13;
+
+/**
+ * Versions whose semantics differ from the supported version in a way
+ * that changes what a field MEANS rather than whether it exists.
+ *
+ * A generic "expected 13, found 12" tells the operator the artifact is
+ * wrong but not WHY it cannot be read as current. Version 12's
+ * `databaseCount` counts Neon ENDPOINT HOSTS: one branch can serve one
+ * database behind several read-replica endpoints, so the count reads as
+ * several capacity slots for a single database.
+ */
+const STALE_VERSION_REASONS = new Map([
+  [
+    12,
+    'the artifact was captured under schema version 12, whose `databaseCount` counts Neon ENDPOINT HOSTS rather than distinct logical databases — one branch can serve one database behind several read-replica endpoints — so its count cannot answer how many databases exist. Re-capture the provisioning state with the current capture script',
+  ],
+]);
 
 /** The operator obligation gate → the evidence slot that closes it. */
 const OPERATOR_EVIDENCE_SLOT_BY_GATE = new Map(
@@ -301,6 +335,78 @@ export function processGroupNames(configText) {
  * @param {object} [options.expectedRedisAddon]
  * @returns {{ok: boolean, failures: object[], rows: object[]}}
  */
+/**
+ * The fields the supported schema version PROMISES.
+ *
+ * A version number is a label unless something checks the shape it
+ * claims. The supported version's body carries the production GitHub
+ * Environment's approval gate (schema version 11) and a Neon
+ * `databaseCount` that counts DISTINCT LOGICAL DATABASES — a branch and a
+ * database name — where version 12 counted endpoint HOSTS.
+ *
+ * An artifact that claims the supported version while carrying an older
+ * body — or a version 12 body with its number rewritten — is refused here
+ * instead of being read as if it carried the newer semantics.
+ *
+ * @returns {{gate: string, reason: string}[]}
+ */
+export function versionShapeProblems(state) {
+  const problems = [];
+  const neonProject = state?.providers?.neon?.project;
+  if (!neonProject || typeof neonProject !== 'object') {
+    problems.push({
+      gate: 'artifact.shape.neon-project',
+      reason:
+        'the artifact carries no Neon project section, so it cannot state how many distinct logical databases the production branch serves',
+    });
+  } else {
+    if (!Number.isFinite(neonProject.databaseCount) || neonProject.databaseCount < 0) {
+      problems.push({
+        gate: 'artifact.shape.neon-database-count',
+        reason:
+          'the artifact carries no Neon `databaseCount` of distinct logical databases; a version 12 artifact counts endpoint HOSTS instead, so its count cannot answer how many databases exist',
+      });
+    }
+    if (
+      neonProject.databaseCountReadError !== null &&
+      typeof neonProject.databaseCountReadError !== 'string'
+    ) {
+      problems.push({
+        gate: 'artifact.shape.neon-database-count-read-error',
+        reason:
+          'the artifact carries no `databaseCountReadError`; an unreadable branch inventory must be recorded as a reason so a lower bound never reads as "the databases exist"',
+      });
+    }
+  }
+
+  const gate = state?.providers?.github?.approvalGate;
+  if (!gate || typeof gate !== 'object') {
+    problems.push({
+      gate: 'artifact.shape.environment-approval-gate',
+      reason:
+        'the artifact carries no GitHub Environment approval gate for the production environment',
+    });
+  } else if (gate.captured !== true) {
+    if (typeof gate.error !== 'string' || gate.error.length === 0) {
+      problems.push({
+        gate: 'artifact.shape.environment-approval-gate',
+        reason:
+          'the GitHub Environment approval gate was not captured and carries no reason for the failed read',
+      });
+    }
+  } else if (
+    !Array.isArray(gate.protectionRuleTypes) ||
+    !Number.isFinite(gate.requiredReviewerCount)
+  ) {
+    problems.push({
+      gate: 'artifact.shape.environment-approval-gate',
+      reason:
+        'the captured GitHub Environment approval gate carries no protection rule types and no required-reviewer count',
+    });
+  }
+  return problems;
+}
+
 export function evaluateProvisioningState(state, options = {}) {
   // The expected names are deliberately NOT restated here. This checker used
   // to carry its own copy of the production app names as a fallback, which
@@ -363,9 +469,22 @@ export function evaluateProvisioningState(state, options = {}) {
         step: 'Slice D evidence',
         owner: 'Rowan',
         label: 'Artifact schema version',
-        reason: `expected schemaVersion ${SUPPORTED_SCHEMA_VERSION}, found ${JSON.stringify(state.schemaVersion)}`,
+        reason:
+          STALE_VERSION_REASONS.get(state.schemaVersion) ??
+          `expected schemaVersion ${SUPPORTED_SCHEMA_VERSION}, found ${JSON.stringify(state.schemaVersion)}`,
       }),
     );
+  } else {
+    for (const problem of versionShapeProblems(state)) {
+      add(
+        row(problem.gate, 'unmet', {
+          step: 'Slice D evidence',
+          owner: 'Rowan',
+          label: 'Artifact shape',
+          reason: problem.reason,
+        }),
+      );
+    }
   }
 
   if (state.environment !== 'production') {

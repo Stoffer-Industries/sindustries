@@ -18,7 +18,7 @@
 
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,7 +39,7 @@ import {
   resolveOperatorEvidencePath,
 } from '../../../infra/cloud/scripts/capture-production-provisioning-state.mjs';
 
-import { loadProductionExpectations } from '../scripts/check-production-provisioning-state.mjs';
+import { loadProductionExpectations, SUPPORTED_SCHEMA_VERSION } from '../scripts/check-production-provisioning-state.mjs';
 
 const REPO_ROOT = new URL('../../..', import.meta.url).pathname;
 
@@ -1513,4 +1513,23 @@ test('an unreadable approval gate is reported as unreadable, not as no reviewers
 
   assert.equal(result.captured, false);
   assert.match(result.error, /HTTP 403/);
+});
+
+// The capture and the gate that reads its output must name the same
+// schema version. They drifted for three bumps — the capture reached 13
+// while the production provisioning gate stayed at 10 — which made every
+// live capture unrefusable and left the committed example artifact
+// proving a shape the capture no longer emits.
+test('the capture emits the schema version the production provisioning gate supports', () => {
+  const source = readFileSync(
+    join(REPO_ROOT, 'infra/cloud/scripts/capture-production-provisioning-state.mjs'),
+    'utf8',
+  );
+  const match = source.match(/schemaVersion:\s*(\d+)/);
+  assert.ok(match, 'the capture script must declare the schema version it emits');
+  assert.equal(
+    Number(match[1]),
+    SUPPORTED_SCHEMA_VERSION,
+    'the capture and the gate that reads it must name one schema version',
+  );
 });

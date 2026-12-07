@@ -127,12 +127,27 @@ import { strict as assert } from 'node:assert';
 import {
   evaluateProvisioningState,
   loadProductionExpectations,
+  SUPPORTED_SCHEMA_VERSION,
 } from '../scripts/check-production-provisioning-state.mjs';
 
 const exec = promisify(execFile);
 const REPO_ROOT = new URL('../../..', import.meta.url).pathname;
 const SCRIPT = join(REPO_ROOT, 'tests/cloud/scripts/check-production-provisioning-state.mjs');
 const FIXTURE = join(REPO_ROOT, 'tests/cloud/fixtures/production-provisioning-state.example.json');
+const CAPTURE = join(REPO_ROOT, 'infra/cloud/scripts/capture-production-provisioning-state.mjs');
+
+/**
+ * The schema version the capture script emits.
+ *
+ * Read from the capture's own artifact literal rather than copied, so a
+ * future bump of the capture cannot leave this number behind.
+ */
+function captureSchemaVersion() {
+  const source = readFileSync(CAPTURE, 'utf8');
+  const match = source.match(/schemaVersion:\s*(\d+)/);
+  assert.ok(match, 'the capture script must declare the schema version it emits');
+  return Number(match[1]);
+}
 
 const EXPECTATIONS = await loadProductionExpectations(REPO_ROOT);
 
@@ -1632,4 +1647,80 @@ test('the artifact records no address in the clear', () => {
   );
   assert.deepEqual(ipv4, [], 'no IPv4 address in the artifact');
   assert.deepEqual(ipv6, [], 'no IPv6 address in the artifact');
+});
+
+// ---------------------------------------------------------------------------
+// Schema-version drift and the shape contract.
+//
+// The checker sat at schema version 10 while the capture moved to 13, so
+// every live capture the operator produced was refused ("expected
+// schemaVersion 10, found 13") and the committed example artifact — also
+// version 10 — kept the gate green against a shape the capture no longer
+// emits. The cases below hold the capture, the checker and the artifact
+// to one version, and prove the version number is a SHAPE rather than a
+// label: an artifact that claims the supported version while carrying an
+// older body is refused instead of being read with newer semantics.
+
+test('the checker, the capture and the committed example artifact carry one schema version', () => {
+  const emitted = captureSchemaVersion();
+  assert.equal(
+    SUPPORTED_SCHEMA_VERSION,
+    emitted,
+    `the checker supports schema version ${SUPPORTED_SCHEMA_VERSION} but the capture emits ${emitted}, so a live capture would be refused`,
+  );
+  assert.equal(
+    loadFixture().schemaVersion,
+    emitted,
+    'the committed example artifact must carry the schema version the capture emits',
+  );
+});
+
+test('an artifact claiming the supported version but carrying an older body is refused', () => {
+  // The version 10 body: no Neon database count, no Environment approval
+  // gate. Relabelling it as the supported version must not be read as if
+  // it carried the newer semantics.
+  const state = mutate((artifact) => {
+    delete artifact.providers.neon.project.databaseCount;
+    delete artifact.providers.neon.project.databaseCountReadError;
+    delete artifact.providers.github.approvalGate;
+  });
+  assertFails(state, 'artifact.shape.neon-database-count');
+  assertFails(state, 'artifact.shape.environment-approval-gate');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'artifact.shape.neon-database-count');
+  assert.match(gate.reason, /databaseCount/);
+  assert.equal(gate.owner, 'Rowan');
+});
+
+test('a Neon database count that is not a number is refused', () => {
+  const state = mutate((artifact) => {
+    artifact.providers.neon.project.databaseCount = '1';
+  });
+  assertFails(state, 'artifact.shape.neon-database-count');
+});
+
+test('an artifact with no database-count read error is refused', () => {
+  // "Unreadable" must be recorded as a reason. A missing field would read
+  // as "no error" and let a lower bound pass as "the databases exist".
+  const state = mutate((artifact) => {
+    delete artifact.providers.neon.project.databaseCountReadError;
+  });
+  assertFails(state, 'artifact.shape.neon-database-count-read-error');
+});
+
+test('an approval gate that was not captured and carries no reason is refused', () => {
+  const state = mutate((artifact) => {
+    artifact.providers.github.approvalGate = { captured: false };
+  });
+  assertFails(state, 'artifact.shape.environment-approval-gate');
+});
+
+test('a version 12 artifact is refused with the reason its count means something else', () => {
+  const state = mutate((artifact) => {
+    artifact.schemaVersion = 12;
+  });
+  assertFails(state, 'artifact.schema-version');
+  const { rows } = evaluateProvisioningState(state, EXPECTATIONS);
+  const gate = rows.find((row) => row.gate === 'artifact.schema-version');
+  assert.match(gate.reason, /ENDPOINT HOSTS/);
 });
