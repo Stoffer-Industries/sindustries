@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -297,6 +298,41 @@ def is_external_evidence_abort(result: dict[str, Any]) -> bool:
     return isinstance(error, str) and EXTERNAL_EVIDENCE_ABORT_MARKER in error
 
 
+# A task that was archived (soft-deleted) while the sweep was running answers
+# GET /tasks/:id with 404 - the single-task route filters `archivedAt: null`.
+# That is NOT a workflow failure: the task is gone, so there is nothing to do.
+# Without this, one concurrent archival fails the whole sweep and the run
+# reports ok:false for every OTHER task that succeeded (2026-12-07: 45 of 46
+# tasks were clean and the run still failed).
+TASK_ARCHIVED_MARKER = re.compile(r"status code 404|\bTASK_NOT_FOUND\b")
+
+
+def is_task_archived_concurrently(result: dict[str, Any]) -> bool:
+    """True when a per-task failure is the task being archived mid-sweep."""
+    error = result.get("error")
+    return isinstance(error, str) and bool(TASK_ARCHIVED_MARKER.search(error))
+
+
+def partition_results(
+    results: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split per-task results into (errors, skipped).
+
+    A task archived while the sweep was running is SKIPPED, not failed: the
+    task is gone, so there is nothing for the workflow to do and nothing to
+    report as broken. Every other non-zero result is an error, as before.
+    """
+    skipped = [result for result in results if is_task_archived_concurrently(result)]
+    skipped_ids = {id(result) for result in skipped}
+    errors = [
+        result
+        for result in results
+        if id(result) not in skipped_ids
+        and (result.get("returncode") != 0 or result.get("error"))
+    ]
+    return errors, skipped
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run one feature-task workflow pass for every active feature task")
     parser.add_argument("--base-url", default=os.environ.get("TASKS_API_BASE_URL", DEFAULT_BASE_URL))
@@ -319,7 +355,8 @@ def main() -> int:
         if is_external_evidence_abort(result):
             aborted_after_task = str(task["id"])
             break
-    errors = [result for result in results if result.get("returncode") != 0 or result.get("error")]
+    # A task archived while the sweep was running is skipped, not failed.
+    errors, skipped = partition_results(results)
     if (
         reconciliation.get("returncode") != 0
         or reconciliation.get("error")
@@ -335,6 +372,8 @@ def main() -> int:
                 "aborted": aborted_after_task is not None,
                 "abortedAfterTaskId": aborted_after_task,
                 "brainSpecApprovalReconciliation": reconciliation,
+                "skipped": skipped,
+                "skippedCount": len(skipped),
                 "results": results,
                 "errors": errors,
             },
