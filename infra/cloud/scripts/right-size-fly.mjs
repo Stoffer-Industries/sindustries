@@ -671,6 +671,42 @@ export function findAppInEvidence(evidence, appName) {
 }
 
 /**
+ * Evaluate a health read.
+ *
+ * ONE reader for "is this service healthy". The preflight asks it BEFORE a
+ * change; the post-change verification asks it AFTER one. A rule that
+ * lives in two places is two rules, and the copy nobody re-reads is the
+ * one that drifts.
+ *
+ * @param {unknown} health the health read: { routes: [{ path, ok }] }
+ * @param {{ context?: string }} [options] the wording of the messages
+ * @returns {Array<{ code: string, message: string }>} the blockers
+ */
+export function evaluateHealthRead(health, { context = 'for the change' } = {}) {
+  const blockers = [];
+
+  // A health read that failed is not a health read that found nothing.
+  if (health === null || health === undefined) {
+    blockers.push(blocker('health-unreadable', `no health read was supplied ${context}`));
+    return blockers;
+  }
+  const routes = Array.isArray(health.routes) ? health.routes : [];
+  if (routes.length === 0) {
+    blockers.push(
+      blocker('health-unreadable', `the health read ${context} contains no route, so it proves nothing`),
+    );
+  }
+  for (const route of routes) {
+    if (route?.ok !== true) {
+      blockers.push(
+        blocker('unhealthy-route', `route ${String(route?.path ?? '(unnamed)')} is not healthy`),
+      );
+    }
+  }
+  return blockers;
+}
+
+/**
  * Run the preflight gates for one target.
  *
  * The gates are the tech design's list, one blocker each:
@@ -863,23 +899,8 @@ export function evaluatePreflight({
   }
 
   // A health read that failed is not a health read that found nothing.
-  if (health === null || health === undefined) {
-    blockers.push(blocker('health-unreadable', 'no health read was supplied for the change'));
-  } else {
-    const routes = Array.isArray(health.routes) ? health.routes : [];
-    if (routes.length === 0) {
-      blockers.push(blocker('health-unreadable', 'the health read contains no route, so it proves nothing'));
-    }
-    for (const route of routes) {
-      if (route?.ok !== true) {
-        blockers.push(
-          blocker(
-            'unhealthy-route',
-            `route ${String(route?.path ?? '(unnamed)')} is not healthy`,
-          ),
-        );
-      }
-    }
+  for (const entry of evaluateHealthRead(health, { context: 'for the change' })) {
+    blockers.push(blocker(entry.code, entry.message));
   }
 
   // A change with no rollback is a change that cannot be undone — and a
@@ -1429,6 +1450,139 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
 }
 
 /**
+ * Evaluate a post-change read.
+ *
+ * WHY THIS EXISTS
+ *
+ * The preflight refuses a change when production is unhealthy BEFORE it
+ * happens. The post-change read was only RECORDED: a health check that came
+ * back DOWN after a resize was written into the evidence as a section that
+ * was "read", and `verify` exited 0. AC6 asks for a POST-CHANGE HEALTH
+ * VERIFICATION, and a recorder is not a verification — a failed trial left
+ * behind a record that looked exactly like a successful one.
+ *
+ * So the post-change read is judged by the same rules the preflight uses,
+ * plus the two that only make sense after a change:
+ *
+ *   - production must be AVAILABLE: the health read must be present, carry
+ *     routes, and every route must be ok (the preflight's own rules);
+ *   - production must be STABLE: no OOM and no restart since the pre-read;
+ *   - the read must be COMPLETE: a section that could not be read proves
+ *     nothing, so it is a blocker and not a gap in the record.
+ *
+ * The headroom THRESHOLD is deliberately not judged here. It differs per
+ * surface and only Tom can accept it, so the record carries the observed
+ * numbers and names that judgement as ungraded instead of inventing a
+ * threshold the task never agreed.
+ *
+ * @param {object} [input]
+ * @param {object|null} [input.postRead] the post-change read
+ * @returns {{ ok: boolean, blockers: Array<{ code: string, message: string }> }}
+ */
+export function evaluatePostChangeRead({ postRead } = {}) {
+  const blockers = [];
+  const read =
+    postRead && typeof postRead === 'object' && !Array.isArray(postRead) ? postRead : null;
+
+  if (!read) {
+    blockers.push(
+      blocker('post-read-missing', 'no post-change read was supplied, so the change cannot be verified'),
+    );
+    return { ok: false, blockers };
+  }
+  if (!String(read.capturedAt ?? '').trim()) {
+    blockers.push(
+      blocker(
+        'post-read-missing',
+        'the post-change read carries no capture time, so it cannot be matched to the change',
+      ),
+    );
+  }
+
+  // Availability: the same rules the preflight applies before a change.
+  for (const entry of evaluateHealthRead(read.health ?? null, { context: 'after the change' })) {
+    blockers.push(blocker(entry.code, entry.message));
+  }
+
+  // Completeness: a section that could not be read proves nothing.
+  for (const name of ['topology', 'events', 'memory']) {
+    const value = read[name];
+    if (value === null || value === undefined) {
+      blockers.push(
+        blocker(
+          'post-read-incomplete',
+          `the post-change read has no ${name} section, so it proves nothing`,
+        ),
+      );
+    } else if (Array.isArray(value) && value.length === 0) {
+      blockers.push(
+        blocker(
+          'post-read-incomplete',
+          `the post-change read's ${name} section is empty, so it proves nothing`,
+        ),
+      );
+    }
+  }
+
+  // Stability. The counters are the ones SINCE the pre-read, so a Machine
+  // that restarted before the trial is not counted against it.
+  const events = read.events;
+  if (events && typeof events === 'object' && !Array.isArray(events)) {
+    const ooms = typeof events.ooms === 'number' && Number.isFinite(events.ooms) ? events.ooms : null;
+    const restarts =
+      typeof events.restarts === 'number' && Number.isFinite(events.restarts) ? events.restarts : null;
+    if (ooms === null || restarts === null) {
+      blockers.push(
+        blocker(
+          'post-read-incomplete',
+          "the post-change read's events section carries no oom and restart counters, so it proves nothing",
+        ),
+      );
+    } else {
+      if (ooms > 0) {
+        blockers.push(
+          blocker('production-unstable', `the post-change read records ${ooms} OOM event(s) after the change`),
+        );
+      }
+      if (restarts > 0) {
+        blockers.push(
+          blocker(
+            'production-unstable',
+            `the post-change read records ${restarts} restart(s) after the change`,
+          ),
+        );
+      }
+    }
+  }
+
+  return { ok: blockers.length === 0, blockers };
+}
+
+/**
+ * The headroom facts a post-change read carries, for the record.
+ *
+ * The threshold is the operator's judgement (only Tom can accept it, and it
+ * differs per surface), so the record carries the numbers and says the
+ * judgement is ungraded. A gap that is named is a gap; a gap that is
+ * rounded to "fine" is not.
+ *
+ * @param {unknown} memory the post-read's memory section
+ * @returns {{ limitMb: number, peakWorkingSetMb: number, peakRatio: number }|null}
+ */
+export function headroomFacts(memory) {
+  if (!memory || typeof memory !== 'object' || Array.isArray(memory)) return null;
+  const limitMb = memory.limitMb;
+  const peakWorkingSetMb = memory.peakWorkingSetMb;
+  if (typeof limitMb !== 'number' || typeof peakWorkingSetMb !== 'number') return null;
+  if (!Number.isFinite(limitMb) || !Number.isFinite(peakWorkingSetMb) || limitMb <= 0) return null;
+  return {
+    limitMb,
+    peakWorkingSetMb,
+    peakRatio: Math.round((peakWorkingSetMb / limitMb) * 1000) / 1000,
+  };
+}
+
+/**
  * Append a post-change read to the evidence.
  *
  * The verification is the other half of the promise: the evidence records
@@ -1439,7 +1593,8 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
  * @param {object} input
  * @param {object} input.evidence the evidence document
  * @param {object} input.postRead { capturedAt, health, topology, events, memory }
- * @returns {object} the evidence with `change.postRead` set
+ * @returns {object} the evidence with `change.postRead` and
+ *   `change.verification` set
  */
 export function buildVerificationRecord({ evidence, postRead }) {
   const read = postRead ?? {};
@@ -1453,12 +1608,23 @@ export function buildVerificationRecord({ evidence, postRead }) {
     return { status: 'read', value };
   };
 
+  // The post-change read is JUDGED, not only filed. A failed verification
+  // is recorded as a failed verification.
+  const verification = evaluatePostChangeRead({ postRead: read });
+
   const change = evidence?.change && typeof evidence.change === 'object' ? evidence.change : {};
   const updated = {
     ...evidence,
     change: {
       ...change,
       verifiedAt: String(read.capturedAt ?? ''),
+      verification: {
+        status: verification.ok ? 'verified' : 'failed',
+        judged: ['availability', 'stability', 'completeness'],
+        unjudged: ['headroom-threshold'],
+        headroom: headroomFacts(read.memory),
+        blockers: verification.blockers,
+      },
       postRead: {
         health: section(read.health),
         topology: section(read.topology),
@@ -1902,6 +2068,19 @@ export function main(argv = process.argv.slice(2)) {
         console.error(`wrote ${args.out}`);
       } else {
         process.stdout.write(`${JSON.stringify(updated, null, 2)}\n`);
+      }
+      // A FAILED verification is evidence and is recorded — but it is not a
+      // success, so the command says so in its exit code. A trial that left
+      // production unhealthy must not read as a green run.
+      const verification = updated.change?.verification;
+      if (verification && verification.status !== 'verified') {
+        for (const entry of verification.blockers ?? []) {
+          console.error(`::error::${entry.code}: ${entry.message}`);
+        }
+        console.error(
+          '::error::the post-change verification FAILED — roll back to the committed size before recording a pass',
+        );
+        return 1;
       }
       return 0;
     }

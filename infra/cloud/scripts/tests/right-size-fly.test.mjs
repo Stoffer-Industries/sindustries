@@ -44,7 +44,10 @@ import {
   diffVmMemoryOnly,
   captureFlyOrganisation,
   computeConfirmationNonce,
+  evaluateHealthRead,
+  evaluatePostChangeRead,
   evaluatePreflight,
+  headroomFacts,
   findGitRoot,
   isReadOnlyFlyCommand,
   main,
@@ -728,6 +731,181 @@ describe('right-size-fly: the verification record', () => {
     assert.equal(updated.change.postRead.events.status, 'unresolved');
     assert.equal(updated.change.postRead.memory.status, 'unresolved');
     assert.ok(!('value' in updated.change.postRead.events));
+  });
+});
+
+/**
+ * Slice 20: the post-change read is JUDGED, not only filed.
+ *
+ * The preflight refuses a change when production is unhealthy BEFORE it
+ * happens. The post-change read was only RECORDED: a health check that came
+ * back DOWN after a resize was written into the evidence as a section that
+ * was "read", and `verify` exited 0. AC6 asks for a POST-CHANGE HEALTH
+ * VERIFICATION, and a recorder is not a verification — a failed trial left
+ * behind a record that looked exactly like a successful one.
+ *
+ * These tests are the refusals: a post-read that cannot prove the trial
+ * passed must not read as a pass.
+ */
+describe('right-size-fly: the post-change read is judged', () => {
+  const goodPostRead = () => ({
+    capturedAt: '2026-12-07T08:20:00Z',
+    health: { routes: [{ path: '/__status', ok: true }] },
+    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    events: { ooms: 0, restarts: 0 },
+    memory: { limitMb: 256, peakWorkingSetMb: 180 },
+  });
+
+  const codes = (result) => result.blockers.map((entry) => entry.code);
+
+  it('passes a complete, healthy, stable post-read', () => {
+    const result = evaluatePostChangeRead({ postRead: goodPostRead() });
+    assert.deepEqual(result.blockers, []);
+    assert.equal(result.ok, true);
+  });
+
+  it('fails a post-read with no read at all', () => {
+    const result = evaluatePostChangeRead({ postRead: null });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-missing'));
+  });
+
+  it('fails a post-read with no capture time', () => {
+    const postRead = goodPostRead();
+    delete postRead.capturedAt;
+    const result = evaluatePostChangeRead({ postRead });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-missing'));
+  });
+
+  it('fails a post-read whose health route is not ok', () => {
+    const postRead = goodPostRead();
+    postRead.health = { routes: [{ path: '/__status', ok: false }] };
+    const result = evaluatePostChangeRead({ postRead });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('unhealthy-route'));
+  });
+
+  it('fails a post-read with no health read at all', () => {
+    const postRead = goodPostRead();
+    postRead.health = null;
+    const result = evaluatePostChangeRead({ postRead });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('health-unreadable'));
+  });
+
+  it('fails a post-read that records an OOM or a restart', () => {
+    const withOom = goodPostRead();
+    withOom.events = { ooms: 1, restarts: 0 };
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withOom })).includes('production-unstable'));
+
+    const withRestart = goodPostRead();
+    withRestart.events = { ooms: 0, restarts: 2 };
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withRestart })).includes('production-unstable'));
+  });
+
+  it('fails a post-read whose events section carries no counters', () => {
+    const postRead = goodPostRead();
+    postRead.events = { nothing: 'useful' };
+    const result = evaluatePostChangeRead({ postRead });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-incomplete'));
+  });
+
+  it('fails a post-read whose section could not be read', () => {
+    const postRead = goodPostRead();
+    postRead.topology = null;
+    const result = evaluatePostChangeRead({ postRead });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-incomplete'));
+  });
+
+  it('judges the health read with the SAME rules the preflight uses', () => {
+    const health = { routes: [{ path: '/__status', ok: false }] };
+    const preflight = evaluatePreflight({
+      evidence: makeEvidence(),
+      target: { kind: 'machine', id: 'machine-stale' },
+      now: '2026-12-07T08:10:00Z',
+      rollback: ROLLBACK,
+      health,
+    });
+    const post = evaluatePostChangeRead({ postRead: { ...goodPostRead(), health } });
+    assert.ok(codes(preflight).includes('unhealthy-route'));
+    assert.ok(codes(post).includes('unhealthy-route'));
+  });
+
+  it('records the verdict in the evidence, and a failed verdict stays failed', () => {
+    const failed = buildVerificationRecord({
+      evidence: makeEvidence(),
+      postRead: { ...goodPostRead(), health: { routes: [{ path: '/__status', ok: false }] } },
+    });
+    assert.equal(failed.change.verification.status, 'failed');
+    assert.ok(failed.change.verification.blockers.length > 0);
+
+    const passed = buildVerificationRecord({ evidence: makeEvidence(), postRead: goodPostRead() });
+    assert.equal(passed.change.verification.status, 'verified');
+    assert.deepEqual(passed.change.verification.blockers, []);
+  });
+
+  it('carries the observed headroom and names the threshold judgement ungraded', () => {
+    const updated = buildVerificationRecord({ evidence: makeEvidence(), postRead: goodPostRead() });
+    assert.deepEqual(updated.change.verification.headroom, {
+      limitMb: 256,
+      peakWorkingSetMb: 180,
+      peakRatio: 0.703,
+    });
+    assert.ok(updated.change.verification.unjudged.includes('headroom-threshold'));
+  });
+});
+
+describe('right-size-fly: the CLI judges the verification', () => {
+  const runVerify = (postRead) => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-fly-verify-'));
+    const evidencePath = join(dir, 'evidence.json');
+    const postReadPath = join(dir, 'post-read.json');
+    const outPath = join(dir, 'out.json');
+    writeFileSync(evidencePath, JSON.stringify(makeEvidence()));
+    writeFileSync(postReadPath, JSON.stringify(postRead));
+
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    const originalError = console.error;
+    const chunks = [];
+    process.stdout.write = (chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    };
+    console.error = () => {};
+    let code;
+    try {
+      code = main(['verify', '--evidence', evidencePath, '--post-read', postReadPath, '--out', outPath]);
+    } finally {
+      process.stdout.write = originalWrite;
+      console.error = originalError;
+    }
+    return { code, record: JSON.parse(readFileSync(outPath, 'utf8')) };
+  };
+
+  const goodPostRead = () => ({
+    capturedAt: '2026-12-07T08:20:00Z',
+    health: { routes: [{ path: '/__status', ok: true }] },
+    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    events: { ooms: 0, restarts: 0 },
+    memory: { limitMb: 256, peakWorkingSetMb: 180 },
+  });
+
+  it('exits 0 when the post-change read verifies', () => {
+    const { code, record } = runVerify(goodPostRead());
+    assert.equal(code, 0);
+    assert.equal(record.change.verification.status, 'verified');
+  });
+
+  it('exits non-zero when the post-change read fails, and still records it', () => {
+    const postRead = goodPostRead();
+    postRead.health = { routes: [{ path: '/__status', ok: false }] };
+    const { code, record } = runVerify(postRead);
+    assert.notEqual(code, 0);
+    assert.equal(record.change.verification.status, 'failed');
+    assert.ok(record.change.verification.blockers.length > 0);
   });
 });
 

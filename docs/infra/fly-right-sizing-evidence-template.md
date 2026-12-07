@@ -186,6 +186,33 @@ API; the record says so rather than implying a plan it cannot read.
 The shape `right-size-fly.mjs verify --out` writes. A section that could not
 be read is `unresolved` — an unread section is not an empty one.
 
+**The post-read INPUT** is the file `--post-read` names. It is the same read
+as the pre-read, and it is judged, not only filed:
+
+```json
+{
+  "capturedAt": "<ISO-8601>",
+  "health":  { "routes": [{ "path": "/__status", "ok": true }] },
+  "topology": { "apps": [{ "name": "<app>", "machineCount": 1 }] },
+  "events":  { "ooms": 0, "restarts": 0 },
+  "memory":  { "limitMb": 256, "peakWorkingSetMb": 180 }
+}
+```
+
+- `health` — every route must be `ok: true`. A route that is not is a failed
+  trial, not a note.
+- `events` — the OOM and restart counts SINCE the pre-read, so a Machine that
+  restarted before the trial is not counted against it.
+- `memory` — the Machine's limit and the peak working set observed under
+  representative load. The threshold is the operator's judgement (only Tom
+  accepts it, and it differs per surface), so the record carries the numbers
+  and names that judgement `unjudged`.
+- A section that is missing, empty or carries no counters is a BLOCKER
+  (`post-read-incomplete`), because an unread section proves nothing.
+
+`verify` exits non-zero when the verification fails, and still writes the
+record: a failed trial is the evidence of a failed trial.
+
 ```json
 {
   "schemaVersion": 1,
@@ -194,6 +221,13 @@ be read is `unresolved` — an unread section is not an empty one.
   "apps": [],
   "change": {
     "verifiedAt": "<ISO-8601>",
+    "verification": {
+      "status": "<verified | failed>",
+      "judged": ["availability", "stability", "completeness"],
+      "unjudged": ["headroom-threshold"],
+      "headroom": { "limitMb": 256, "peakWorkingSetMb": 180, "peakRatio": 0.703 },
+      "blockers": []
+    },
     "postRead": {
       "health":   { "status": "<read | unresolved>", "reason": "<if unresolved>", "value": [] },
       "topology": { "status": "<read | unresolved>", "reason": "<if unresolved>", "value": [] },

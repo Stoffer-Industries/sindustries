@@ -93,7 +93,7 @@ node infra/cloud/scripts/right-size-fly.mjs <command> [flags]
 | `preflight --evidence <file> --environment <production\|staging> --target <machine-id>\|--egress-app <app> [--rollback <file>] [--health <file>] [--now <iso>] [--current-release <id>] [--declared-memory-mb <n>]` | Decides whether one exact change is authorised, and prints the confirmation nonce | no |
 | `delete-machine --evidence <file> --environment <production\|staging> --machine <id> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deletion of exactly ONE Machine and prints the plan | no — it produces the plan; the operator executes the provider change |
 | `deallocate-egress --evidence <file> --environment <production\|staging> --app <app> --confirm <nonce> [--rollback <file>] [--health <file>] [--out <file>]` | Plans the deallocation of ONE app's egress allocations | no — it produces the plan; the operator executes the provider change |
-| `verify --evidence <file> --post-read <file> [--out <file>]` | Appends the post-change read to the evidence record | no |
+| `verify --evidence <file> --post-read <file> [--out <file>]` | JUDGES the post-change read (availability, stability, completeness) and appends it to the evidence record; a failed verification exits non-zero | no |
 
 **The CLI never performs the mutation.** It reads, classifies, prices, refuses
 and produces a plan; the operator executes the provider change against Fly and
@@ -223,6 +223,28 @@ means no nonce is issued.
 | --- | --- | --- |
 | `nonce-mismatch` | The `--confirm` nonce does not match this target, this environment and this evidence snapshot | Re-run `preflight` against the SAME evidence and copy the nonce it prints. A nonce minted from an older capture authorises nothing |
 
+**Not a preflight blocker — a FAILED post-change verification:**
+
+`verify` judges the read that comes AFTER the change. The preflight's health
+rules (`health-unreadable`, `unhealthy-route`) apply to it unchanged, plus two
+that only make sense after a change: production must be STABLE, and the read
+must be COMPLETE. A failed verification is recorded in the evidence AND exits
+non-zero, so a trial that left production unhealthy cannot read as a green
+run.
+
+| Refusal | What it refuses | What the operator must do |
+| --- | --- | --- |
+| `post-read-missing` | There is no post-change read, or it carries no capture time | Take the post-read. A change that was never read back was never verified |
+| `post-read-incomplete` | A section of the post-change read could not be read, is empty, or carries no OOM/restart counters | Read the section. An unread section proves nothing — the same rule the preflight applies |
+| `production-unstable` | The post-change read records an OOM or a restart since the pre-read | Roll back to the committed size and record "retain `<size>` MB" with the evidence |
+
+**The headroom threshold is the operator's judgement, not the tool's.** The
+record carries the observed `limitMb`, `peakWorkingSetMb` and the ratio, and
+names the threshold judgement as `unjudged`, because the accepted threshold
+differs per surface and only Tom has accepted it (§5). The tool judges
+availability, stability and completeness; the headroom call stays with the
+operator against the accepted threshold.
+
 **This table is checked, not trusted.**
 `infra/cloud/scripts/tests/right-size-fly.test.mjs` reads this section and the
 refusal sites in the code, and fails when the two disagree — in either
@@ -302,12 +324,17 @@ refused — do not work around it.
    production Fly-probe cycles and one hourly DB-probe cycle**, telemetry,
    the restart counter, OOM events and the memory headroom.
 5. **postRead.** The same read as the preRead. `verify --evidence … --post-read …`
-   appends it; a section that could not be read is recorded as `unresolved`,
-   never as empty.
+   appends it AND judges it: a section that could not be read is recorded as
+   `unresolved`, never as empty, and a health check that came back down, an
+   OOM or a restart fails the verification and exits non-zero. A failed
+   verification is still written to the evidence — it is the record of a
+   failed trial.
 6. **Outcome.** On pass, add the `[[vm]]` override to
    `infra/cloud/observability/health-probe/fly.production.overlay.toml`. On
    failure, roll back and record "retain 512 MB" with the evidence. Staging
-   sizes do not change.
+   sizes do not change. The headroom threshold is the operator's call against
+   Tom's accepted value — the record carries the observed numbers and marks
+   that judgement `unjudged`.
 
 ## 6. Procedure C — AC3: the consolidated production platform at 1 GB
 
