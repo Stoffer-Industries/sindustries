@@ -216,6 +216,15 @@ means no nonce is issued.
 | `environment-unreadable` | The app scope of the environment could not be read | Fix the read; an unreadable scope is never an empty one |
 | `environment-mismatch` | The target's app belongs to the OTHER environment | A staging app is not changed under a production scope, and the other way round |
 
+**The provider is reached through one guarded runner.** Every `fly` command
+this tool runs goes through `runFlyJson`, and that runner refuses every
+command outside the read-only allowlist (`apps list`, `machines list`,
+`ips list`) BEFORE the process starts. `fly machines delete`, `fly ips
+release`, `fly deploy`, `fly scale`, `fly restart` and `fly destroy` are
+therefore unreachable from this tool, and a test proves the runner is the
+only path to the process. The tool produces a plan; the operator executes
+it.
+
 **The confirmation nonce** is derived from the evidence and the target
 (`sha256(schemaVersion|capturedAt|kind|id)`, first 16 hex characters). It
 changes when the evidence changes, so a nonce pasted from an older preflight

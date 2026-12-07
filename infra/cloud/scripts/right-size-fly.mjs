@@ -415,19 +415,71 @@ export function buildFlyInventoryCapture({ organisation, capturedAt, apps } = {}
 }
 
 /**
+ * The `fly` commands this tool is allowed to run. Every entry is a READ.
+ *
+ * The capture needs three of them and nothing else. The list is an
+ * ALLOWLIST on purpose: a comment saying "this only runs read-only
+ * commands" is a promise, and a promise is not a check. A command that is
+ * not on this list is refused BEFORE the process starts, so a later change
+ * that reaches for `fly machines delete` or `fly ips release` fails loudly
+ * instead of mutating production.
+ */
+export const READ_ONLY_FLY_COMMANDS = Object.freeze([
+  'apps list',
+  'machines list',
+  'ips list',
+]);
+
+/**
+ * Is this `fly` command a read?
+ *
+ * The command is the first two arguments: `fly machines list --app x` is
+ * `machines list`. Anything else — a mutating subcommand, a command with
+ * no subcommand at all — is not on the allowlist and is not a read.
+ *
+ * @param {string[]} args the fly arguments, without the `fly` binary
+ * @returns {boolean} true when the command is on the read-only allowlist
+ */
+export function isReadOnlyFlyCommand(args) {
+  const parts = (Array.isArray(args) ? args : []).map((value) => String(value ?? '').trim());
+  const command = `${parts[0] ?? ''} ${parts[1] ?? ''}`.trim().replace(/\s+/g, ' ');
+  return READ_ONLY_FLY_COMMANDS.includes(command);
+}
+
+/**
+ * Refuse a `fly` command that is not on the read-only allowlist.
+ *
+ * @param {string[]} args the fly arguments, without the `fly` binary
+ * @returns {void}
+ * @throws {Error} when the command is not a read
+ */
+export function assertReadOnlyFlyCommand(args) {
+  if (isReadOnlyFlyCommand(args)) return;
+  const command = ['fly', ...(Array.isArray(args) ? args : [])].join(' ');
+  throw new Error(
+    `refusing to run \`${command}\`: the right-sizing tool may only run read-only fly commands ` +
+      `(${READ_ONLY_FLY_COMMANDS.join(', ')})`,
+  );
+}
+
+/**
  * Run a read-only `fly` command and parse its JSON output.
  *
  * The capture only ever runs read-only commands (`apps list`,
- * `machines list`, `ips list`). Nothing here mutates the provider.
+ * `machines list`, `ips list`), and that is now ENFORCED rather than
+ * asserted: `assertReadOnlyFlyCommand` refuses anything else before the
+ * process starts.
  *
- * @param {string[]} args
+ * @param {string[]} args the fly arguments, without the `fly` binary
+ * @param {Function} [exec] the process runner, injected by tests
  * @returns {unknown} the parsed JSON output
  */
-export function runFlyJson(args) {
+export function runFlyJson(args, exec = execFileSync) {
+  assertReadOnlyFlyCommand(args);
   const command = ['fly', ...args].join(' ');
   let stdout;
   try {
-    stdout = execFileSync('fly', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    stdout = exec('fly', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   } catch (error) {
     const stderr = String(error?.stderr ?? '').trim();
     throw new Error(`\`${command}\` failed: ${stderr || error?.message || 'unknown error'}`);

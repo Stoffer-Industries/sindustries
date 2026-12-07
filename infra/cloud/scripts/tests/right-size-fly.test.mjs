@@ -33,6 +33,8 @@ import { describe, it } from 'node:test';
 
 import {
   DEFAULT_MAX_EVIDENCE_AGE_MS,
+  READ_ONLY_FLY_COMMANDS,
+  assertReadOnlyFlyCommand,
   buildCandidateConfig,
   buildFlyInventoryCapture,
   buildInventory,
@@ -44,6 +46,7 @@ import {
   computeConfirmationNonce,
   evaluatePreflight,
   findGitRoot,
+  isReadOnlyFlyCommand,
   main,
   parseArgs,
   planEgressDeallocation,
@@ -51,6 +54,7 @@ import {
   projectFlyAllocation,
   projectFlyMachine,
   resolveTopologyInput,
+  runFlyJson,
   writeCandidateConfig,
 } from '../right-size-fly.mjs';
 
@@ -1496,5 +1500,81 @@ describe('right-size-fly: the environment scope', () => {
     }
     assert.equal(code, 1);
     assert.ok(chunks.join('').includes('environment-implicit'));
+  });
+});
+
+describe('right-size-fly: the read-only fly guard', () => {
+  it('reads the three commands the capture needs', () => {
+    assert.deepEqual([...READ_ONLY_FLY_COMMANDS], ['apps list', 'machines list', 'ips list']);
+    assert.equal(isReadOnlyFlyCommand(['apps', 'list', '--json']), true);
+    assert.equal(isReadOnlyFlyCommand(['machines', 'list', '--app', 'x', '--json']), true);
+    assert.equal(isReadOnlyFlyCommand(['ips', 'list', '--app', 'x', '--json']), true);
+  });
+
+  it('refuses every fly command that could mutate the provider', () => {
+    const mutating = [
+      ['machines', 'delete', 'abc'],
+      ['machines', 'stop', 'abc'],
+      ['ips', 'release', 'abc'],
+      ['ips', 'allocate', '--app', 'x'],
+      ['apps', 'create', 'x'],
+      ['apps', 'destroy', 'x'],
+      ['deploy'],
+      ['scale', 'vm', '1'],
+      ['restart', 'app'],
+      ['destroy', 'app'],
+      ['secrets', 'set', 'K=V'],
+      ['apps'],
+    ];
+    for (const args of mutating) {
+      assert.equal(
+        isReadOnlyFlyCommand(args),
+        false,
+        `\`fly ${args.join(' ')}\` must not be treated as a read`,
+      );
+      assert.throws(
+        () => assertReadOnlyFlyCommand(args),
+        /refusing to run/,
+        `\`fly ${args.join(' ')}\` must be refused`,
+      );
+    }
+  });
+
+  it('does not start the process when it refuses the command', () => {
+    let calls = 0;
+    const exec = () => {
+      calls += 1;
+      return '[]';
+    };
+    assert.throws(() => runFlyJson(['machines', 'delete', 'abc'], exec), /refusing to run/);
+    assert.equal(calls, 0, 'a refused command must never reach the process');
+  });
+
+  it('runs a read-only command through the runner', () => {
+    let seen = null;
+    const exec = (binary, args) => {
+      seen = [binary, args];
+      return JSON.stringify([{ Name: 'app' }]);
+    };
+    const parsed = runFlyJson(['apps', 'list', '--json'], exec);
+    assert.deepEqual(seen, ['fly', ['apps', 'list', '--json']]);
+    assert.deepEqual(parsed, [{ Name: 'app' }]);
+  });
+
+  it('reaches the provider only through the guarded runner', () => {
+    const source = readFileSync(new URL('../right-size-fly.mjs', import.meta.url), 'utf8');
+    const runnerStart = source.indexOf('export function runFlyJson');
+    const runnerEnd = source.indexOf('\nexport ', runnerStart + 10);
+    assert.ok(runnerStart > 0 && runnerEnd > runnerStart, 'the guarded runner must be present');
+    const outside = source.slice(0, runnerStart) + source.slice(runnerEnd);
+    for (const forbidden of ['execFileSync(', 'execSync(', 'spawnSync(', 'spawn(', 'fork(']) {
+      assert.equal(
+        outside.includes(forbidden),
+        false,
+        `\`${forbidden}\` outside runFlyJson would reach the provider outside the guard`,
+      );
+    }
+    assert.equal(/\bfetch\s*\(/.test(source), false, 'the tool has no HTTP write path');
+    assert.equal(/method\s*:/.test(source), false, 'the tool has no HTTP request method');
   });
 });
