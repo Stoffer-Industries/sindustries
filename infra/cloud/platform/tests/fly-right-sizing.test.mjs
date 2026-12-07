@@ -51,6 +51,7 @@ import {
   redactEgressAllocation,
 } from '../fly-right-sizing.mjs';
 import {
+  buildBillingSummary,
   estimateMonthlyCost,
   evaluateFreePlanEligibility,
   priceEgressAllocations,
@@ -670,6 +671,89 @@ describe('fly-cost-model: the published prices', () => {
     assert.equal(eligibility.compute.status, 'ineligible');
     assert.equal(eligibility.compute.monthlyComputeUsd, 12.69);
     assert.ok(eligibility.compute.reasons.join(' ').includes('$5/month'));
+  });
+});
+
+describe('buildBillingSummary', () => {
+  const MACHINES = [
+    { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 256 },
+  ];
+
+  it('does not invent a billing period the API does not expose', () => {
+    const cost = estimateMonthlyCost({ machines: MACHINES, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines: MACHINES });
+    const billing = buildBillingSummary({ cost, eligibility });
+
+    assert.equal(billing.period, null);
+    assert.ok(billing.periodReason.includes('invoice'));
+  });
+
+  it('states that the monthly amount is a floor and not the bill', () => {
+    const cost = estimateMonthlyCost({ machines: MACHINES, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines: MACHINES });
+    const billing = buildBillingSummary({ cost, eligibility });
+
+    assert.equal(billing.beforeMonthly, 2.19);
+    assert.equal(billing.beforeMonthlyKind, 'floor');
+    assert.ok(billing.beforeMonthlyMeans.includes('could be read'));
+    assert.equal(billing.afterMonthly, null);
+    assert.ok(billing.afterMonthlyReason.includes('no change'));
+  });
+
+  it('does not answer the free-tier question for an account it could not read', () => {
+    const cost = estimateMonthlyCost({ machines: MACHINES, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines: MACHINES });
+    const billing = buildBillingSummary({ cost, eligibility });
+
+    assert.equal(eligibility.compute.status, 'eligible');
+    assert.equal(billing.freeTierStatus, 'unresolved');
+    assert.equal(billing.freeTierEligible, null);
+    assert.ok(billing.freeTierReasons.length > 0);
+  });
+
+  it('answers the free-tier question for an account the price table decided', () => {
+    const cost = estimateMonthlyCost({ machines: MACHINES, allocations: [{ type: 'egress_v4' }] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines: MACHINES });
+    const billing = buildBillingSummary({ cost, eligibility });
+
+    assert.equal(billing.freeTierStatus, 'ineligible');
+    assert.equal(billing.freeTierEligible, false);
+    assert.ok(billing.blockers.join(' ').includes('static egress'));
+  });
+
+  it('carries the extensions line with no price rather than a price of zero', () => {
+    const cost = estimateMonthlyCost({ machines: MACHINES, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines: MACHINES });
+    const billing = buildBillingSummary({ cost, eligibility });
+
+    assert.equal(billing.lines.compute.usd, 2.19);
+    assert.equal(billing.lines.extensions.status, 'unresolved');
+    assert.equal(billing.lines.extensions.usd, null);
+    assert.ok(billing.blockers.join(' ').includes('extensions'));
+  });
+
+  it('produces no amount and no verdict when there is no cost record at all', () => {
+    const billing = buildBillingSummary({});
+
+    assert.equal(billing.beforeMonthly, null);
+    assert.equal(billing.beforeMonthlyKind, 'unavailable');
+    assert.equal(billing.freeTierStatus, 'unresolved');
+    assert.equal(billing.freeTierEligible, null);
+    assert.ok(billing.freeTierReasons.length > 0);
+  });
+
+  it('refuses an evidence document that answers the free-tier question for an unread account', () => {
+    assert.throws(
+      () =>
+        assertRightSizingEvidence({
+          schemaVersion: EVIDENCE_SCHEMA_VERSION,
+          capturedAt: '2026-12-07T08:00:00Z',
+          organisation: 'sindustries-test',
+          apps: [],
+          billing: { freeTierStatus: 'unresolved', freeTierEligible: false },
+        }),
+      /free-tier question/,
+    );
   });
 });
 

@@ -72,6 +72,20 @@ export const FLY_PRICING_FACTS = Object.freeze({
 });
 
 /**
+ * A money value that is either a number or explicitly absent.
+ *
+ * A section that could not be read has NO amount. It does not have zero:
+ * zero is a price, and a price is a claim about what the organisation
+ * pays.
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function amountOrNull(value) {
+  return Number.isFinite(value) ? Number(value) : null;
+}
+
+/**
  * Round to cents. Money in a record is money that will be compared with an
  * invoice, so it is never left as a repeating decimal.
  *
@@ -442,5 +456,151 @@ export function evaluateFreePlanEligibility({ cost, machines, facts = FLY_PRICIN
       status: accountStatus,
       reasons: accountReasons,
     },
+  };
+}
+
+/**
+ * Build the BILLING SUMMARY of a right-sizing record.
+ *
+ * This is the section the approved design puts in the versioned evidence
+ * document: the period, the monthly amount before the change, the amount
+ * after it, whether the account can be free, and the blockers that
+ * decide it.
+ *
+ * It fails closed on every fact it could not read:
+ *
+ *   - the PERIOD is not read from the API. The Fly API does not expose
+ *     the billing period a price applies to — only the invoice says
+ *     which period it covers. A period derived from the capture time
+ *     would be a provider fact the repository invented.
+ *   - the monthly amount is a FLOOR, and says so. The sections the
+ *     provider does not expose are carried as lines with no price, and
+ *     `beforeMonthlyMeans` names them.
+ *   - the free-tier answer is the ACCOUNT answer, not the compute one.
+ *     An account whose cost sections could not be read is UNRESOLVED,
+ *     and an unresolved account has no yes/no answer: `freeTierEligible`
+ *     is null, because a bare `false` would claim the account was
+ *     checked and found ineligible — the same false fact as pricing an
+ *     unread section at zero.
+ *
+ * @param {object} input
+ * @param {object} [input.cost] the record from estimateMonthlyCost
+ * @param {object} [input.eligibility] the record from evaluateFreePlanEligibility
+ * @returns {object} the billing summary
+ */
+export function buildBillingSummary({ cost, eligibility } = {}) {
+  const accountStatus = String(eligibility?.account?.status ?? 'unresolved');
+  const accountReasons = (Array.isArray(eligibility?.account?.reasons) ? eligibility.account.reasons : [])
+    .filter((reason) => typeof reason === 'string' && reason.trim());
+
+  const freeTierEligible =
+    accountStatus === 'eligible' ? true : accountStatus === 'ineligible' ? false : null;
+
+  const egressStatus = String(cost?.egress?.status ?? 'unresolved');
+
+  /**
+   * One billing line.
+   *
+   * A line that could not be read carries NO AMOUNT. The cost record
+   * keeps the partial total of what was readable, but a line that says
+   * `$0.00` and `unresolved` in the same breath reads as a price: the
+   * reader sees the number and stops. An unresolved line has no number
+   * at all.
+   *
+   * @param {object} section a cost section
+   * @param {string} basis the basis of the section when it was read
+   * @returns {{ status: string, usd: number|null, basis: string }}
+   */
+  const line = (section, basis) => {
+    const status = String(section?.status ?? 'unresolved');
+    return {
+      status,
+      usd: status === 'unresolved' ? null : amountOrNull(section?.usd),
+      basis:
+        status === 'unresolved'
+          ? String(section?.reason ?? section?.basis ?? basis)
+          : basis,
+    };
+  };
+
+  const lines = {
+    compute: {
+      status: String(cost?.compute?.status ?? 'unresolved'),
+      usd:
+        String(cost?.compute?.status ?? 'unresolved') === 'unresolved'
+          ? null
+          : amountOrNull(cost?.compute?.usd),
+      basis:
+        String(cost?.compute?.status ?? 'unresolved') === 'unresolved'
+          ? String(
+              cost?.compute?.reason ??
+                'the price of at least one running Machine could not be read',
+            )
+          : 'the running Machines, priced at the published Machine prices',
+    },
+    egress: line(
+      cost?.egress,
+      'the static egress and dedicated address allocations, priced at the published address prices',
+    ),
+    extensions: line(
+      cost?.extensions,
+      'the extensions the account carries are billed at the provider list price',
+    ),
+    dataTransfer: line(cost?.dataTransfer, 'the data transfer volume could not be read'),
+    certificates: line(cost?.certificates, 'the certificate count could not be read'),
+    support: line(cost?.support, 'the organisation support plan could not be read'),
+  };
+
+  const blockers = [];
+  const staticEgress = (cost?.egress?.items ?? []).filter(
+    (item) => item?.type === 'egress_v4' || item?.type === 'egress_v6',
+  );
+  if (staticEgress.length > 0) {
+    blockers.push(
+      `${staticEgress.length} static egress IP(s) are billed outside the free-plan credit ($${cost.egress.usd}/month)`,
+    );
+  }
+  if (cost?.extensions?.status === 'unresolved') {
+    blockers.push(
+      'the Fly-managed extensions (Upstash) are billed outside the free-plan credit and their price could not be read',
+    );
+  }
+  if (cost?.support?.status === 'unresolved') {
+    blockers.push(
+      'the organisation support plan is not exposed by the API, so its charge could not be read',
+    );
+  }
+  if (egressStatus === 'unresolved') {
+    blockers.push(
+      String(cost?.egress?.reason ?? 'the egress allocations could not be read'),
+    );
+  }
+
+  const floor = amountOrNull(cost?.floorUsd);
+
+  return {
+    scope: 'the Fly organisation this record was read from',
+    period: null,
+    periodReason:
+      'the Fly API does not expose the billing period a price applies to; only the invoice says which period it covers',
+    beforeMonthly: floor,
+    beforeMonthlyKind: floor === null ? 'unavailable' : 'floor',
+    beforeMonthlyMeans: String(
+      cost?.floorMeans ??
+        'no cost record was read, so no monthly amount could be read',
+    ),
+    afterMonthly: null,
+    afterMonthlyReason:
+      'no change has been applied, so there is no after state to price; a projection is only made once the change and its rollback are recorded',
+    freeTierEligible,
+    freeTierStatus: accountStatus,
+    freeTierMeans:
+      'compute eligibility and account eligibility are different questions; this is the ACCOUNT answer, and an account whose cost sections could not be read has no yes/no answer at all',
+    freeTierReasons:
+      accountReasons.length > 0
+        ? accountReasons
+        : ['the eligibility record could not be read, so the account cannot be shown to be free'],
+    blockers,
+    lines,
   };
 }

@@ -86,6 +86,7 @@ import {
 import { buildEnvironmentFacts } from '../platform/platform-environment-facts.mjs';
 import { buildDeclaredTopology } from '../platform/fly-topology.mjs';
 import {
+  buildBillingSummary,
   estimateMonthlyCost,
   evaluateFreePlanEligibility,
   isStartedMachineState,
@@ -1073,7 +1074,105 @@ export function planEgressDeallocation({ evidence, appName, preflight, nonce, en
  * @param {object} input.topology { apps: { name: { processGroups: [...] } } }
  * @returns {object} the evidence document
  */
-export function buildInventory({ capture, topology }) {
+/**
+ * Project a capture into the shape the PRICE TABLE reads.
+ *
+ * The projection is shared by the evidence and the reconciliation on
+ * purpose. The two artifacts report the same organisation, so they must
+ * not price it twice from two projections that could drift: one would
+ * say a Machine costs $6.70 and the other $13.39, and neither would be
+ * wrong on its own terms.
+ *
+ * An app whose egress allocation list could not be read contributes an
+ * UNREAD marker rather than an empty list, because an unread list is
+ * not an empty one and an empty one prices egress at zero dollars.
+ *
+ * @param {object} capture the provider capture
+ * @returns {{ apps: Array<object>, machines: Array<object>, allocations: Array<object> }}
+ */
+export function projectCaptureForPricing(capture) {
+  const apps = [];
+  const machines = [];
+  const allocations = [];
+
+  for (const entry of Array.isArray(capture?.apps) ? capture.apps : []) {
+    const name = String(entry?.name ?? '');
+    const appMachines = [];
+
+    for (const raw of Array.isArray(entry?.machines) ? entry.machines : []) {
+      const guest = raw?.config?.guest ?? {};
+      const machine = {
+        id: String(raw?.id ?? ''),
+        app: name,
+        state: String(raw?.state ?? '').toLowerCase(),
+        cpuKind: guest.cpu_kind ? String(guest.cpu_kind) : null,
+        cpus: guest.cpus === undefined ? null : Number(guest.cpus),
+        memoryMb: Number(guest.memory_mb),
+      };
+      appMachines.push(machine);
+      machines.push(machine);
+    }
+
+    const egressRead = Array.isArray(entry?.egress?.allocations);
+    const appAllocations = egressRead
+      ? entry.egress.allocations.map((allocation) => ({ ...allocation, app: name }))
+      : null;
+    if (appAllocations) {
+      for (const allocation of appAllocations) allocations.push(allocation);
+    } else {
+      allocations.push({ app: name, unread: true });
+    }
+
+    apps.push({ name, machines: appMachines, allocations: appAllocations, egressRead });
+  }
+
+  return { apps, machines, allocations };
+}
+
+/**
+ * Price a capture and decide what the account can be.
+ *
+ * One place computes the cost, the eligibility and the billing summary,
+ * so the evidence document and the reconciliation record cannot disagree
+ * about what the organisation costs.
+ *
+ * @param {object} capture the provider capture
+ * @returns {object} the pricing projection, cost, eligibility and billing
+ */
+function priceCapture(capture) {
+  const projection = projectCaptureForPricing(capture);
+  const cost = estimateMonthlyCost({
+    machines: projection.machines,
+    allocations: projection.allocations,
+  });
+  const eligibility = evaluateFreePlanEligibility({
+    cost,
+    machines: projection.machines,
+  });
+  return {
+    ...projection,
+    cost,
+    eligibility,
+    billing: buildBillingSummary({ cost, eligibility }),
+  };
+}
+
+/**
+ * Build the inventory (the versioned evidence document) from a capture.
+ *
+ * The document carries the BILLING summary the approved design puts in
+ * it, because a right-sizing artifact that says what the organisation
+ * looks like but not what it costs leaves the operator to price it by
+ * hand — and a hand-priced number is exactly the kind of number that
+ * gets compared with an invoice.
+ *
+ * @param {object} input
+ * @param {object} input.capture the provider capture
+ * @param {object} input.topology the declared topology
+ * @param {object} [input.pricing] a pre-computed pricing projection
+ * @returns {object} the evidence document
+ */
+export function buildInventory({ capture, topology, pricing = null }) {
   const apps = [];
   for (const entry of Array.isArray(capture?.apps) ? capture.apps : []) {
     const name = String(entry?.name ?? '');
@@ -1106,6 +1205,7 @@ export function buildInventory({ capture, topology }) {
     capturedAt: capture?.capturedAt ?? '',
     organisation: capture?.organisation ?? '',
     apps,
+    billing: (pricing ?? priceCapture(capture)).billing,
   });
 }
 
@@ -1139,7 +1239,8 @@ export function buildInventory({ capture, topology }) {
  * @returns {object} the reconciliation record
  */
 export function buildReconciliation({ capture, topology, topologySource = null, generatedAt = '' } = {}) {
-  const evidence = buildInventory({ capture, topology });
+  const pricing = priceCapture(capture);
+  const evidence = buildInventory({ capture, topology, pricing });
   const classifications = new Map();
   const processGroups = new Map();
   for (const app of evidence.apps ?? []) {
@@ -1150,45 +1251,31 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
   }
 
   const apps = [];
-  const allMachines = [];
-  const allAllocations = [];
+  const allMachines = pricing.machines;
+  const allAllocations = pricing.allocations;
   const unreadEgressApps = [];
   let readAllocationCount = 0;
 
-  for (const entry of Array.isArray(capture?.apps) ? capture.apps : []) {
-    const name = String(entry?.name ?? '');
+  for (const entry of pricing.apps) {
+    const name = entry.name;
     const declared = topology?.apps && Object.hasOwn(topology.apps, name);
     const declaration = declared ? topology.apps[name] : null;
     const declaredGroups = Array.isArray(declaration?.processGroups) ? declaration.processGroups : [];
 
-    const machines = (Array.isArray(entry?.machines) ? entry.machines : []).map((raw) => {
-      const guest = raw?.config?.guest ?? {};
-      const machine = {
-        id: String(raw?.id ?? ''),
-        app: name,
-        state: String(raw?.state ?? '').toLowerCase(),
-        cpuKind: guest.cpu_kind ? String(guest.cpu_kind) : null,
-        cpus: guest.cpus === undefined ? null : Number(guest.cpus),
-        memoryMb: Number(guest.memory_mb),
-        processGroup: processGroups.get(String(raw?.id ?? '')) ?? null,
-        classification: classifications.get(String(raw?.id ?? '')) ?? 'unknown',
-      };
-      allMachines.push(machine);
-      return machine;
-    });
+    const machines = entry.machines.map((machine) => ({
+      ...machine,
+      processGroup: processGroups.get(String(machine.id)) ?? null,
+      classification: classifications.get(String(machine.id)) ?? 'unknown',
+    }));
 
-    const egressRead = Array.isArray(entry?.egress?.allocations);
-    const allocations = egressRead ? entry.egress.allocations : [];
+    const egressRead = entry.egressRead;
+    const allocations = egressRead ? entry.allocations : [];
     if (egressRead) {
-      for (const allocation of allocations) {
-        allAllocations.push({ ...allocation, app: name });
-      }
       readAllocationCount += allocations.length;
     } else {
       // The capture carries no readable allocation list for this app, so
       // its egress cost is UNKNOWN — not zero. The marker keeps the
       // section unresolved instead of pricing it at $0.
-      allAllocations.push({ app: name, unread: true });
       unreadEgressApps.push(name);
     }
 
@@ -1288,6 +1375,7 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
     },
     cost,
     eligibility,
+    billing: pricing.billing,
     notes: [
       'the estimate is a floor: extensions, data transfer, certificates, the support plan and the rootfs size of a stopped Machine are named as unresolved in `cost`',
       'the eligibility verdict is computed against the free-tier allowance; the plan the organisation is actually on is not exposed by the API',

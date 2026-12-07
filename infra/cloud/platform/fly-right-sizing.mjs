@@ -602,6 +602,22 @@ export function assertRightSizingEvidence(evidence) {
 
   assertNoRawAddress(evidence, 'right-sizing evidence');
 
+  // A billing section that answers the free-tier question for an account
+  // whose cost sections could not be read is a false fact: it claims the
+  // account was checked and found ineligible when it was never read.
+  const billing = evidence.billing;
+  if (billing && typeof billing === 'object') {
+    if (
+      billing.freeTierStatus === 'unresolved' &&
+      billing.freeTierEligible !== null &&
+      billing.freeTierEligible !== undefined
+    ) {
+      throw new Error(
+        'right-sizing evidence answers the free-tier question for an account whose cost sections could not be read',
+      );
+    }
+  }
+
   for (const app of Array.isArray(evidence.apps) ? evidence.apps : []) {
     for (const machine of Array.isArray(app?.machines) ? app.machines : []) {
       if (machine?.classification === MACHINE_CLASSIFICATION.DECLARED_RUNTIME && machine?.removable) {

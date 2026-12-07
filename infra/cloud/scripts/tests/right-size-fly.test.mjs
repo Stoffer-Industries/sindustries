@@ -1211,6 +1211,54 @@ describe('right-size-fly: the reconciliation', () => {
     assert.equal(record.cost.floorUsd, 12.69);
   });
 
+  it('carries the billing summary in the evidence document and in the reconciliation, and they agree', () => {
+    const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY, generatedAt: NOW.toISOString() });
+    const evidence = buildInventory({ capture: CAPTURE, topology: TOPOLOGY });
+
+    assert.ok(evidence.billing);
+    assert.deepEqual(evidence.billing, record.billing);
+    assert.equal(record.billing.freeTierStatus, 'ineligible');
+    assert.equal(record.billing.freeTierEligible, false);
+    assert.equal(record.billing.beforeMonthly, 16.29);
+    assert.equal(record.billing.beforeMonthlyKind, 'floor');
+    assert.equal(record.billing.lines.compute.usd, 12.69);
+    assert.equal(record.billing.lines.egress.usd, 3.6);
+    assert.equal(record.billing.period, null);
+    assert.equal(record.billing.afterMonthly, null);
+  });
+
+  it('does not answer the free-tier question for an account whose egress was not read', () => {
+    const capture = {
+      ...CAPTURE,
+      apps: [
+        {
+          name: 'platform-production',
+          machines: [
+            {
+              id: 'm-1',
+              app: 'platform-production',
+              state: 'started',
+              config: { guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 256 } },
+            },
+          ],
+        },
+      ],
+    };
+    const topology = {
+      apps: {
+        'platform-production': { processGroups: [{ name: 'platform', memoryMb: 256 }] },
+      },
+    };
+    const record = buildReconciliation({ capture, topology });
+
+    assert.equal(record.cost.compute.usd, 2.19);
+    assert.equal(record.billing.lines.egress.status, 'unresolved');
+    assert.equal(record.billing.lines.egress.usd, null);
+    assert.equal(record.billing.freeTierStatus, 'unresolved');
+    assert.equal(record.billing.freeTierEligible, null);
+    assert.ok(record.billing.blockers.join(' ').includes('unread'));
+  });
+
   it('reports the stopped Machine of a declared app as rollback material, not as a candidate', () => {
     const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY });
     const differences = record.apps[0].differences.join(' ');
