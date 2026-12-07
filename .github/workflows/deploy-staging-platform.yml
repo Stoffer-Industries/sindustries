@@ -1,11 +1,30 @@
-# GitHub Actions: deploy the consolidated Fly staging platform.
+# GitHub Actions: deploy the consolidated Fly staging platform, on demand.
 #
-# Task 219fb673. One workflow, one Fly app, one Machine, four processes.
+# Task 219fb673 (original consolidation). Task 39b79a40 (2026-12) made
+# staging on-demand: this workflow no longer runs on every push to main.
+# An operator dispatches it explicitly (Actions tab, or `gh workflow run
+# deploy-staging-platform.yml`) to deploy and smoke-test a change before
+# an intentional validation window; see docs/runbooks/staging-on-demand.md
+# for the full lifecycle (this workflow only deploys — it does not run the
+# validation suite itself, see deploy-staging-platform.yml's sibling
+# cloud-staging-validate.yml for that).
 #
 # This is the deploy surface for `sindustries-platform-staging`, the
 # consolidated app that carries tasks-api, budget-api, content-scheduler-api
 # and auto-post-worker (see infra/cloud/fly/platform.fly.toml and
 # docs/specs/fly-staging-service-consolidation-tech-design.md).
+#
+# ZERO FLOOR
+# ----------
+# Staging renders with `http_service.min_machines_running = 0`
+# (infra/cloud/fly/platform.staging.overlay.toml), unlike the shared/
+# production floor of 1. This workflow is one of the two writers of that
+# fact in practice: it deploys the rendered staging config (so a deploy
+# always lands with the floor the overlay specifies) and, in an always-run
+# cleanup step, stops every Machine it just started. A deploy therefore
+# never leaves staging running outside its own smoke-check window — the
+# platform goes back to stopped the moment this run ends, whether the
+# steps above it passed or failed.
 #
 # PROVISIONING
 # -------------
@@ -18,33 +37,19 @@
 # readable in the staging GitHub environment, because that is where they
 # were written.
 #
-# Before this, the app was created out of band by hand and the CI guard
-# checked only that the app EXISTED — so an app created without its
-# secrets was deployable, and the supervisor refused to start with
-# "refusing to start: missing app-level secrets". Provisioning now happens
-# in one step: the app is created if it is absent and the secrets are
-# registered with it, so the app is never deployable without them.
+# The deploy opt-in is checked BEFORE provisioning (not after): a secret
+# write via `flyctl secrets set` restarts the app's Machines, so a
+# disabled/accidental dispatch must not be able to write secrets or
+# restart anything. Checking the gate first means a dispatch with
+# STAGING_PLATFORM_DEPLOY_ENABLED unset touches neither secrets nor
+# Machines — it just reports why it skipped.
 #
-# Two transition-era safeguards remain, but the facts behind them changed
-# after the 2026-11-07 cutover:
-#
-#   1. DEPLOY_OPT_IN — the deploy itself is off until the staging
-#      environment variable STAGING_PLATFORM_DEPLOY_ENABLED is "true".
-#      Its original purpose was to prevent the platform's auto-post worker
-#      and the retired per-service worker from consuming the same BullMQ
-#      queue during cutover. Task 219fb673 destroyed the four per-service
-#      staging apps before the platform was deployed, so the platform's
-#      worker is now the only consumer. The opt-in remains as a deliberate
-#      deployment control on every staging deploy. The operator path
-#      (infra/cloud/bin/deploy platform) is gated by the same variable, so
-#      it cannot be bypassed.
-#
-#   2. STABLE DNS — the three stable staging hostnames now resolve and
-#      serve the consolidated platform (task 5cb4a8fe). The smoke check
-#      still verifies the services through the provider hostname's
-#      path-prefix routes, then reports the stable hostname separately. A
-#      stable-hostname miss remains advisory rather than blocking the
-#      deploy, while the provider path-route check remains mandatory.
+# STABLE DNS — the three stable staging hostnames resolve and serve the
+# consolidated platform (task 5cb4a8fe). The smoke check still verifies
+# the services through the provider hostname's path-prefix routes, then
+# reports the stable hostname separately. A stable-hostname miss remains
+# advisory rather than blocking the deploy, while the provider path-route
+# check remains mandatory.
 #
 # Quinn-owned: FLY_API_TOKEN must be registered once as a repo secret.
 # Rowan references it by name only — no value is hardcoded in this file.
@@ -52,11 +57,16 @@
 name: Deploy platform (Fly.io staging)
 
 on:
-  workflow_call:
+  workflow_dispatch:
 
+# Shared with cloud-staging-validate.yml: one workflow stopping the
+# platform must never race another workflow validating it or starting it
+# again. `cancel-in-progress: false` queues a concurrent run instead of
+# killing one mid-cleanup, which could leave a Machine running with no
+# step left to stop it.
 concurrency:
-  group: deploy-platform-staging-${{ github.ref }}
-  cancel-in-progress: true
+  group: staging-platform-lifecycle
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -64,7 +74,13 @@ permissions:
 env:
   NODE_VERSION: '22'
   FLY_APP: sindustries-platform-staging
-  FLY_CONFIG: infra/cloud/fly/platform.fly.toml
+  # The shared config is the topology; the overlay is the staging-owned
+  # floor (min_machines_running = 0); the rendered file is what actually
+  # gets deployed. Mirrors deploy-production-platform.yml's three-env-var
+  # shape so the two workflows read the same way.
+  FLY_CONFIG_SHARED: infra/cloud/fly/platform.fly.toml
+  FLY_CONFIG_OVERLAY: infra/cloud/fly/platform.staging.overlay.toml
+  FLY_CONFIG_RENDERED: infra/cloud/fly/platform.staging.fly.toml
   # The provider hostname the platform answers on. The stable hostnames are
   # live too (task 5cb4a8fe created the records), so the provider URL is the
   # documented fallback and the path-prefix proof path, not the only route.
@@ -99,10 +115,35 @@ jobs:
         with:
           version: 0.4.102
 
+      # Guard — explicit staging deploy opt-in, checked BEFORE any Fly
+      # mutation. The deploy stays off until STAGING_PLATFORM_DEPLOY_ENABLED
+      # is "true". Its original pre-cutover purpose was to prevent
+      # concurrent BullMQ consumers; the 2026-11-07 cutover destroyed the
+      # retired per-service apps, so the platform worker is now the only
+      # consumer. The opt-in remains as a deliberate control an operator
+      # sets before dispatching this workflow.
+      - name: Check whether the platform deploy is enabled
+        id: deploy
+        run: |
+          set -euo pipefail
+          if [ "${STAGING_PLATFORM_DEPLOY_ENABLED:-}" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Platform deploy enabled"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Platform deploy not enabled::Nothing was provisioned, no secret was written, and no Machine was touched. Set the staging environment variable STAGING_PLATFORM_DEPLOY_ENABLED=true to enable it, then dispatch this workflow again."
+          fi
+        env:
+          STAGING_PLATFORM_DEPLOY_ENABLED: ${{ vars.STAGING_PLATFORM_DEPLOY_ENABLED }}
+
       # Provisioning — creates the app when it is absent and registers the
       # nineteen app-level values from the staging environment. The values
       # are mapped in the script and handed to flyctl without being
       # printed; nothing here echoes a secret value.
+      # fifteen app-level secrets from the staging environment. Gated on
+      # the same opt-in as the deploy: a disabled dispatch must not write
+      # secrets or restart Machines (see the file header).
+      #
       # The database sources are the WRITE-CAPABLE staging DSNs. The
       # database drill's *_SOURCE_DSN secrets are read-only by contract
       # (they exist so the drill can dump a source database) and are NOT
@@ -133,6 +174,7 @@ jobs:
       # the health-gated write. The contract is asserted by
       # infra/cloud/platform/tests/platform-provision-order.test.mjs.
       - name: Provision the platform app and its secrets
+        if: steps.deploy.outputs.enabled == 'true'
         working-directory: .
         run: |
           set -euo pipefail
@@ -157,29 +199,24 @@ jobs:
           TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN: ${{ secrets.TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN }}
           CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN: ${{ secrets.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN }}
 
-      # Guard 1 — explicit staging deploy opt-in. The deploy stays off
-      # until STAGING_PLATFORM_DEPLOY_ENABLED is "true". Its original
-      # pre-cutover purpose was to prevent concurrent BullMQ consumers;
-      # the 2026-11-07 cutover destroyed the retired per-service apps, so
-      # the platform worker is now the only consumer.
-      - name: Check whether the platform deploy is enabled
-        id: deploy
+      # Render the effective staging config from the shared config and the
+      # staging overlay (the zero floor). The renderer refuses any key or
+      # table the overlay does not own, so the overlay cannot fork the
+      # platform topology.
+      - name: Render the staging Fly config
+        if: steps.deploy.outputs.enabled == 'true'
         run: |
           set -euo pipefail
-          if [ "${STAGING_PLATFORM_DEPLOY_ENABLED:-}" = "true" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "Platform deploy enabled"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Platform deploy not enabled::The platform app is provisioned and its secrets are registered, but the deploy is SKIPPED. Set the staging environment variable STAGING_PLATFORM_DEPLOY_ENABLED=true to enable it. Staging now runs only the consolidated platform app; the original pre-cutover queue-contention concern was discharged when the retired per-service apps were destroyed on 2026-11-07."
-          fi
-        env:
-          STAGING_PLATFORM_DEPLOY_ENABLED: ${{ vars.STAGING_PLATFORM_DEPLOY_ENABLED }}
+          node infra/cloud/platform/render-fly-config.mjs \
+            --shared "$FLY_CONFIG_SHARED" \
+            --overlay "$FLY_CONFIG_OVERLAY" \
+            --out "$FLY_CONFIG_RENDERED" \
+            --environment staging
 
       - name: Validate fly.toml
         if: steps.deploy.outputs.enabled == 'true'
         working-directory: .
-        run: flyctl config validate --config ${{ env.FLY_CONFIG }}
+        run: flyctl config validate --config "$FLY_CONFIG_RENDERED"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
@@ -219,7 +256,7 @@ jobs:
       - name: Deploy (canary)
         if: steps.deploy.outputs.enabled == 'true'
         working-directory: .
-        run: flyctl deploy --config ${{ env.FLY_CONFIG }} --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=${{ github.sha }}
+        run: flyctl deploy --config "$FLY_CONFIG_RENDERED" --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=${{ github.sha }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
@@ -293,5 +330,78 @@ jobs:
           done
           echo "::error::Auto-post worker startup log not observed within 60s. Check fly logs --app $FLY_APP"
           exit 1
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      # Cleanup — ALWAYS runs, deploy-enabled or not, pass or fail. AC1/AC3
+      # require staging to go back to stopped: a deploy that left a
+      # Machine running after its own smoke checks would recreate the
+      # always-on cost this task removes. Scoped to $FLY_APP only — the
+      # staging platform app, never a production name — so this step
+      # cannot be the thing that stops a production Machine (see the
+      # staging-on-demand-production-guard test).
+      - name: Stop every platform Machine
+        if: always()
+        run: |
+          set -uo pipefail
+          if ! command -v flyctl >/dev/null 2>&1; then
+            echo "flyctl not installed; nothing to stop"
+            exit 0
+          fi
+          ids="$(flyctl machines list --app "$FLY_APP" --json 2>/dev/null | node -e '
+            let data = "";
+            process.stdin.on("data", (chunk) => { data += chunk; });
+            process.stdin.on("end", () => {
+              try {
+                const machines = JSON.parse(data || "[]");
+                for (const m of machines) if (m && m.id) console.log(m.id);
+              } catch { /* no machines list to parse: nothing to stop */ }
+            });
+          ')"
+          if [ -z "${ids:-}" ]; then
+            echo "No machines found for $FLY_APP (already stopped, or none provisioned)"
+            exit 0
+          fi
+          status=0
+          while IFS= read -r id; do
+            [ -z "$id" ] && continue
+            echo "Stopping machine $id on $FLY_APP"
+            if ! flyctl machine stop "$id" --app "$FLY_APP"; then
+              echo "::error::Failed to stop machine $id on $FLY_APP"
+              status=1
+            fi
+          done <<<"$ids"
+          exit "$status"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      # Summary — commit, opt-in state, checks, cleanup, and the final
+      # machine states an operator (or the next workflow run) needs
+      # without opening the logs.
+      - name: Summarize the run
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            echo "### Staging platform deploy summary"
+            echo "- Commit: ${{ github.sha }}"
+            echo "- Started: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Deploy opt-in (STAGING_PLATFORM_DEPLOY_ENABLED): ${{ steps.deploy.outputs.enabled || 'unknown' }}"
+            echo "- Deploy step result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if command -v flyctl >/dev/null 2>&1; then
+            echo '- Final machine states:' >> "$GITHUB_STEP_SUMMARY"
+            flyctl machines list --app "$FLY_APP" --json 2>/dev/null | node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => { data += chunk; });
+              process.stdin.on("end", () => {
+                try {
+                  const machines = JSON.parse(data || "[]");
+                  if (machines.length === 0) { console.log("  (no machines)"); return; }
+                  for (const m of machines) console.log(`  - ${m.id}: ${m.state}`);
+                } catch { console.log("  (could not read machine states)"); }
+              });
+            ' >> "$GITHUB_STEP_SUMMARY" || true
+          fi
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

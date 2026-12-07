@@ -276,6 +276,35 @@ FLY_STATUS_JSON="$(cat "$TMP/platform-legacy-shape.json")" FLY_API_TOKEN=stub FL
 assert_eq "legacy shape exit code" "0" "$?"
 python3 -c 'import json,pathlib; data=json.loads(pathlib.Path("'$TMP'/out.json").read_text()); assert data[0]["expectedProcessTypePresent"]==True; assert data[0]["degraded"]==False'
 
+# Task 39b79a40 (staging on-demand): a Machine that exists but is
+# reported "stopped" (not "started") is the EXPECTED steady state, not
+# a degraded one, and reading the public /__status endpoint must be
+# skipped entirely — auto_start_machines=true means that GET would wake
+# the very Machine the zero floor is meant to keep stopped.
+emit_status_json platform-stopped '{"Name":"sindustries-platform-staging","Status":"running","Deployed":true,"Release":{"Version":46},"ProcessTypes":[{"Type":"platform"}],"Machines":[{"ID":"m9","Region":"syd","State":"stopped","Name":"platform"}],"Services":[{"Protocol":"TCP","Port":8080,"Ports":[{"Type":"platform"}]}]}'
+
+echo "test: a stopped machine is reported as the on-demand expected state, not degraded"
+reset_log
+FLY_STATUS_JSON="$(cat "$TMP/platform-stopped.json")" FLY_API_TOKEN=stub FLY_LOG="$TMP/fly.log" PATH="$TMP/bin:$PATH" "$SCRIPT" --json tasks-api >"$TMP/out.json"
+assert_eq "stopped machine exit code" "0" "$?"
+python3 -c 'import json,pathlib; data=json.loads(pathlib.Path("'$TMP'/out.json").read_text()); row=data[0]; assert row["degraded"]==False, row; assert row["child"]["state"]=="not running — platform stopped", row; assert row["childHealthy"] is None, row; assert row["machineCount"]==1, row'
+
+echo "test: a stopped platform is never probed through its public /__status endpoint"
+reset_log
+FLY_STATUS_JSON="$(cat "$TMP/platform-stopped.json")" FLY_API_TOKEN=stub FLY_LOG="$TMP/fly.log" PATH="$TMP/bin:$PATH" "$SCRIPT" --json tasks-api >"$TMP/out.json"
+assert_eq "stopped machine (no curl) exit code" "0" "$?"
+if grep -q "INVOKED: curl" "$TMP/fly.log"; then
+  echo "FAIL: expected the public /__status endpoint NOT to be read while stopped (it would wake the Machine)" >&2
+  cat "$TMP/fly.log" >&2
+  exit 1
+fi
+
+echo "test: the platform alias reports 'stopped (expected: on-demand)' when no machine is started"
+reset_log
+FLY_STATUS_JSON="$(cat "$TMP/platform-stopped.json")" FLY_API_TOKEN=stub FLY_LOG="$TMP/fly.log" PATH="$TMP/bin:$PATH" "$SCRIPT" --json >"$TMP/out.json"
+assert_eq "platform alias stopped exit code" "0" "$?"
+python3 -c 'import json,pathlib; data=json.loads(pathlib.Path("'$TMP'/out.json").read_text()); row=data[0]; assert row["degraded"]==False, row; assert row["child"]["state"]=="stopped (expected: on-demand)", row'
+
 echo "test: an unreadable supervisor payload is unknown, not healthy"
 reset_log
 set +e

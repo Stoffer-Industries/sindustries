@@ -121,17 +121,25 @@ kill_timeout = '30s'
   force_https = true
   auto_stop_machines = 'stop'
   auto_start_machines = true
-  # NOT 0. The auto-post worker is queue-bound: it has no HTTP listener and
-  # no route, so nothing generates traffic for it at 3am. With
-  # min_machines_running = 0 the whole platform — worker included — scales to
-  # zero when the three HTTP surfaces are idle, and queued auto-posts sit
-  # unprocessed until some unrelated request auto-starts the Machine. The
-  # old per-service worker app had no [http_service] at all, so Fly never
-  # auto-stopped it and the consumer ran around the clock. One Machine
-  # running keeps that guarantee; the cost model in
-  # docs/systems/cloud-platform.md records the trade.
+  # The SHARED floor is 1, and that is the value PRODUCTION keeps: the
+  # auto-post worker is queue-bound, so it has no HTTP listener and no
+  # route, and nothing generates traffic for it at 3am. With a floor of 0
+  # the whole platform — worker included — scales to zero when the three
+  # HTTP surfaces are idle, and queued auto-posts sit unprocessed until
+  # some unrelated request auto-starts the Machine. The old per-service
+  # worker app had no [http_service] at all, so Fly never auto-stopped it
+  # and the consumer ran around the clock. One Machine running keeps that
+  # guarantee; the cost model in docs/systems/cloud-platform.md records the
+  # trade.
   # Precedent: infra/cloud/observability/health-probe/fly.toml uses the same
   # value for the same reason.
+  #
+  # STAGING overrides this to 0 through
+  # infra/cloud/fly/platform.staging.overlay.toml: staging has no traffic
+  # that justifies a permanent Machine, so it runs only inside an explicit
+  # validation window (docs/runbooks/staging-on-demand.md). The cost of
+  # that choice is recorded rather than hidden — with the floor at 0,
+  # staging auto-post queues cannot drain while the platform is stopped.
   min_machines_running = 1
   processes = ['platform']
 

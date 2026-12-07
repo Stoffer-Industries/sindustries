@@ -16,14 +16,16 @@
  *
  *   infra/cloud/fly/platform.fly.toml                                  (shared, default)
  *   infra/cloud/fly/platform.production.overlay.toml                   (environment-owned)
+ *   infra/cloud/fly/platform.staging.overlay.toml                      (environment-owned)
  *   -> infra/cloud/fly/build/platform.production.fly.toml              (effective)
  *
  * The overlay is deliberately narrow. An overlay may set the top-level
- * `app` key and keys inside the `[env]` table, and nothing else. That
- * restriction is enforced here rather than trusted, so an overlay can
- * never smuggle in a second source of truth for the topology (a second
- * `[processes]` table, a different build context, a different release
- * command) and quietly fork the platform.
+ * `app` key, keys inside the `[env]` table, the `[[vm]]` memory size and
+ * the `[http_service]` Machine floor, and nothing else. That restriction
+ * is enforced here rather than trusted, so an overlay can never smuggle in
+ * a second source of truth for the topology (a second `[processes]` table,
+ * a different build context, a different release command) and quietly fork
+ * the platform.
  *
  * The `[env]` allow-list is KEY-level, not table-level: the overlay may
  * set only the environment-owned values (the platform environment id, the
@@ -31,6 +33,16 @@
  * shared config already defines. A table-level allow-list would have let
  * an overlay set `NODE_ENV` or a new variable — the same class of fork
  * the table allow-list exists to prevent.
+ *
+ * The two numeric escape hatches are narrow on purpose. The VM SIZE
+ * (`[[vm]]` memory) and the Machine FLOOR
+ * (`[http_service].min_machines_running`) are the two values that are
+ * genuinely per-environment: production carries a tested memory size and
+ * an always-on floor, staging carries the shared size and a zero floor.
+ * Both are ONE key (or one key pair), both must be a value the shared
+ * config already owns, and both fail closed on a shape the renderer does
+ * not recognise. Everything else about the machine — the CPU shape, the
+ * process groups, the ports — stays in the shared file.
  *
  * The app name in the overlay is BOUND TO THE MANIFEST: when the
  * environment is known, the overlay's `app` must name the app that its
@@ -64,8 +76,27 @@ import { pathToFileURL } from 'node:url';
 import { getPlatformEnvironment } from './platform-environments.mjs';
 import { expectedAppForSharedConfig } from './platform-environment-facts.mjs';
 
-/** Tables an overlay may contribute to. */
-const ALLOWED_OVERLAY_TABLES = new Set(['env']);
+/**
+ * Tables an overlay may contribute to.
+ *
+ * `[http_service]` is allowed for exactly one key: the Fly Machine floor
+ * (`min_machines_running`). The floor is a COST POLICY that legitimately
+ * differs per environment - staging is on-demand, production stays
+ * always-on - so it cannot live in the shared config, but it also must
+ * not become a second source of truth for the topology. One key, one
+ * integer, one table: the narrowest surface that carries the policy.
+ */
+const ALLOWED_OVERLAY_TABLES = new Set(['env', 'http_service']);
+
+/**
+ * The `[http_service]` keys an overlay may set.
+ *
+ * Only the Machine floor. Every other `http_service` key - the internal
+ * port, the force-HTTPS switch, the auto stop/start behaviour - is
+ * topology owned by the shared config, and an overlay that could change
+ * it would fork the app it is supposed to configure.
+ */
+const ALLOWED_OVERLAY_HTTP_SERVICE_KEYS = new Set(['min_machines_running']);
 
 /** Top-level keys an overlay may set (outside any table). */
 const ALLOWED_OVERLAY_KEYS = new Set(['app']);
@@ -121,38 +152,28 @@ const ALLOWED_OVERLAY_ENV_KEYS = new Set([
 const PLATFORM_ENVIRONMENT_ID_KEY = 'PLATFORM_ENVIRONMENT_ID';
 
 /**
- * Parse a single TOML assignment line.
- *
- * Only the shapes this repository actually uses are accepted: a bare key
- * and a single-quoted string value. Anything else is a caller error
- * rather than something to guess at.
- *
- * @param {string} line
- * @returns {{key: string, value: string}|null} null when the line is not
- *   an assignment (blank, comment, table header, or an unsupported shape)
- */
-function parseAssignment(line) {
-  const match = /^([A-Za-z0-9_-]+)\s*=\s*'([^']*)'\s*$/.exec(line);
-  if (!match) return null;
-  return { key: match[1], value: match[2] };
-}
-
-/**
  * Parse a single TOML assignment line into a SCALAR.
  *
- * `parseAssignment` accepts only the single-quoted string shape the
- * `[env]` table uses. The `[[vm]]` block also carries a bare integer
- * (`memory_mb = 512`), so this parser accepts both shapes and says
- * which one it saw.
+ * Two shapes are accepted, because two kinds of value in this
+ * repository are genuinely numeric: the `[[vm]]` memory size
+ * (`memory_mb = 512`) and the Machine floor
+ * (`min_machines_running = 0`). A quoted string is the shape every
+ * other value uses. Anything else is a caller error rather than
+ * something to guess at.
+ *
+ * The integer shape is CANONICAL decimal: a leading zero is rejected
+ * rather than silently normalised ('007' must not become 7), so a
+ * count written by hand is either exactly the count or an error.
  *
  * @param {string} line
  * @returns {{key: string, value: string|number, kind: 'string'|'integer'}|null}
- *   null when the line is not an assignment
+ *   null when the line is not an assignment (blank, comment, table
+ *   header, or an unsupported shape)
  */
-function parseScalarAssignment(line) {
+function parseAssignment(line) {
   const string = /^([A-Za-z0-9_-]+)\s*=\s*'([^']*)'\s*$/.exec(line);
   if (string) return { key: string[1], value: string[2], kind: 'string' };
-  const integer = /^([A-Za-z0-9_-]+)\s*=\s*(\d+)\s*$/.exec(line);
+  const integer = /^([A-Za-z0-9_-]+)\s*=\s*(0|[1-9][0-9]*)\s*$/.exec(line);
   if (integer) return { key: integer[1], value: Number(integer[2]), kind: 'integer' };
   return null;
 }
@@ -229,12 +250,13 @@ function resolveVmMemory(vm) {
  * Parse an overlay file into the environment-owned values it may set.
  *
  * @param {string} text
- * @returns {{app: string|null, env: Record<string, string>}}
+ * @returns {{app: string|null, env: Record<string, string>, vm: object|null,
+ *   httpService: Record<string, number>}}
  * @throws {Error} when the overlay contains a key or table this renderer
  *   is not allowed to set
  */
 export function parseOverlay(text) {
-  const overlay = { app: null, env: {}, vm: null };
+  const overlay = { app: null, env: {}, vm: null, httpService: {} };
   let table = null;
   let vmBlock = false;
 
@@ -280,7 +302,7 @@ export function parseOverlay(text) {
     }
 
     if (vmBlock) {
-      const scalar = parseScalarAssignment(line);
+      const scalar = parseAssignment(line);
       if (!scalar) {
         throw new Error(
           `overlay contains an unsupported line: ${rawLine.trim()} — the [[vm]] block may set ` +
@@ -316,7 +338,8 @@ export function parseOverlay(text) {
     if (!assignment) {
       throw new Error(
         `overlay contains an unsupported line: ${rawLine.trim()} — only ` +
-          "top-level `app`, single-quoted [env] values and a [[vm]] memory are supported",
+          "top-level `app`, single-quoted [env] values, a [[vm]] memory and a " +
+          'bare integer `min_machines_running` are supported',
       );
     }
 
@@ -327,23 +350,71 @@ export function parseOverlay(text) {
             `${[...ALLOWED_OVERLAY_KEYS].map((k) => `\`${k}\``).join(' and ')} may be overridden`,
         );
       }
+      if (assignment.kind === 'integer') {
+        throw new Error(
+          `overlay may not set the top-level key \`${assignment.key}\` to a number — ` +
+            'the app name is a string',
+        );
+      }
+      if (overlay.app !== null) {
+        throw new Error(
+          'overlay sets the top-level key `app` more than once — an overlay may set it once',
+        );
+      }
       overlay.app = assignment.value;
       continue;
     }
 
-    if (
-      assignment.key !== PLATFORM_ENVIRONMENT_ID_KEY &&
-      !ALLOWED_OVERLAY_ENV_KEYS.has(assignment.key)
-    ) {
-      throw new Error(
-        `overlay may not set the [env] key \`${assignment.key}\` — an overlay may set only ` +
-          `${[...ALLOWED_OVERLAY_ENV_KEYS, PLATFORM_ENVIRONMENT_ID_KEY]
-            .map((k) => `\`${k}\``)
-            .join(', ')}; every other [env] value belongs to the shared config`,
-      );
+    if (table === 'env') {
+      if (assignment.kind === 'integer') {
+        throw new Error(
+          `overlay may not set the [env] key \`${assignment.key}\` to a number — ` +
+            'every [env] value is a quoted string',
+        );
+      }
+      if (
+        assignment.key !== PLATFORM_ENVIRONMENT_ID_KEY &&
+        !ALLOWED_OVERLAY_ENV_KEYS.has(assignment.key)
+      ) {
+        throw new Error(
+          `overlay may not set the [env] key \`${assignment.key}\` — an overlay may set only ` +
+            `${[...ALLOWED_OVERLAY_ENV_KEYS, PLATFORM_ENVIRONMENT_ID_KEY]
+              .map((k) => `\`${k}\``)
+              .join(', ')}; every other [env] value belongs to the shared config`,
+        );
+      }
+      if (Object.hasOwn(overlay.env, assignment.key)) {
+        throw new Error(
+          `overlay sets the [env] key \`${assignment.key}\` more than once — ` +
+            'an overlay may set each key once',
+        );
+      }
+      overlay.env[assignment.key] = assignment.value;
+      continue;
     }
 
-    overlay.env[assignment.key] = assignment.value;
+    // [http_service]: the Machine floor only.
+    if (!ALLOWED_OVERLAY_HTTP_SERVICE_KEYS.has(assignment.key)) {
+      throw new Error(
+        `overlay may not set the [http_service] key \`${assignment.key}\` — an overlay may set only ` +
+          `${[...ALLOWED_OVERLAY_HTTP_SERVICE_KEYS]
+            .map((k) => `\`${k}\``)
+            .join(', ')}; every other [http_service] value belongs to the shared config`,
+      );
+    }
+    if (assignment.kind !== 'integer') {
+      throw new Error(
+        `overlay may not set the [http_service] key \`${assignment.key}\` to a string — ` +
+          'the Machine floor is a count and must be a bare integer',
+      );
+    }
+    if (Object.hasOwn(overlay.httpService, assignment.key)) {
+      throw new Error(
+        `overlay sets the [http_service] key \`${assignment.key}\` more than once — ` +
+          'an overlay may set each key once',
+      );
+    }
+    overlay.httpService[assignment.key] = assignment.value;
   }
 
   if (overlay.vm !== null) overlay.vm = resolveVmMemory(overlay.vm);
@@ -365,6 +436,36 @@ export function mergeFlyConfig(sharedText, overlay) {
   let seenApp = false;
   let vmMemoryLines = 0;
   const emittedEnvKeys = new Set();
+  const emittedHttpServiceKeys = new Set();
+
+  // The [http_service] keys the SHARED config defines. An overlay may
+  // only set a key the shared config already owns: an overlay value for
+  // a key the shared config does not define would silently ADD a value
+  // to the rendered app.
+  const sharedHttpServiceKeys = new Set();
+  {
+    let sharedTable = null;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      const tableMatch = /^\[([^\]]+)\]$/.exec(line);
+      if (tableMatch) {
+        sharedTable = tableMatch[1];
+        continue;
+      }
+      if (sharedTable !== 'http_service' || !line || line.startsWith('#')) continue;
+      const assignment = parseAssignment(line);
+      if (assignment) sharedHttpServiceKeys.add(assignment.key);
+    }
+  }
+
+  for (const key of Object.keys(overlay.httpService ?? {})) {
+    if (!sharedHttpServiceKeys.has(key)) {
+      throw new Error(
+        `overlay sets the [http_service] key \`${key}\`, which the shared config does not define — ` +
+          'an overlay may only override a value the shared config already owns',
+      );
+    }
+  }
 
   // Locate the shared `[[vm]]` block. An overlay may override the VM
   // MEMORY, but only in a block that exists and is unambiguous: a shared
@@ -475,6 +576,21 @@ export function mergeFlyConfig(sharedText, overlay) {
     if (assignment && table === null && assignment.key === 'app') {
       seenApp = true;
       out.push(overlay.app === null ? line : `app = '${overlay.app}'`);
+      continue;
+    }
+
+    if (
+      assignment &&
+      table === 'http_service' &&
+      Object.hasOwn(overlay.httpService ?? {}, assignment.key)
+    ) {
+      // Keep the shared file's indentation so the rendered config reads
+      // like the file it came from rather than a machine rewrite. The
+      // value is a COUNT, so it renders bare - a quoted '0' is not a
+      // valid Fly Machine floor.
+      const indent = line.slice(0, line.length - line.trimStart().length);
+      out.push(`${indent}${assignment.key} = ${overlay.httpService[assignment.key]}`);
+      emittedHttpServiceKeys.add(assignment.key);
       continue;
     }
 
@@ -652,7 +768,7 @@ export function renderFlyConfig({
       ? parseOverlay(overlayText)
       : overlayPath
         ? parseOverlay(readFileSync(resolve(overlayPath), 'utf8'))
-        : { app: null, env: {}, vm: null };
+        : { app: null, env: {}, vm: null, httpService: {} };
 
   if (environment) {
     assertOverlayAppMatchesEnvironment(overlay.app, environment, sharedPath);
