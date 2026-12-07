@@ -207,6 +207,8 @@ means no nonce is issued.
 | `health-unreadable` | No health read was supplied, or the read contains no route | Supply a real health read. **A missing read is not a healthy read** |
 | `unhealthy-route` | A named route is not healthy | Fix or roll back before changing anything else |
 | `missing-rollback` | No rollback was recorded | Record the rollback first; a change that cannot be undone is not authorised |
+| `rollback-incomplete` | The rollback names no restore step, or it lacks the facts the restore needs (app / region / size for a Machine, allocations / allowlist change for an egress address) | Write the rollback as the recreate or reallocation it is — see §9 |
+| `rollback-mismatch` | The rollback restores a DIFFERENT object than the one being changed | A rollback for another object is worse than none: it looks like one |
 | `bulk-target-refused` | The target names more than one object | One exact object per change |
 | `preflight-refused` | The preflight did not pass | Clear the blockers above |
 | `environment-implicit` | No environment was named | Name the environment the change is made in — a change with no scope is refused |
@@ -347,6 +349,44 @@ declared apps.
 
 **A deleted Machine is gone.** That asymmetry is the reason `missing-rollback`
 is a hard blocker rather than a warning.
+
+### What a rollback record has to carry
+
+The preflight checks the rollback against the object it has to undo, so a
+record that only says "restore" is refused (`rollback-incomplete`) and a
+record for a different object is refused (`rollback-mismatch`).
+
+**A Machine deletion** — Fly cannot restore a deleted Machine, so the
+rollback is a RECREATE path and it has to carry the facts a recreate needs:
+
+```json
+{
+  "restore": "fly machine run --app <app> --region <region> --memory-mb <size>",
+  "app": "<the app the Machine belongs to>",
+  "machineId": "<the Machine being deleted>",
+  "region": "<the region it ran in>",
+  "memoryMb": 512
+}
+```
+
+The app, the Machine id and the size are cross-checked against the evidence:
+a rollback that recreates the Machine at another size, or in another app, is
+a different Machine and is refused.
+
+**An egress deallocation** — a reallocated address is a DIFFERENT address, so
+the allowlist has to change with it and the rollback carries that change:
+
+```json
+{
+  "restore": "fly ips allocate --app <app> --region <region>",
+  "app": "<the app whose allocation is deallocated>",
+  "fingerprints": ["<the allocation being deallocated>"],
+  "allowlistChange": "<how the external allowlist is updated>"
+}
+```
+
+The fingerprints are cross-checked against the app's allocations in the
+evidence, so a rollback cannot quietly reallocate something else.
 
 ---
 

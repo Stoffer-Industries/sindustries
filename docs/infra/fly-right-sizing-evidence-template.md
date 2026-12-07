@@ -42,7 +42,7 @@ change that was retained or rolled back.
 | **decision** | `<apply 1024 MB | retain 2048 MB | deallocate egress | no change>` and the reason `<one line>` |
 | **action** | `<exact command or provider call>` |
 | **postRead** | capture at `<ISO-8601>`, release `<release-id>`, restarts/OOMs `<counts>`, memory headroom `<observed>`, health `<route list>` |
-| **rollback** | `<exact command or provider call>` and where the rollback artefact lives `<path or "n/a — retained">` |
+| **rollback** | `<exact command or provider call>` and where the rollback artefact lives `<path or "n/a — retained">`. For a Machine deletion the rollback is a recreate path and it carries `app`, `machineId`, `region` and `memoryMb`; for an egress deallocation it carries `app`, `fingerprints` and the `allowlistChange` the new address forces (runbook §9). The preflight refuses a rollback that does not. |
 
 ## Preflight result
 

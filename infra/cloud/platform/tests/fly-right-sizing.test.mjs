@@ -42,6 +42,7 @@ import {
   buildRightSizingEvidence,
   classifyFlyMachine,
   cleanupCandidates,
+  evaluateRollback,
   findRawAddress,
   isCleanupCandidate,
   isRemovableClassification,
@@ -634,5 +635,171 @@ describe('fly-cost-model: the published prices', () => {
     assert.equal(eligibility.compute.status, 'ineligible');
     assert.equal(eligibility.compute.monthlyComputeUsd, 12.69);
     assert.ok(eligibility.compute.reasons.join(' ').includes('$5/month'));
+  });
+});
+
+describe('evaluateRollback', () => {
+  const evidence = {
+    schemaVersion: 1,
+    capturedAt: '2026-12-07T08:00:00Z',
+    organisation: 'sindustries-test',
+    apps: [
+      {
+        name: 'sindustries-retired-staging',
+        declared: false,
+        machines: [
+          {
+            id: 'machine-stale',
+            app: 'sindustries-retired-staging',
+            state: 'stopped',
+            release: 'rel-stale',
+            processGroup: 'app',
+            memoryMb: 512,
+            classification: 'stale',
+            evidence: ['the app is not declared by the repository and the machine is stopped'],
+          },
+        ],
+        egress: {
+          fingerprints: ['fingerprint-a'],
+          owners: ['postgres-primary'],
+          allowlistedFingerprints: [],
+          decision: 'deallocate',
+          reason: 'no address is allowlisted and every owner confirmed the allocation is unused',
+        },
+      },
+    ],
+    change: null,
+    billing: null,
+  };
+
+  const machineRollback = {
+    restore: 'fly machine run --app sindustries-retired-staging --region syd --memory-mb 512',
+    app: 'sindustries-retired-staging',
+    machineId: 'machine-stale',
+    region: 'syd',
+    memoryMb: 512,
+  };
+
+  it('refuses a change with no rollback at all', () => {
+    const result = evaluateRollback({ rollback: null, kind: 'machine', targetId: 'machine-stale', evidence });
+    assert.equal(result.ok, false);
+    assert.equal(result.blockers[0].code, 'missing-rollback');
+  });
+
+  it('accepts a recreate path that names the app, the region and the size', () => {
+    const result = evaluateRollback({
+      rollback: machineRollback,
+      kind: 'machine',
+      targetId: 'machine-stale',
+      evidence,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.blockers));
+    assert.deepEqual(result.blockers, []);
+  });
+
+  it('refuses a rollback that names no restore step', () => {
+    const result = evaluateRollback({
+      rollback: { ...machineRollback, restore: '' },
+      kind: 'machine',
+      targetId: 'machine-stale',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-incomplete'));
+  });
+
+  it('refuses a recreate path with no size, because a different size is a different Machine', () => {
+    const result = evaluateRollback({
+      rollback: { ...machineRollback, memoryMb: undefined },
+      kind: 'machine',
+      targetId: 'machine-stale',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-incomplete'));
+  });
+
+  it('refuses a rollback that restores another Machine', () => {
+    const result = evaluateRollback({
+      rollback: { ...machineRollback, machineId: 'machine-other' },
+      kind: 'machine',
+      targetId: 'machine-stale',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-mismatch'));
+  });
+
+  it('refuses a rollback that recreates the Machine at another size', () => {
+    const result = evaluateRollback({
+      rollback: { ...machineRollback, memoryMb: 1024 },
+      kind: 'machine',
+      targetId: 'machine-stale',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-mismatch'));
+  });
+
+  it('accepts a reallocation that records the allowlist change', () => {
+    const result = evaluateRollback({
+      rollback: {
+        restore: 'fly ips allocate --app sindustries-retired-staging --region syd',
+        app: 'sindustries-retired-staging',
+        fingerprints: ['fingerprint-a'],
+        allowlistChange: 'the postgres-primary allowlist is updated with the reallocated address',
+      },
+      kind: 'egress',
+      targetId: 'sindustries-retired-staging',
+      evidence,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.blockers));
+  });
+
+  it('refuses a reallocation that records no allowlist change', () => {
+    const result = evaluateRollback({
+      rollback: {
+        restore: 'fly ips allocate --app sindustries-retired-staging --region syd',
+        app: 'sindustries-retired-staging',
+        fingerprints: ['fingerprint-a'],
+      },
+      kind: 'egress',
+      targetId: 'sindustries-retired-staging',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-incomplete'));
+  });
+
+  it('refuses a reallocation of another app', () => {
+    const result = evaluateRollback({
+      rollback: {
+        restore: 'fly ips allocate --app sindustries-other --region syd',
+        app: 'sindustries-other',
+        fingerprints: ['fingerprint-a'],
+        allowlistChange: 'the postgres-primary allowlist is updated with the reallocated address',
+      },
+      kind: 'egress',
+      targetId: 'sindustries-retired-staging',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-mismatch'));
+  });
+
+  it('refuses a reallocation of an allocation the app does not have', () => {
+    const result = evaluateRollback({
+      rollback: {
+        restore: 'fly ips allocate --app sindustries-retired-staging --region syd',
+        app: 'sindustries-retired-staging',
+        fingerprints: ['fingerprint-z'],
+        allowlistChange: 'the postgres-primary allowlist is updated with the reallocated address',
+      },
+      kind: 'egress',
+      targetId: 'sindustries-retired-staging',
+      evidence,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.some((entry) => entry.code === 'rollback-mismatch'));
   });
 });

@@ -58,9 +58,47 @@ const CAPTURED_AT = '2026-12-07T08:00:00Z';
 const NOW = new Date('2026-12-07T08:10:00Z');
 
 /**
- * A healthy rollback record. A change without one is refused.
+ * A healthy rollback record for the deletion of `machine-stale`.
+ *
+ * A change without one is refused, and so is one that cannot restore THIS
+ * target: Fly cannot restore a deleted Machine, so the rollback has to be
+ * a recreate path that names the app, the region and the size of the
+ * Machine it replaces.
  */
-const ROLLBACK = { restore: 'fly machine start <machine-id>', verifiedAt: CAPTURED_AT };
+const ROLLBACK = {
+  restore: 'fly machine run --app sindustries-retired-staging --region syd --memory-mb 512',
+  app: 'sindustries-retired-staging',
+  machineId: 'machine-stale',
+  region: 'syd',
+  memoryMb: 512,
+  verifiedAt: CAPTURED_AT,
+};
+
+/**
+ * A healthy rollback record for the deletion of `machine-staging`.
+ */
+const STAGING_ROLLBACK = {
+  restore: 'fly machine run --app sindustries-platform-staging --region syd --memory-mb 2048',
+  app: 'sindustries-platform-staging',
+  machineId: 'machine-staging',
+  region: 'syd',
+  memoryMb: 2048,
+  verifiedAt: CAPTURED_AT,
+};
+
+/**
+ * A healthy rollback record for the deallocation of an egress allocation.
+ *
+ * A reallocated address is a DIFFERENT address, so the rollback carries
+ * the allowlist change that the new address forces.
+ */
+const EGRESS_ROLLBACK = {
+  restore: 'fly ips allocate --app sindustries-retired-staging --region syd',
+  app: 'sindustries-retired-staging',
+  fingerprints: ['fingerprint-a'],
+  allowlistChange: 'the postgres-primary allowlist is updated with the reallocated address',
+  verifiedAt: CAPTURED_AT,
+};
 
 /**
  * A healthy read: one route, healthy.
@@ -331,11 +369,101 @@ describe('right-size-fly: the preflight gates', () => {
       evidence: makeEvidence(),
       target: { kind: 'egress', id: 'sindustries-allowlisted-app' },
       now: NOW,
-      rollback: ROLLBACK,
+      rollback: EGRESS_ROLLBACK,
       health: HEALTH,
     });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('egress-allowlisted'));
+  });
+});
+
+describe('right-size-fly: the rollback gate', () => {
+  const preflightWith = (rollback, target = { kind: 'machine', id: 'machine-stale' }) =>
+    evaluatePreflight({
+      environment: 'production',
+      scope: PRODUCTION_SCOPE,
+      evidence: makeEvidence(),
+      target,
+      now: NOW,
+      rollback,
+      health: HEALTH,
+    });
+
+  it('accepts a rollback that recreates the Machine it replaces', () => {
+    const result = preflightWith(ROLLBACK);
+    assert.equal(result.ok, true, JSON.stringify(result.blockers));
+    assert.deepEqual(result.blockers, []);
+  });
+
+  it('refuses a rollback that names no restore step', () => {
+    const result = preflightWith({ ...ROLLBACK, restore: '   ' });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-incomplete'));
+  });
+
+  it('refuses a rollback that cannot recreate the Machine it replaces', () => {
+    const result = preflightWith({ restore: 'n/a' });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-incomplete'));
+    const messages = result.blockers.map((entry) => entry.message).join(' | ');
+    assert.match(messages, /names no app/);
+    assert.match(messages, /names no region/);
+    assert.match(messages, /names no size/);
+  });
+
+  it('refuses a rollback that restores a different Machine', () => {
+    const result = preflightWith({ ...ROLLBACK, machineId: 'machine-declared' });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-mismatch'));
+  });
+
+  it('refuses a rollback that recreates a different size', () => {
+    const result = preflightWith({ ...ROLLBACK, memoryMb: 1024 });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-mismatch'));
+  });
+
+  it('refuses a rollback that restores a Machine of another app', () => {
+    const result = preflightWith({ ...ROLLBACK, app: 'sindustries-platform-production' });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-mismatch'));
+  });
+
+  it('accepts an egress rollback that reallocates the address and records the allowlist change', () => {
+    const result = preflightWith(EGRESS_ROLLBACK, {
+      kind: 'egress',
+      id: 'sindustries-retired-staging',
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.blockers));
+  });
+
+  it('refuses an egress rollback that records no allowlist change', () => {
+    const result = preflightWith(
+      { ...EGRESS_ROLLBACK, allowlistChange: '' },
+      { kind: 'egress', id: 'sindustries-retired-staging' },
+    );
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-incomplete'));
+    const messages = result.blockers.map((entry) => entry.message).join(' | ');
+    assert.match(messages, /allowlist change/);
+  });
+
+  it('refuses an egress rollback that names another app', () => {
+    const result = preflightWith(
+      { ...EGRESS_ROLLBACK, app: 'sindustries-allowlisted-app' },
+      { kind: 'egress', id: 'sindustries-retired-staging' },
+    );
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-mismatch'));
+  });
+
+  it('refuses an egress rollback that names an allocation the app does not have', () => {
+    const result = preflightWith(
+      { ...EGRESS_ROLLBACK, fingerprints: ['fingerprint-z'] },
+      { kind: 'egress', id: 'sindustries-retired-staging' },
+    );
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('rollback-mismatch'));
   });
 });
 
@@ -431,7 +559,7 @@ describe('right-size-fly: planning an egress deallocation', () => {
       evidence,
       target: { kind: 'egress', id: 'sindustries-retired-staging' },
       now: NOW,
-      rollback: ROLLBACK,
+      rollback: EGRESS_ROLLBACK,
       health: HEALTH,
     });
     assert.equal(preflight.ok, true, JSON.stringify(preflight.blockers));
@@ -453,7 +581,7 @@ describe('right-size-fly: planning an egress deallocation', () => {
       evidence,
       target: { kind: 'egress', id: 'sindustries-allowlisted-app' },
       now: NOW,
-      rollback: ROLLBACK,
+      rollback: EGRESS_ROLLBACK,
       health: HEALTH,
     });
     assert.equal(preflight.ok, false);
@@ -1260,7 +1388,7 @@ describe('right-size-fly: the environment scope', () => {
       evidence: makeStagingEvidence(),
       target: { kind: 'machine', id: 'machine-staging' },
       now: NOW,
-      rollback: ROLLBACK,
+      rollback: STAGING_ROLLBACK,
       health: HEALTH,
     });
     assert.equal(result.ok, false);

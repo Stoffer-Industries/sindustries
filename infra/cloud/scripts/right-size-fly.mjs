@@ -78,6 +78,7 @@ import {
   assertRightSizingEvidence,
   buildRightSizingEvidence,
   classifyFlyMachine,
+  evaluateRollback,
   isActiveMachineState,
   parseFlyMachines,
   redactEgressAllocation,
@@ -799,9 +800,21 @@ export function evaluatePreflight({
     }
   }
 
-  // A change with no rollback is a change that cannot be undone.
-  if (!rollback || typeof rollback !== 'object' || !String(rollback.restore ?? '').trim()) {
-    blockers.push(blocker('missing-rollback', 'no rollback was recorded for this change'));
+  // A change with no rollback is a change that cannot be undone — and a
+  // rollback that cannot restore THIS target cannot undo it either. The
+  // gate checks the rollback against the object it has to restore: Fly
+  // cannot restore a deleted Machine, so the rollback is a recreate path
+  // (app, region, size); a deallocated address comes back as a DIFFERENT
+  // address, so the rollback is a reallocation and it carries the
+  // allowlist change that the new address forces.
+  const rollbackResult = evaluateRollback({
+    rollback,
+    kind,
+    targetId: id,
+    evidence,
+  });
+  for (const entry of rollbackResult.blockers) {
+    blockers.push(blocker(entry.code, entry.message));
   }
 
   return {

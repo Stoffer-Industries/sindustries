@@ -632,6 +632,179 @@ export function assertRightSizingEvidence(evidence) {
 }
 
 /**
+ * The target kinds a rollback can be recorded against.
+ */
+export const ROLLBACK_TARGET_KIND = Object.freeze({
+  MACHINE: 'machine',
+  EGRESS: 'egress',
+});
+
+/**
+ * Evaluate a recorded ROLLBACK against the change it has to be able to undo.
+ *
+ * WHY THIS EXISTS
+ *
+ * The preflight's rollback gate used to ask ONE question: does the record
+ * carry a non-empty `restore` string? That question cannot tell a rollback
+ * from a placeholder. `{"restore": "n/a"}` passed it, while the blocker it
+ * emits states the truth out loud — "a change that cannot be undone is not
+ * authorised" — from a check that cannot tell whether the change CAN be
+ * undone.
+ *
+ * The two changes this tool can authorise are not symmetric:
+ *
+ *   - a deleted Machine is GONE. Fly cannot restore it, so the rollback is
+ *     a RECREATE path, and a recreate path that names no app, no region
+ *     and no size does not recreate the Machine that was deleted;
+ *   - a deallocated egress address is GONE and its replacement is a
+ *     DIFFERENT address, so the rollback is a reallocation and the
+ *     external allowlist has to change with it — the allowlist change is
+ *     part of the rollback, not a follow-up task.
+ *
+ * So the rollback is checked against the TARGET it belongs to: it must
+ * name the object it restores, and it must carry the facts a recreate or a
+ * reallocation needs. A rollback for a DIFFERENT object is worse than no
+ * rollback at all, because it looks like one.
+ *
+ * @param {object} input
+ * @param {object|null} input.rollback the recorded rollback
+ * @param {string} input.kind the target kind ('machine' or 'egress')
+ * @param {string} input.targetId the exact target id
+ * @param {object} input.evidence the evidence document the target is in
+ * @returns {{ ok: boolean, blockers: Array<{ code: string, message: string }> }}
+ */
+export function evaluateRollback({ rollback, kind, targetId, evidence }) {
+  const blockers = [];
+  const target = String(targetId ?? '').trim();
+
+  if (!rollback || typeof rollback !== 'object' || Array.isArray(rollback)) {
+    blockers.push({
+      code: 'missing-rollback',
+      message: 'no rollback was recorded for this change',
+    });
+    return { ok: false, blockers };
+  }
+
+  if (!String(rollback.restore ?? '').trim()) {
+    blockers.push({
+      code: 'rollback-incomplete',
+      message: 'the rollback names no restore step, so it cannot undo the change',
+    });
+  }
+
+  const apps = Array.isArray(evidence?.apps) ? evidence.apps : [];
+
+  if (kind === ROLLBACK_TARGET_KIND.MACHINE) {
+    let machine = null;
+    let owner = null;
+    for (const app of apps) {
+      for (const entry of Array.isArray(app?.machines) ? app.machines : []) {
+        if (String(entry?.id ?? '') === target) {
+          machine = entry;
+          owner = app;
+        }
+      }
+    }
+
+    const rollbackApp = String(rollback.app ?? '').trim();
+    const rollbackMachineId = String(rollback.machineId ?? '').trim();
+    const region = String(rollback.region ?? '').trim();
+    const memoryMb = Number(rollback.memoryMb);
+
+    if (!rollbackApp) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message: 'the rollback names no app, so it does not say which app the Machine is recreated in',
+      });
+    }
+    if (!rollbackMachineId) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message: 'the rollback names no Machine, so it does not say which Machine is recreated',
+      });
+    }
+    if (!region) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message: 'the rollback names no region, so the Machine cannot be recreated where it ran',
+      });
+    }
+    if (!Number.isFinite(memoryMb) || memoryMb <= 0) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message:
+          'the rollback names no size, so the recreated Machine would not be the Machine that was deleted',
+      });
+    }
+    if (rollbackMachineId && target && rollbackMachineId !== target) {
+      blockers.push({
+        code: 'rollback-mismatch',
+        message: `the rollback restores Machine ${rollbackMachineId}, not ${target}`,
+      });
+    }
+    if (rollbackApp && owner?.name && rollbackApp !== String(owner.name)) {
+      blockers.push({
+        code: 'rollback-mismatch',
+        message: `the rollback restores a Machine of app ${rollbackApp}, but ${target} belongs to ${owner.name}`,
+      });
+    }
+    if (Number.isFinite(memoryMb) && machine?.memoryMb != null && memoryMb !== Number(machine.memoryMb)) {
+      blockers.push({
+        code: 'rollback-mismatch',
+        message: `the rollback recreates ${memoryMb} MB, but ${target} runs at ${machine.memoryMb} MB`,
+      });
+    }
+  } else if (kind === ROLLBACK_TARGET_KIND.EGRESS) {
+    const rollbackApp = String(rollback.app ?? '').trim();
+    const fingerprints = Array.isArray(rollback.fingerprints)
+      ? rollback.fingerprints.map((entry) => String(entry ?? '').trim()).filter(Boolean)
+      : [];
+    const allowlistChange = String(rollback.allowlistChange ?? '').trim();
+
+    if (!rollbackApp) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message: 'the rollback names no app, so it does not say which allocation is reallocated',
+      });
+    }
+    if (fingerprints.length === 0) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message: 'the rollback names no allocation, so it does not say which addresses are reallocated',
+      });
+    }
+    if (!allowlistChange) {
+      blockers.push({
+        code: 'rollback-incomplete',
+        message:
+          'the rollback names no allowlist change; a reallocated address is a different address, so the external allowlist has to change with it',
+      });
+    }
+    if (rollbackApp && target && rollbackApp !== target) {
+      blockers.push({
+        code: 'rollback-mismatch',
+        message: `the rollback reallocates the egress of ${rollbackApp}, not of ${target}`,
+      });
+    }
+
+    const owner = apps.find((app) => String(app?.name ?? '') === target);
+    const declared = Array.isArray(owner?.egress?.fingerprints)
+      ? owner.egress.fingerprints.map((entry) => String(entry ?? '').trim())
+      : [];
+    for (const fingerprint of fingerprints) {
+      if (declared.length > 0 && !declared.includes(fingerprint)) {
+        blockers.push({
+          code: 'rollback-mismatch',
+          message: `the rollback reallocates ${fingerprint}, which is not an allocation of ${target}`,
+        });
+      }
+    }
+  }
+
+  return { ok: blockers.length === 0, blockers };
+}
+
+/**
  * The Machines an operator MAY consider removing, and nothing else.
  *
  * @param {object} evidence
