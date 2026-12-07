@@ -25,9 +25,11 @@ mkdir -p /tmp/task-lobsters
 set -a; [ -f "$HOME/.openclaw/.env" ] && . "$HOME/.openclaw/.env"; set +a; TASKS_API_BASE_URL=${TASKS_API_BASE_URL:-http://localhost:4001/api/v1} python3 /Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/workflows/feature-task/run.py > /tmp/task-lobsters/feature.json 2> /tmp/task-lobsters/feature.err; echo "exit=$?"
 ```
 
-Read `ok`, `errors`, `aborted`, `abortedAfterTaskId` and `count` from
-`/tmp/task-lobsters/feature.json` (its `results[]` holds the per-task
-envelopes), and the per-task stderr from `/tmp/task-lobsters/feature.err`.
+Read `ok`, `errors`, `aborted`, `abortedAfterTaskId`, `count`, `skipped`
+and `skippedCount` from `/tmp/task-lobsters/feature.json` (its `results[]`
+holds the per-task envelopes; `skipped` holds the per-task results for any
+task archived mid-sweep - reported as a skip, not a failure or a silent
+drop), and the per-task stderr from `/tmp/task-lobsters/feature.err`.
 Judge success from the **captured file**, never from the tool's retained
 stdout: a completion whose middle was discarded is not a completion you can
 reason from.
