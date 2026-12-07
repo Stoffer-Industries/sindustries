@@ -36,6 +36,7 @@ import {
   buildCandidateConfig,
   buildFlyInventoryCapture,
   buildInventory,
+  buildReconciliation,
   buildVerificationRecord,
   candidateSurfaces,
   diffVmMemoryOnly,
@@ -927,5 +928,131 @@ describe('right-size-fly: the candidate sizing config', () => {
 
     assert.equal(code, 2);
     assert.ok(errors.join('\n').includes('inside the git working tree'));
+  });
+});
+
+describe('right-size-fly: the reconciliation', () => {
+  const CAPTURE = {
+    organisation: 'personal',
+    capturedAt: '2026-12-07T09:03:50Z',
+    apps: [
+      {
+        name: 'platform-production',
+        machines: [
+          {
+            id: 'm-running',
+            app: 'platform-production',
+            state: 'started',
+            config: {
+              guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 },
+              metadata: { fly_process_group: 'platform', fly_release_id: 'rel_1' },
+            },
+          },
+          {
+            id: 'm-stopped',
+            app: 'platform-production',
+            state: 'stopped',
+            config: {
+              guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 },
+              metadata: { fly_process_group: 'platform', fly_release_id: 'rel_1' },
+            },
+          },
+        ],
+        egress: {
+          addresses: ['203.0.113.7'],
+          allocations: [{ id: 'a1', address: '203.0.113.7', type: 'egress_v4' }],
+        },
+      },
+    ],
+  };
+  const TOPOLOGY = {
+    apps: {
+      'platform-production': { processGroups: [{ name: 'platform', memoryMb: 2048 }] },
+    },
+  };
+
+  it('prices the live topology and separates compute from account eligibility', () => {
+    const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY, generatedAt: NOW.toISOString() });
+
+    assert.equal(record.totals.apps, 1);
+    assert.equal(record.totals.machines, 2);
+    assert.equal(record.totals.startedMachines, 1);
+    assert.equal(record.totals.stoppedMachines, 1);
+    assert.equal(record.totals.staticEgressAllocations, 1);
+    assert.equal(record.totals.liveMemoryMb, 2048);
+    assert.equal(record.cost.compute.usd, 12.69);
+    assert.equal(record.cost.floorUsd, 16.29);
+    assert.equal(record.eligibility.compute.status, 'ineligible');
+    assert.equal(record.eligibility.account.status, 'ineligible');
+    assert.ok(record.eligibility.account.reasons.join(' ').includes('static egress'));
+  });
+
+  it('keeps the raw egress address out of the record', () => {
+    const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY });
+
+    assert.equal(JSON.stringify(record).includes('203.0.113.7'), false);
+    assert.equal(record.apps[0].egress.allocationCount, 1);
+  });
+
+  it('reports the stopped Machine of a declared app as rollback material, not as a candidate', () => {
+    const record = buildReconciliation({ capture: CAPTURE, topology: TOPOLOGY });
+    const differences = record.apps[0].differences.join(' ');
+
+    assert.ok(differences.includes('rollback material'));
+    assert.equal(record.apps[0].classifications.stale, 0);
+    assert.equal(record.apps[0].classifications['declared-runtime'], 1);
+    assert.equal(record.apps[0].classifications.unknown, 1);
+  });
+
+  it('names a stopped Machine of an undeclared app as a removal candidate', () => {
+    const record = buildReconciliation({
+      capture: {
+        ...CAPTURE,
+        apps: [
+          {
+            name: 'retired-app',
+            machines: [
+              {
+                id: 'm-orphan',
+                app: 'retired-app',
+                state: 'stopped',
+                config: { guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 512 } },
+              },
+            ],
+            egress: { addresses: [], allocations: [] },
+          },
+        ],
+      },
+      topology: TOPOLOGY,
+    });
+
+    assert.equal(record.apps[0].classifications.stale, 1);
+    assert.ok(record.apps[0].differences.join(' ').includes('removal candidate'));
+  });
+
+  it('writes the reconciliation record through the CLI', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'right-size-fly-reconcile-'));
+    const capturePath = join(dir, 'capture.json');
+    const topologyPath = join(dir, 'topology.json');
+    const outPath = join(dir, 'reconciliation.json');
+    writeFileSync(capturePath, JSON.stringify(CAPTURE));
+    writeFileSync(topologyPath, JSON.stringify(TOPOLOGY));
+
+    const code = main([
+      'reconcile',
+      '--capture',
+      capturePath,
+      '--topology',
+      topologyPath,
+      '--out',
+      outPath,
+      '--now',
+      NOW.toISOString(),
+    ]);
+
+    assert.equal(code, 0);
+    const record = JSON.parse(readFileSync(outPath, 'utf8'));
+    assert.equal(record.cost.compute.usd, 12.69);
+    assert.equal(record.generatedAt, NOW.toISOString());
   });
 });

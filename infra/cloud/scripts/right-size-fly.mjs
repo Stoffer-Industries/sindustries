@@ -83,6 +83,11 @@ import {
   redactEgressAllocation,
 } from '../platform/fly-right-sizing.mjs';
 import { buildEnvironmentFacts } from '../platform/platform-environment-facts.mjs';
+import {
+  estimateMonthlyCost,
+  evaluateFreePlanEligibility,
+  isStartedMachineState,
+} from '../platform/fly-cost-model.mjs';
 import { formatMemoryMb, parseMemoryMb, renderFlyConfig } from '../platform/render-fly-config.mjs';
 
 /**
@@ -845,6 +850,173 @@ export function buildInventory({ capture, topology }) {
 }
 
 /**
+ * Reconcile the live topology against the declared topology and the Fly
+ * price table (AC5).
+ *
+ * The inventory says what the organisation IS; the reconciliation says
+ * what that costs and whether it could ever be free. It is the first
+ * artefact that puts the number on the table, so it has to be honest
+ * about the parts it could not read:
+ *
+ *   - the estimate is a FLOOR. Extensions, data transfer, certificates,
+ *     the support plan and the rootfs size of a stopped Machine are named
+ *     as unresolved rather than guessed, because the invoice is the only
+ *     source for them.
+ *   - COMPUTE ELIGIBILITY IS NOT ACCOUNT ELIGIBILITY. A topology can fit
+ *     the free compute allowance and still be ineligible because the
+ *     account carries static egress IPs, which the credit does not cover.
+ *   - the verdict is computed AGAINST the free-tier allowance. Which plan
+ *     the organisation is actually on is not exposed by the API, so the
+ *     record says that rather than implying a plan it cannot read.
+ *   - no raw egress address reaches the record. The capture carries them;
+ *     the reconciliation carries counts and types.
+ *
+ * @param {object} input
+ * @param {object} input.capture the provider capture
+ * @param {object} input.topology the declared topology
+ * @param {string} [input.generatedAt] ISO-8601 time of the reconciliation
+ * @returns {object} the reconciliation record
+ */
+export function buildReconciliation({ capture, topology, generatedAt = '' } = {}) {
+  const evidence = buildInventory({ capture, topology });
+  const classifications = new Map();
+  const processGroups = new Map();
+  for (const app of evidence.apps ?? []) {
+    for (const machine of app.machines ?? []) {
+      classifications.set(machine.id, machine.classification);
+      processGroups.set(machine.id, machine.processGroup ?? null);
+    }
+  }
+
+  const apps = [];
+  const allMachines = [];
+  const allAllocations = [];
+
+  for (const entry of Array.isArray(capture?.apps) ? capture.apps : []) {
+    const name = String(entry?.name ?? '');
+    const declared = topology?.apps && Object.hasOwn(topology.apps, name);
+    const declaration = declared ? topology.apps[name] : null;
+    const declaredGroups = Array.isArray(declaration?.processGroups) ? declaration.processGroups : [];
+
+    const machines = (Array.isArray(entry?.machines) ? entry.machines : []).map((raw) => {
+      const guest = raw?.config?.guest ?? {};
+      const machine = {
+        id: String(raw?.id ?? ''),
+        app: name,
+        state: String(raw?.state ?? '').toLowerCase(),
+        cpuKind: guest.cpu_kind ? String(guest.cpu_kind) : null,
+        cpus: guest.cpus === undefined ? null : Number(guest.cpus),
+        memoryMb: Number(guest.memory_mb),
+        processGroup: processGroups.get(String(raw?.id ?? '')) ?? null,
+        classification: classifications.get(String(raw?.id ?? '')) ?? 'unknown',
+      };
+      allMachines.push(machine);
+      return machine;
+    });
+
+    const allocations = Array.isArray(entry?.egress?.allocations) ? entry.egress.allocations : [];
+    for (const allocation of allocations) {
+      allAllocations.push({ ...allocation, app: name });
+    }
+
+    const started = machines.filter((machine) => isStartedMachineState(machine.state));
+    const stopped = machines.filter((machine) => !isStartedMachineState(machine.state));
+    const evidenceApp = (evidence.apps ?? []).find((app) => app.name === name);
+
+    const differences = [];
+    if (!declared) {
+      differences.push('the app is not declared by the repository, so no live Machine of it can be proven unused');
+    }
+    for (const machine of machines) {
+      if (machine.classification === MACHINE_CLASSIFICATION.STALE) {
+        differences.push(`machine ${machine.id} is a stopped Machine of an undeclared app — a removal candidate`);
+      }
+      if (machine.classification === MACHINE_CLASSIFICATION.CANARY) {
+        differences.push(`machine ${machine.id} runs but does not match the declared shape of "${name}"`);
+      }
+    }
+    for (const machine of started) {
+      const declaredMemory = declaredGroups.find(
+        (declaredGroup) => declaredGroup?.name === machine.processGroup,
+      )?.memoryMb;
+      if (Number.isFinite(declaredMemory) && Number(machine.memoryMb) !== Number(declaredMemory)) {
+        differences.push(
+          `the live runtime of "${name}" runs at ${machine.memoryMb} MB while the repository declares ${declaredMemory} MB`,
+        );
+      }
+    }
+    if (stopped.length > 0 && declared) {
+      differences.push(
+        `${stopped.length} stopped Machine(s) of "${name}" match the declared shape: rollback material that still bills its rootfs`,
+      );
+    }
+    if (evidenceApp?.egress?.decision && evidenceApp.egress.decision !== 'unused') {
+      differences.push(
+        `the egress of "${name}" is ${evidenceApp.egress.decision}: ${evidenceApp.egress.reason ?? 'no reason recorded'}`,
+      );
+    }
+
+    apps.push({
+      name,
+      declared: Boolean(declared),
+      declaredProcessGroups: declaredGroups,
+      machineCount: machines.length,
+      startedMachineCount: started.length,
+      stoppedMachineCount: stopped.length,
+      classifications: {
+        'declared-runtime': machines.filter((m) => m.classification === MACHINE_CLASSIFICATION.DECLARED_RUNTIME).length,
+        canary: machines.filter((m) => m.classification === MACHINE_CLASSIFICATION.CANARY).length,
+        stale: machines.filter((m) => m.classification === MACHINE_CLASSIFICATION.STALE).length,
+        unknown: machines.filter((m) => m.classification === MACHINE_CLASSIFICATION.UNKNOWN).length,
+      },
+      liveMemoryMb: started.reduce((total, machine) => total + (Number(machine.memoryMb) || 0), 0),
+      machines,
+      egress: {
+        allocationCount: allocations.length,
+        types: allocations.reduce((counts, allocation) => {
+          const type = String(allocation?.type ?? 'unknown');
+          return { ...counts, [type]: (counts[type] ?? 0) + 1 };
+        }, {}),
+        decision: evidenceApp?.egress?.decision ?? 'unresolved',
+        reason: evidenceApp?.egress?.reason ?? null,
+      },
+      differences,
+    });
+  }
+
+  const cost = estimateMonthlyCost({ machines: allMachines, allocations: allAllocations });
+  const eligibility = evaluateFreePlanEligibility({ cost, machines: allMachines });
+
+  return {
+    schemaVersion: 1,
+    generatedAt: String(generatedAt ?? ''),
+    organisation: String(capture?.organisation ?? ''),
+    capturedAt: String(capture?.capturedAt ?? ''),
+    apps,
+    totals: {
+      apps: apps.length,
+      machines: allMachines.length,
+      startedMachines: allMachines.filter((machine) => isStartedMachineState(machine.state)).length,
+      stoppedMachines: allMachines.filter((machine) => !isStartedMachineState(machine.state)).length,
+      egressAllocations: allAllocations.length,
+      staticEgressAllocations: allAllocations.filter(
+        (allocation) => String(allocation?.type ?? '').toLowerCase().startsWith('egress_'),
+      ).length,
+      liveMemoryMb: allMachines
+        .filter((machine) => isStartedMachineState(machine.state))
+        .reduce((total, machine) => total + (Number(machine.memoryMb) || 0), 0),
+    },
+    cost,
+    eligibility,
+    notes: [
+      'the estimate is a floor: extensions, data transfer, certificates, the support plan and the rootfs size of a stopped Machine are named as unresolved in `cost`',
+      'the eligibility verdict is computed against the free-tier allowance; the plan the organisation is actually on is not exposed by the API',
+      'compute eligibility and account eligibility are reported separately because the free plan credit does not cover static egress IPs, extensions or support plans',
+    ],
+  };
+}
+
+/**
  * Append a post-change read to the evidence.
  *
  * The verification is the other half of the promise: the evidence records
@@ -1322,8 +1494,25 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
 
+    if (command === 'reconcile') {
+      const capture = readJsonFile(String(args.capture ?? ''));
+      const topology = readJsonFile(String(args.topology ?? ''));
+      const record = buildReconciliation({
+        capture,
+        topology,
+        generatedAt: args.now ? String(args.now) : new Date().toISOString(),
+      });
+      if (args.out) {
+        writeJsonFile(String(args.out), record);
+        console.error(`wrote ${args.out}`);
+      } else {
+        process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+      }
+      return 0;
+    }
+
     console.error(
-      '::error::usage: right-size-fly.mjs <capture|inventory|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
+      '::error::usage: right-size-fly.mjs <capture|inventory|reconcile|preflight|delete-machine|deallocate-egress|verify|candidate-config> [flags]',
     );
     return 2;
   } catch (error) {

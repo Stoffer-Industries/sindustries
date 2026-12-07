@@ -49,6 +49,12 @@ import {
   parseFlyMachines,
   redactEgressAllocation,
 } from '../fly-right-sizing.mjs';
+import {
+  estimateMonthlyCost,
+  evaluateFreePlanEligibility,
+  priceEgressAllocations,
+  priceMachineMonth,
+} from '../fly-cost-model.mjs';
 import { ipFingerprint } from '../egress-allowlist-facts.mjs';
 
 const DECLARED_APP = 'sindustries-platform';
@@ -538,5 +544,95 @@ describe('provider-native payloads', () => {
     );
 
     assert.equal(classifyFlyMachine(machine, topology).classification, MACHINE_CLASSIFICATION.DECLARED_RUNTIME);
+  });
+});
+
+describe('fly-cost-model: the published prices', () => {
+  it('prices a published Machine shape from the table', () => {
+    const price = priceMachineMonth({ cpuKind: 'shared', cpus: 1, memoryMb: 512 });
+
+    assert.equal(price.status, 'priced');
+    assert.equal(price.usd, 3.69);
+  });
+
+  it('prices a shape the table does not list from the CPU base plus the additional RAM rate', () => {
+    const price = priceMachineMonth({ cpuKind: 'shared', cpus: 1, memoryMb: 2048 });
+
+    assert.equal(price.status, 'priced');
+    assert.equal(price.usd, 12.69);
+  });
+
+  it('refuses to price a Machine whose CPU kind is unknown', () => {
+    const price = priceMachineMonth({ cpuKind: null, cpus: 1, memoryMb: 512 });
+
+    assert.equal(price.status, 'unresolved');
+    assert.equal(price.usd, undefined);
+  });
+
+  it('prices a static egress IP and leaves the free addresses free', () => {
+    const priced = priceEgressAllocations([
+      { type: 'egress_v4' },
+      { type: 'egress_v6' },
+      { type: 'v6' },
+      { type: 'shared_v4' },
+    ]);
+
+    assert.equal(priced.status, 'priced');
+    assert.equal(priced.usd, 7.2);
+  });
+
+  it('does not call an allocation type it does not know free', () => {
+    const priced = priceEgressAllocations([{ type: 'mystery' }]);
+
+    assert.equal(priced.status, 'unresolved');
+  });
+
+  it('estimates a floor and names every section it could not read', () => {
+    const cost = estimateMonthlyCost({
+      machines: [
+        { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 256 },
+      ],
+      allocations: [{ type: 'egress_v4' }],
+    });
+
+    assert.equal(cost.floorUsd, 5.79);
+    assert.equal(cost.compute.status, 'priced');
+    assert.equal(cost.stoppedMachines.status, 'unresolved');
+    assert.equal(cost.extensions.status, 'unresolved');
+    assert.equal(cost.dataTransfer.status, 'unresolved');
+  });
+
+  it('makes a static egress IP an account blocker even when the compute fits the credit', () => {
+    const machines = [
+      { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 256 },
+    ];
+    const cost = estimateMonthlyCost({ machines, allocations: [{ type: 'egress_v4' }] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines });
+
+    assert.equal(eligibility.compute.status, 'eligible');
+    assert.equal(eligibility.account.status, 'ineligible');
+  });
+
+  it('will not show an account to be free while its extensions are unread', () => {
+    const machines = [
+      { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 256 },
+    ];
+    const cost = estimateMonthlyCost({ machines, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines });
+
+    assert.equal(eligibility.compute.status, 'eligible');
+    assert.equal(eligibility.account.status, 'unresolved');
+  });
+
+  it('calls a running topology that costs more than the credit ineligible', () => {
+    const machines = [
+      { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 2048 },
+    ];
+    const cost = estimateMonthlyCost({ machines, allocations: [] });
+    const eligibility = evaluateFreePlanEligibility({ cost, machines });
+
+    assert.equal(eligibility.compute.status, 'ineligible');
+    assert.equal(eligibility.compute.monthlyComputeUsd, 12.69);
+    assert.ok(eligibility.compute.reasons.join(' ').includes('$5/month'));
   });
 });
