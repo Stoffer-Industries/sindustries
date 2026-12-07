@@ -437,3 +437,106 @@ describe('evidence document', () => {
     assert.equal(candidates[0].app, 'retired-service');
   });
 });
+
+describe('provider-native payloads', () => {
+  /**
+   * The shape `fly machines list --json` and `GET /v1/apps/<app>/machines`
+   * ACTUALLY emit.
+   *
+   * It carries no `app`, no `release_id` and no `config.process_groups`:
+   * the app name lives in the request path, the memory in
+   * `config.guest.memory_mb`, and the release and process group in
+   * `config.metadata`. A parser that reads only the older shape reads
+   * the whole organisation as null-valued, and an inventory built from
+   * it looks empty while the organisation is fully running.
+   *
+   * Every value here is fake.
+   *
+   * @param {object} overrides
+   * @returns {object}
+   */
+  function providerMachine(overrides = {}) {
+    return {
+      id: '8d99670f11de08',
+      name: 'young-lake-3097',
+      state: 'started',
+      region: 'syd',
+      image_ref: {
+        registry: 'registry.fly.io',
+        repository: 'sindustries-platform-production',
+        tag: 'deployment-01M96ZC2EQ6TRNK5G2YT013YCG',
+        digest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+        labels: { GH_REPO: 'Stoffer-Industries/sindustries' },
+      },
+      instance_id: '01M96ZEAQDKDQ9D911YNAEC4F6',
+      private_ip: 'fd00:dead:beef::1',
+      created_at: '2026-11-16T10:03:58Z',
+      updated_at: '2026-12-07T00:46:16Z',
+      config: {
+        env: { FLY_PROCESS_GROUP: 'platform', NODE_ENV: 'production' },
+        guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 },
+        metadata: {
+          fly_process_group: 'platform',
+          fly_release_id: 'rel_8ld7y4lmok992nwo',
+          fly_release_version: '25',
+        },
+        services: [{ protocol: 'tcp', internal_port: 8080 }],
+      },
+      ...overrides,
+    };
+  }
+
+  it('reads the memory, release and process group the provider actually emits', () => {
+    const machine = parseFlyMachine(providerMachine());
+
+    assert.equal(machine.processGroup, 'platform');
+    assert.equal(machine.memoryMb, 2048);
+    assert.equal(machine.release, 'rel_8ld7y4lmok992nwo');
+    assert.equal(machine.state, 'started');
+  });
+
+  it('reads the app name the capture injected, and reports no app when none was injected', () => {
+    assert.equal(parseFlyMachine(providerMachine({ app: DECLARED_APP })).app, DECLARED_APP);
+    assert.equal(parseFlyMachine(providerMachine()).app, null);
+  });
+
+  it('keeps the image repository rather than the whole image object', () => {
+    assert.equal(parseFlyMachine(providerMachine()).image, 'sindustries-platform-production');
+  });
+
+  it('never carries the private address or the environment into the record', () => {
+    const serialised = JSON.stringify(parseFlyMachine(providerMachine()));
+
+    assert.equal(serialised.includes('fd00:dead:beef'), false);
+    assert.equal(serialised.includes('NODE_ENV'), false);
+  });
+
+  it('still reads the older process_groups shape', () => {
+    const machine = parseFlyMachine(machinePayload());
+
+    assert.equal(machine.processGroup, 'app');
+    assert.equal(machine.memoryMb, 1024);
+  });
+
+  it('falls back to the process group in the environment when the metadata carries none', () => {
+    const raw = providerMachine();
+    raw.config = { ...raw.config, metadata: {} };
+
+    assert.equal(parseFlyMachine(raw).processGroup, 'platform');
+  });
+
+  it('classifies a provider-native machine of a declared app', () => {
+    const topology = {
+      apps: {
+        'sindustries-platform-production': {
+          processGroups: [{ name: 'platform', memoryMb: 2048 }],
+        },
+      },
+    };
+    const machine = parseFlyMachine(
+      providerMachine({ app: 'sindustries-platform-production' }),
+    );
+
+    assert.equal(classifyFlyMachine(machine, topology).classification, MACHINE_CLASSIFICATION.DECLARED_RUNTIME);
+  });
+});

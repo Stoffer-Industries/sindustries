@@ -142,12 +142,46 @@ export function isActiveMachineState(state) {
 }
 
 /**
+ * The first non-empty string of a list of candidates.
+ *
+ * @param {unknown[]} candidates
+ * @returns {string|null}
+ */
+function firstString(candidates) {
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    if (typeof candidate === 'object') continue;
+    const text = String(candidate).trim();
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
  * Parse one Machine out of a provider payload.
  *
- * Fly's Machines API returns a Machine with its shape under `config`:
- * the process groups live in `config.process_groups`, the app process
- * group is the one whose `type` is "app", and the memory of a process
- * group is its own `memory_mb`.
+ * THE PROVIDER DOES NOT EMIT THE SHAPE THIS FUNCTION USED TO EXPECT.
+ *
+ * `fly machines list --json` and `GET /v1/apps/<app>/machines` return a
+ * Machine whose shape is:
+ *
+ *   - the app name ONLY in the request path — the payload carries no
+ *     `app` at all, so a capture must inject it or the Machine cannot be
+ *     attributed to anything;
+ *   - `config.guest.memory_mb` for the memory of the guest;
+ *   - `config.metadata.fly_release_id` for the release;
+ *   - `config.metadata.fly_process_group` for the process group.
+ *
+ * There is no `release_id` and no `config.process_groups[]` in that
+ * payload. A parser that reads only those two places reads EVERY Machine
+ * in the organisation as null-valued, and an inventory built from it looks
+ * empty while the organisation is fully running — the worst possible
+ * failure for a tool whose job is to prove what exists.
+ *
+ * So this function reads the provider-native places FIRST and still
+ * accepts the older `config.process_groups[]` shape, because the Machines
+ * API has emitted both and a parser that understands only one of them
+ * reads half the organisation as empty.
  *
  * The console process group is not a runtime — it is an operator's shell —
  * so it is never the process group of record.
@@ -175,22 +209,33 @@ export function parseFlyMachine(raw) {
   if (!id) return null;
 
   const config = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
+  const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
+  const env = config.env && typeof config.env === 'object' ? config.env : {};
   const groups = Array.isArray(config.process_groups) ? config.process_groups : [];
-  const appGroup = groups.find(
-    (group) => group && typeof group === 'object' && String(group.type ?? '').toLowerCase() === 'app',
-  );
+  const appGroup =
+    groups.find(
+      (group) => group && typeof group === 'object' && String(group.type ?? '').toLowerCase() === 'app',
+    ) ??
+    groups.find((group) => group && typeof group === 'object' && Boolean(group.name)) ??
+    null;
 
-  const memoryMb = Number(appGroup?.memory_mb ?? config.memory_mb ?? Number.NaN);
+  const memoryMb = Number(appGroup?.memory_mb ?? guest.memory_mb ?? config.memory_mb ?? Number.NaN);
+
+  const image =
+    typeof raw.image_ref === 'string'
+      ? raw.image_ref
+      : firstString([raw.image_ref?.repository, raw.image_ref?.tag]);
 
   return {
     id,
-    app: raw.app ? String(raw.app) : raw.app_name ? String(raw.app_name) : null,
+    app: firstString([raw.app?.name, raw.app, raw.app_name]),
     state: String(raw.state ?? '').trim().toLowerCase(),
-    release: raw.release_id ? String(raw.release_id) : null,
-    processGroup: appGroup?.name ? String(appGroup.name) : null,
+    release: firstString([metadata.fly_release_id, raw.release_id, raw.release?.id]),
+    processGroup: firstString([metadata.fly_process_group, appGroup?.name, env.FLY_PROCESS_GROUP]),
     memoryMb: Number.isFinite(memoryMb) ? memoryMb : null,
-    createdAt: raw.created_at ? String(raw.created_at) : null,
-    image: raw.image_ref ? String(raw.image_ref) : null,
+    createdAt: firstString([raw.created_at, raw.createdAt]),
+    image,
   };
 }
 

@@ -36,6 +36,21 @@
  *      nonce for one Machine cannot authorise another, and a nonce for
  *      an old snapshot cannot authorise a change against a new one.
  *
+ * THE CAPTURE
+ *
+ * `capture` reads the WHOLE organisation, read-only, and writes the
+ * capture that `inventory` consumes. It exists because the provider does
+ * not emit the shape the parser used to expect: the app name lives only
+ * in the request path, the memory lives in `config.guest.memory_mb`, and
+ * the release and process group live in `config.metadata`. A capture
+ * written by hand proves nothing, and a capture taken from a payload the
+ * parser cannot read describes an organisation that looks empty while it
+ * is fully running.
+ *
+ * The capture carries the raw egress addresses the redaction layer needs
+ * to fingerprint, so it is written with owner-only permissions and the
+ * CLI refuses to write it inside a git working tree.
+ *
  * WHAT THIS FILE DOES NOT DO
  *
  * It never resizes anything (the sizing trials are a separate slice, and
@@ -51,8 +66,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -130,10 +146,270 @@ export function readJsonFile(path) {
  *
  * @param {string} path
  * @param {unknown} value
+ * @param {number} [mode] the file mode, for artifacts that carry raw
+ *   addresses and must not be world-readable
  */
-export function writeJsonFile(path, value) {
+export function writeJsonFile(path, value, mode) {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, {
+    encoding: 'utf8',
+    ...(mode === undefined ? {} : { mode }),
+  });
+}
+
+/**
+ * The nearest directory at or above `path` that is a git working tree.
+ *
+ * A capture carries the raw egress addresses that the redaction layer
+ * turns into fingerprints, so it must never land inside a repository: a
+ * committed raw address is a disclosure, and a staged one is a disclosure
+ * waiting for the next `git add -A`.
+ *
+ * @param {string} path
+ * @returns {string|null}
+ */
+export function findGitRoot(path) {
+  let current = resolve(dirname(path));
+  for (;;) {
+    if (existsSync(join(current, '.git'))) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+/**
+ * Project one provider Machine into the capture shape.
+ *
+ * The projection is MINIMAL ON PURPOSE. The provider payload carries
+ * things a capture file must not keep:
+ *
+ *   - `private_ip` — a raw address of the Machine;
+ *   - `image_ref.digest` and `image_ref.labels` — the digest and the
+ *     CI labels of the build;
+ *   - `config.env` — the Machine's environment, which may hold secrets
+ *     in any app, and which the parser never needs because the process
+ *     group also lives in the Machine metadata.
+ *
+ * What it keeps is exactly what the parser and the classifier need, at
+ * the PROVIDER-NATIVE field paths, so the shape the parser reads is the
+ * shape the provider emits rather than a shape somebody transcribed by
+ * hand.
+ *
+ * @param {unknown} raw a Machine object from the provider
+ * @param {string} appName the app the Machine was read for; the provider
+ *   does not carry it in the payload, so the capture injects it
+ * @returns {object} the projected Machine
+ */
+export function projectFlyMachine(raw, appName) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const config = source.config && typeof source.config === 'object' ? source.config : {};
+  const guest = config.guest && typeof config.guest === 'object' ? config.guest : {};
+  const metadata = config.metadata && typeof config.metadata === 'object' ? config.metadata : {};
+
+  const projected = {
+    id: String(source.id ?? source.machine_id ?? '').trim(),
+    app: String(appName ?? '').trim(),
+    state: String(source.state ?? '').trim().toLowerCase(),
+    region: source.region ? String(source.region) : null,
+    instance_id: source.instance_id ? String(source.instance_id) : null,
+    created_at: source.created_at ? String(source.created_at) : null,
+    updated_at: source.updated_at ? String(source.updated_at) : null,
+  };
+
+  if (guest.cpu_kind) projected.config = { ...(projected.config ?? {}), guest: { cpu_kind: String(guest.cpu_kind) } };
+  if (guest.cpus !== undefined) {
+    projected.config.guest.cpus = guest.cpus;
+  }
+  if (guest.memory_mb !== undefined) {
+    projected.config.guest.memory_mb = guest.memory_mb;
+  }
+
+  const keptMetadata = {};
+  for (const key of ['fly_release_id', 'fly_release_version', 'fly_process_group']) {
+    if (metadata[key] !== undefined && metadata[key] !== null) keptMetadata[key] = metadata[key];
+  }
+  if (Object.keys(keptMetadata).length > 0) {
+    projected.config = { ...(projected.config ?? {}), metadata: keptMetadata };
+  }
+
+  if (source.image_ref && typeof source.image_ref === 'object') {
+    projected.image_ref = { repository: String(source.image_ref.repository ?? '') };
+  }
+
+  return projected;
+}
+
+/**
+ * Project one provider egress allocation into the capture shape.
+ *
+ * `fly ips list --json` uses PascalCase keys (`ID`, `Address`, `Type`,
+ * `Region`, `CreatedAt`), while the Machines API uses snake_case. Reading
+ * `allocation.address` from that output yields null for every
+ * allocation, which the redaction layer would then report as
+ * "unresolved" — an allocation that exists and is invisible.
+ *
+ * @param {unknown} raw an allocation object from the provider
+ * @returns {{ id: string|null, address: string|null, type: string|null, region: string|null, createdAt: string|null }}
+ */
+export function projectFlyAllocation(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    id: firstNonEmpty(source.ID, source.id),
+    address: firstNonEmpty(source.Address, source.address),
+    type: firstNonEmpty(source.Type, source.type),
+    region: firstNonEmpty(source.Region, source.region),
+    createdAt: firstNonEmpty(source.CreatedAt, source.created_at),
+  };
+}
+
+/**
+ * The first non-empty string of a list of candidates.
+ *
+ * @param {unknown[]} candidates
+ * @returns {string|null}
+ */
+function firstNonEmpty(...candidates) {
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    if (typeof candidate === 'object') continue;
+    const text = String(candidate).trim();
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * Build the capture document from the provider payloads.
+ *
+ * The capture is the INPUT to the evidence build, so it carries the raw
+ * egress addresses the redaction layer needs to fingerprint. It is
+ * therefore not an artifact to commit: it is written outside source
+ * control (the CLI refuses a path inside a git working tree).
+ *
+ * It fails closed. A Machine that cannot be attributed to an app, or
+ * that carries no provider id, aborts the capture instead of being
+ * dropped: an inventory that silently omits a Machine it could not
+ * attribute is an inventory that lies about the size of the organisation.
+ *
+ * @param {object} input
+ * @param {string} input.organisation
+ * @param {string} input.capturedAt ISO-8601 capture time
+ * @param {Array<object>} input.apps [{ name, machines: [...], allocations: [...] }]
+ * @returns {object} the capture document
+ */
+export function buildFlyInventoryCapture({ organisation, capturedAt, apps } = {}) {
+  const entries = Array.isArray(apps) ? apps : [];
+  if (entries.length === 0) {
+    throw new Error(
+      'the capture read no apps; an unreadable app list is not an organisation with nothing in it',
+    );
+  }
+
+  const captured = entries.map((entry) => {
+    const name = String(entry?.name ?? '').trim();
+    if (!name) {
+      throw new Error('the capture read an app with no name, so nothing can be attributed to it');
+    }
+
+    const machines = (Array.isArray(entry?.machines) ? entry.machines : []).map((raw) => {
+      const projected = projectFlyMachine(raw, name);
+      if (!projected.id) {
+        throw new Error(
+          `the capture read a machine of app "${name}" with no provider id, so it cannot be identified`,
+        );
+      }
+      return projected;
+    });
+
+    const allocations = (Array.isArray(entry?.allocations) ? entry.allocations : []).map(
+      projectFlyAllocation,
+    );
+
+    return {
+      name,
+      machines,
+      egress: {
+        addresses: allocations.map((allocation) => allocation.address).filter(Boolean),
+        allocations,
+      },
+    };
+  });
+
+  return {
+    organisation: String(organisation ?? ''),
+    capturedAt: String(capturedAt ?? ''),
+    apps: captured,
+  };
+}
+
+/**
+ * Run a read-only `fly` command and parse its JSON output.
+ *
+ * The capture only ever runs read-only commands (`apps list`,
+ * `machines list`, `ips list`). Nothing here mutates the provider.
+ *
+ * @param {string[]} args
+ * @returns {unknown} the parsed JSON output
+ */
+export function runFlyJson(args) {
+  const command = ['fly', ...args].join(' ');
+  let stdout;
+  try {
+    stdout = execFileSync('fly', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  } catch (error) {
+    const stderr = String(error?.stderr ?? '').trim();
+    throw new Error(`\`${command}\` failed: ${stderr || error?.message || 'unknown error'}`);
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`\`${command}\` did not return JSON: ${error.message}`);
+  }
+}
+
+/**
+ * Capture the WHOLE organisation, read-only.
+ *
+ * Every app in the organisation is read, because an inventory that only
+ * covers the declared apps cannot prove that the declared apps are all
+ * there is. The app list is the only entry point: the app name lives in
+ * the request path for everything else, so a Machine read without it
+ * cannot be attributed to anything.
+ *
+ * @param {object} [options]
+ * @param {string[]} [options.onlyApps] read only these apps
+ * @param {Function} [options.runJson] the command runner, injected by tests
+ * @param {string} [options.capturedAt] the capture time
+ * @returns {object} the capture document
+ */
+export function captureFlyOrganisation({ onlyApps = [], runJson = runFlyJson, capturedAt } = {}) {
+  const appList = runJson(['apps', 'list', '--json']);
+  const listed = (Array.isArray(appList) ? appList : []).map((entry) => ({
+    name: firstNonEmpty(entry?.Name, entry?.name) ?? '',
+    organisation: firstNonEmpty(entry?.Organization?.Slug, entry?.organization?.slug) ?? '',
+  }));
+
+  const selected = listed.filter((entry) => entry.name);
+  if (selected.length === 0) {
+    throw new Error('`fly apps list` returned no app names, so the organisation cannot be read');
+  }
+  const wanted = onlyApps.length > 0 ? selected.filter((entry) => onlyApps.includes(entry.name)) : selected;
+  if (wanted.length === 0) {
+    throw new Error('no requested app exists in the organisation');
+  }
+
+  const apps = wanted.map((entry) => ({
+    name: entry.name,
+    machines: runJson(['machines', 'list', '--app', entry.name, '--json']),
+    allocations: runJson(['ips', 'list', '--app', entry.name, '--json']),
+  }));
+
+  return buildFlyInventoryCapture({
+    organisation: wanted.find((entry) => entry.organisation)?.organisation ?? '',
+    capturedAt: capturedAt ?? new Date().toISOString(),
+    apps,
+  });
 }
 
 /**
@@ -641,6 +917,30 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (command === 'capture') {
+      const out = String(args.out ?? '');
+      if (!out) {
+        throw new Error('`capture` needs `--out <file>` to write the capture to');
+      }
+      const root = findGitRoot(out);
+      if (root) {
+        throw new Error(
+          `refusing to write the capture to ${out}: it is inside the git working tree ${root}, and a capture carries raw egress addresses`,
+        );
+      }
+      const onlyApps = String(args.apps ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean);
+      const capture = captureFlyOrganisation({ onlyApps });
+      writeJsonFile(out, capture, 0o600);
+      const machineCount = capture.apps.reduce((total, app) => total + app.machines.length, 0);
+      console.error(
+        `wrote ${out} (${capture.apps.length} app(s), ${machineCount} machine(s)) — keep it outside source control`,
+      );
+      return 0;
+    }
+
     if (command === 'inventory') {
       const capture = readJsonFile(String(args.capture ?? ''));
       const topology = readJsonFile(String(args.topology ?? ''));
@@ -737,7 +1037,7 @@ export function main(argv = process.argv.slice(2)) {
     }
 
     console.error(
-      '::error::usage: right-size-fly.mjs <inventory|preflight|delete-machine|deallocate-egress|verify> [flags]',
+      '::error::usage: right-size-fly.mjs <capture|inventory|preflight|delete-machine|deallocate-egress|verify> [flags]',
     );
     return 2;
   } catch (error) {

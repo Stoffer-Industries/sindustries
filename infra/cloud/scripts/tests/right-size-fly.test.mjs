@@ -33,14 +33,19 @@ import { describe, it } from 'node:test';
 
 import {
   DEFAULT_MAX_EVIDENCE_AGE_MS,
+  buildFlyInventoryCapture,
   buildInventory,
   buildVerificationRecord,
+  captureFlyOrganisation,
   computeConfirmationNonce,
   evaluatePreflight,
+  findGitRoot,
   main,
   parseArgs,
   planEgressDeallocation,
   planMachineDeletion,
+  projectFlyAllocation,
+  projectFlyMachine,
 } from '../right-size-fly.mjs';
 
 const CAPTURED_AT = '2026-12-07T08:00:00Z';
@@ -629,5 +634,182 @@ describe('right-size-fly: the CLI', () => {
 describe('right-size-fly: the age limit', () => {
   it('is thirty minutes by default', () => {
     assert.equal(DEFAULT_MAX_EVIDENCE_AGE_MS, 30 * 60 * 1000);
+  });
+});
+
+describe('right-size-fly: the capture producer', () => {
+  /**
+   * A provider Machine as `fly machines list --json` emits it. Every value
+   * is fake.
+   *
+   * @param {object} overrides
+   * @returns {object}
+   */
+  function providerMachine(overrides = {}) {
+    return {
+      id: '8d99670f11de08',
+      name: 'young-lake-3097',
+      state: 'started',
+      region: 'syd',
+      image_ref: {
+        registry: 'registry.fly.io',
+        repository: 'sindustries-platform-production',
+        tag: 'deployment-01M96ZC2EQ6TRNK5G2YT013YCG',
+        digest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+        labels: { GH_REPO: 'Stoffer-Industries/sindustries' },
+      },
+      private_ip: 'fd00:dead:beef::1',
+      created_at: '2026-11-16T10:03:58Z',
+      updated_at: '2026-12-07T00:46:16Z',
+      config: {
+        env: { FLY_PROCESS_GROUP: 'platform', NODE_ENV: 'production' },
+        guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 2048 },
+        metadata: {
+          fly_process_group: 'platform',
+          fly_release_id: 'rel_8ld7y4lmok992nwo',
+          fly_release_version: '25',
+        },
+        services: [{ protocol: 'tcp', internal_port: 8080 }],
+      },
+      ...overrides,
+    };
+  }
+
+  /**
+   * The allocations as `fly ips list --json` emits them: PascalCase keys.
+   *
+   * @param {object} overrides
+   * @returns {object}
+   */
+  function providerAllocation(overrides = {}) {
+    return {
+      ID: '',
+      Address: '203.0.113.10',
+      Type: 'egress_v4',
+      Region: 'syd',
+      CreatedAt: '2026-11-17T13:18:23.961Z',
+      ServiceName: '',
+      Network: null,
+      ...overrides,
+    };
+  }
+
+  it('keeps the provider-native field paths the parser reads', () => {
+    const projected = projectFlyMachine(providerMachine(), 'sindustries-platform-production');
+
+    assert.equal(projected.id, '8d99670f11de08');
+    assert.equal(projected.app, 'sindustries-platform-production');
+    assert.equal(projected.state, 'started');
+    assert.equal(projected.config.guest.memory_mb, 2048);
+    assert.equal(projected.config.metadata.fly_release_id, 'rel_8ld7y4lmok992nwo');
+    assert.equal(projected.config.metadata.fly_process_group, 'platform');
+  });
+
+  it('drops the private address, the image digest and the environment', () => {
+    const serialised = JSON.stringify(projectFlyMachine(providerMachine(), 'an-app'));
+
+    assert.equal(serialised.includes('fd00:dead:beef'), false);
+    assert.equal(serialised.includes('sha256:0000'), false);
+    assert.equal(serialised.includes('NODE_ENV'), false);
+    assert.equal(serialised.includes('GH_REPO'), false);
+  });
+
+  it('reads the PascalCase allocation shape the provider emits', () => {
+    const allocation = projectFlyAllocation(providerAllocation());
+
+    assert.equal(allocation.address, '203.0.113.10');
+    assert.equal(allocation.type, 'egress_v4');
+    assert.equal(allocation.region, 'syd');
+  });
+
+  it('refuses a capture that read no app at all', () => {
+    assert.throws(
+      () => buildFlyInventoryCapture({ organisation: 'personal', capturedAt: '2026-12-07T09:00:00Z', apps: [] }),
+      /read no apps/,
+    );
+  });
+
+  it('refuses a machine that cannot be attributed to an app', () => {
+    assert.throws(
+      () =>
+        buildFlyInventoryCapture({
+          organisation: 'personal',
+          capturedAt: '2026-12-07T09:00:00Z',
+          apps: [{ name: '', machines: [providerMachine()], allocations: [] }],
+        }),
+      /app with no name/,
+    );
+  });
+
+  it('refuses a machine with no provider id rather than dropping it', () => {
+    assert.throws(
+      () =>
+        buildFlyInventoryCapture({
+          organisation: 'personal',
+          capturedAt: '2026-12-07T09:00:00Z',
+          apps: [{ name: 'an-app', machines: [{ state: 'started' }], allocations: [] }],
+        }),
+      /no provider id/,
+    );
+  });
+
+  it('reads every app of the organisation, not only the declared ones', () => {
+    const calls = [];
+    const capture = captureFlyOrganisation({
+      capturedAt: '2026-12-07T09:00:00Z',
+      runJson: (args) => {
+        calls.push(args.join(' '));
+        if (args[0] === 'apps') {
+          return [
+            { Name: 'declared-app', Organization: { Slug: 'personal' } },
+            { Name: 'undeclared-app', Organization: { Slug: 'personal' } },
+          ];
+        }
+        if (args[0] === 'machines') {
+          return [providerMachine()];
+        }
+        return [providerAllocation()];
+      },
+    });
+
+    assert.deepEqual(
+      capture.apps.map((app) => app.name),
+      ['declared-app', 'undeclared-app'],
+    );
+    assert.equal(capture.organisation, 'personal');
+    assert.equal(calls.filter((call) => call.startsWith('machines list')).length, 2);
+    assert.equal(calls.filter((call) => call.startsWith('ips list')).length, 2);
+  });
+
+  it('refuses an app list it could not read', () => {
+    assert.throws(
+      () =>
+        captureFlyOrganisation({
+          runJson: () => [],
+        }),
+      /returned no app names/,
+    );
+  });
+
+  it('refuses to write a capture inside a git working tree', () => {
+    const originalError = console.error;
+    const errors = [];
+    console.error = (message) => errors.push(String(message));
+    let code;
+    try {
+      code = main(['capture', '--out', `${process.cwd()}/infra/cloud/capture.json`]);
+    } finally {
+      console.error = originalError;
+    }
+
+    assert.equal(code, 2);
+    assert.ok(errors.join('\n').includes('inside the git working tree'));
+  });
+
+  it('knows which paths are inside a repository and which are not', () => {
+    assert.ok(findGitRoot(`${process.cwd()}/infra/cloud/capture.json`));
+    // The filesystem root has no repository above it. (`os.tmpdir()` is not
+    // usable here: this host points it INSIDE the workspace repository.)
+    assert.equal(findGitRoot('/capture.json'), null);
   });
 });
