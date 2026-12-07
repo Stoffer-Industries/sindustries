@@ -23,6 +23,16 @@ release ids and one-way egress fingerprints only. No raw IP address, token,
 secret value or production request body appears in it — the build refuses to
 write a record that carries one.
 
+**Addendum — the egress audit was corrected after this window.** A second
+read-only read of the same organisation at `2026-12-07T19:59:52.553Z` (the
+same 9 Machines, the same 14 allocations) found that the egress audit in the
+JSON excerpts BELOW was produced before commit `ab3e2d7d` and counted every
+address an app holds, including the shared IPv4 and the anycast IPv6 that
+ship with every app and cannot be deallocated. The corrected reading is in
+**"## Addendum — the corrected egress audit"** at the end of this record.
+Everything else in this record — the inventory, the reconciliation, the
+prices, the eligibility verdicts — is unchanged by that fix and still stands.
+
 ---
 
 ## Header
@@ -980,6 +990,56 @@ headroom threshold that AC2 and AC3 are measured against is undefined.
 | --- | --- | --- |
 | AC2 probe trial at 256 MB — production window, headroom threshold, candidate deploy and post-read | Quinn (window) / Tom (threshold) | yes |
 | AC3 platform trial at 1 GB — production window, headroom threshold, representative read/write and queue load | Quinn (window) / Tom (threshold and write choice) | yes |
-| AC4 egress — dependency-owner confirmation and live allowlist comparison for all 14 allocations (4 static) | Quinn / dependency owners | yes |
+| AC4 egress — dependency-owner confirmation and live allowlist comparison for the **4 static egress allocations** (the other 10 allocations are the plan-included shared IPv4 and anycast IPv6 and cannot be deallocated, so they need no owner confirmation — corrected by the addendum below) | Quinn / dependency owners | yes |
 | AC5 free-tier success definition — what "near free tier" means for the account, given compute and account eligibility are both `ineligible` | Tom | yes |
 | `docs/systems/cloud-platform.md` — accepted topology, before/after cost, free-tier result and paid-resource owners | Rowan | no — lands with the trial outcome |
+
+## Addendum — the corrected egress audit
+
+**Second read-only read.** `2026-12-07T19:59:52.553Z` (the first window in
+this record read the organisation at `2026-12-07T15:33:02.249Z`). The second
+read found **the same 9 Machines across the same 5 apps, in the same states,
+with the same 14 egress allocations** — nothing about the organisation
+changed between the two reads. The read was read-only: `fly apps list`,
+`fly machines list`, `fly ips list`, through the allowlisted runner. No
+deploy, no resize, no restart, no Machine deletion, no IP deallocation.
+
+**What the second read changed, and why.** The egress audit in the JSON
+excerpts above was produced by code that flattened the capture's typed
+allocations to a bare address list before the audit saw them, so the audit
+could not tell a chargeable static egress IP from a shared IPv4 or the
+anycast IPv6 that ship with every app. The audit therefore counted, and
+asked about, addresses that **cannot be deallocated at all** — and it
+reported an egress difference for every app in the organisation, including
+the three apps whose allocations are entirely plan-included. Commit
+`ab3e2d7d` carries the allocation type into the decision: the plan-included
+allocations are recorded and counted, and the decision — the allowlist check
+and the owner confirmation — speaks about the rest.
+
+**The corrected audit.**
+
+| App | allocations by type | audited (static egress) | plan-included | decision |
+| --- | --- | --- | --- | --- |
+| `gymtrack-mcp` | `shared_v4` 1, `v6` 1 | 0 | 2 | `retain` — every address is included in the plan and cannot be deallocated |
+| `sindustries-health-probe-production` | `egress_v4` 1, `egress_v6` 1, `shared_v4` 1, `v6` 1 | 2 | 2 | `unresolved` — "2 of 2 address(es) have no owner confirmation that they are unused" |
+| `sindustries-health-probe-staging` | `shared_v4` 1, `v6` 1 | 0 | 2 | `retain` — nothing to deallocate |
+| `sindustries-platform-production` | `egress_v4` 1, `egress_v6` 1, `shared_v4` 1, `v6` 1 | 2 | 2 | `unresolved` — "2 of 2 address(es) have no owner confirmation that they are unused" |
+| `sindustries-platform-staging` | `shared_v4` 1, `v6` 1 | 0 | 2 | `retain` — nothing to deallocate |
+
+**What it means for the reconciliation.** The three apps that carry only
+plan-included addresses no longer appear as carrying an egress difference —
+the excerpt above lists them as `the egress of "<app>" is unresolved: 2 of 2
+address(es) have no owner confirmation that they are unused`, which was true
+of the address list and false of the audited set. The two production apps
+still do, and now say "2 of 2" instead of "4 of 4", because the two static
+egress IPs are the two addresses an operator can actually act on.
+
+**What it does NOT change.** The price table is unchanged by the fix: the
+billing floor stays **$47.16/month** (compute $32.76 + egress $14.40), the
+free-plan compute verdict stays `ineligible` ($32.76 above the $5 credit;
+4 running Machines above the 3-Machine limit) and the account verdict stays
+`ineligible` (the $14.40 of static egress is outside the credit). The
+inventory is unchanged: 9 Machines, 4 started, 5 stopped, **0 stale and 0
+canary**, so AC1's cleanup hypothesis still yields zero candidates and the
+AC1 deletion leg still needs an operator's word on which stopped Machines
+are superseded rather than rollback material.
