@@ -362,6 +362,9 @@ function firstNonEmpty(...candidates) {
  * that carries no provider id, aborts the capture instead of being
  * dropped: an inventory that silently omits a Machine it could not
  * attribute is an inventory that lies about the size of the organisation.
+ * The same holds for the egress allocations: a payload that is not a
+ * list aborts the capture, because an unread allocation list that
+ * becomes an empty one prices egress at zero dollars.
  *
  * @param {object} input
  * @param {string} input.organisation
@@ -393,9 +396,14 @@ export function buildFlyInventoryCapture({ organisation, capturedAt, apps } = {}
       return projected;
     });
 
-    const allocations = (Array.isArray(entry?.allocations) ? entry.allocations : []).map(
-      projectFlyAllocation,
-    );
+    const allocations = Array.isArray(entry?.allocations)
+      ? entry.allocations.map(projectFlyAllocation)
+      : null;
+    if (allocations === null) {
+      throw new Error(
+        `the capture read the egress allocations of app "${name}" in a shape that is not a list, so its egress cost cannot be priced`,
+      );
+    }
 
     return {
       name,
@@ -1144,6 +1152,8 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
   const apps = [];
   const allMachines = [];
   const allAllocations = [];
+  const unreadEgressApps = [];
+  let readAllocationCount = 0;
 
   for (const entry of Array.isArray(capture?.apps) ? capture.apps : []) {
     const name = String(entry?.name ?? '');
@@ -1167,9 +1177,19 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
       return machine;
     });
 
-    const allocations = Array.isArray(entry?.egress?.allocations) ? entry.egress.allocations : [];
-    for (const allocation of allocations) {
-      allAllocations.push({ ...allocation, app: name });
+    const egressRead = Array.isArray(entry?.egress?.allocations);
+    const allocations = egressRead ? entry.egress.allocations : [];
+    if (egressRead) {
+      for (const allocation of allocations) {
+        allAllocations.push({ ...allocation, app: name });
+      }
+      readAllocationCount += allocations.length;
+    } else {
+      // The capture carries no readable allocation list for this app, so
+      // its egress cost is UNKNOWN — not zero. The marker keeps the
+      // section unresolved instead of pricing it at $0.
+      allAllocations.push({ app: name, unread: true });
+      unreadEgressApps.push(name);
     }
 
     const started = machines.filter((machine) => isStartedMachineState(machine.state));
@@ -1226,12 +1246,17 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
       machines,
       egress: {
         allocationCount: allocations.length,
+        read: egressRead,
         types: allocations.reduce((counts, allocation) => {
           const type = String(allocation?.type ?? 'unknown');
           return { ...counts, [type]: (counts[type] ?? 0) + 1 };
         }, {}),
         decision: evidenceApp?.egress?.decision ?? 'unresolved',
-        reason: evidenceApp?.egress?.reason ?? null,
+        reason:
+          evidenceApp?.egress?.reason ??
+          (egressRead
+            ? null
+            : 'the capture carries no readable egress allocation list for this app, so its egress cost is unknown, not zero'),
       },
       differences,
     });
@@ -1252,7 +1277,8 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
       machines: allMachines.length,
       startedMachines: allMachines.filter((machine) => isStartedMachineState(machine.state)).length,
       stoppedMachines: allMachines.filter((machine) => !isStartedMachineState(machine.state)).length,
-      egressAllocations: allAllocations.length,
+      egressAllocations: readAllocationCount,
+      unreadEgressApps,
       staticEgressAllocations: allAllocations.filter(
         (allocation) => String(allocation?.type ?? '').toLowerCase().startsWith('egress_'),
       ).length,

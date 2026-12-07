@@ -175,16 +175,42 @@ export function priceMachineMonth(machine, facts = FLY_PRICING_FACTS) {
  * An allocation type the model does not know is UNRESOLVED — an
  * unrecognised allocation is not a free one.
  *
- * @param {Array<object>} allocations [{ type }]
+ * An allocation list that was NOT READ is unresolved too. A list that
+ * could not be read and a list that was read and is empty are different
+ * facts, and only the second one is worth zero dollars: pricing an
+ * unread list at $0 reports "free" for a section nobody looked at.
+ *
+ * @param {Array<object>} allocations [{ type }] or [{ app, unread: true }]
  * @param {object} [facts]
- * @returns {{ status: 'priced'|'unresolved', usd: number, items: Array<object>, reason?: string }}
+ * @returns {{ status: 'priced'|'unresolved', usd: number|null, items: Array<object>, reason?: string }}
  */
 export function priceEgressAllocations(allocations, facts = FLY_PRICING_FACTS) {
+  if (!Array.isArray(allocations)) {
+    return {
+      status: 'unresolved',
+      usd: null,
+      items: [],
+      reason:
+        'the egress allocation list was not read, so the egress cost cannot be read — an unread list is not an empty one',
+    };
+  }
+
   const items = [];
-  let unresolved = 0;
+  let unread = 0;
+  let unknownType = 0;
   let total = 0;
 
-  for (const allocation of Array.isArray(allocations) ? allocations : []) {
+  for (const allocation of allocations) {
+    if (allocation?.unread === true) {
+      unread += 1;
+      items.push({
+        type: 'unread',
+        app: allocation?.app ?? null,
+        usd: null,
+        basis: 'the egress allocations of this app could not be read, so their price cannot be read',
+      });
+      continue;
+    }
     const type = String(allocation?.type ?? '').trim().toLowerCase();
     if (type === 'egress_v4' || type === 'egress_v6') {
       total += facts.staticEgressIpUsdPerMonth;
@@ -195,7 +221,7 @@ export function priceEgressAllocations(allocations, facts = FLY_PRICING_FACTS) {
     } else if (type === 'shared_v4' || type === 'v6') {
       items.push({ type, usd: 0, basis: 'a shared IPv4 or anycast IPv6 address, which every plan includes' });
     } else {
-      unresolved += 1;
+      unknownType += 1;
       items.push({
         type: type || 'unknown',
         usd: null,
@@ -204,12 +230,19 @@ export function priceEgressAllocations(allocations, facts = FLY_PRICING_FACTS) {
     }
   }
 
-  if (unresolved > 0) {
+  if (unread > 0 || unknownType > 0) {
+    const reasons = [];
+    if (unread > 0) {
+      reasons.push(`${unread} app(s) had their egress allocations unread`);
+    }
+    if (unknownType > 0) {
+      reasons.push(`${unknownType} allocation(s) carry a type the price table does not name`);
+    }
     return {
       status: 'unresolved',
       usd: roundUsd(total),
       items,
-      reason: `${unresolved} allocation(s) carry a type the price table does not name`,
+      reason: reasons.join('; '),
     };
   }
   return { status: 'priced', usd: roundUsd(total), items };
@@ -270,6 +303,10 @@ export function estimateMonthlyCost({ machines, allocations, facts = FLY_PRICING
 
   const egress = priceEgressAllocations(allocations, facts);
   const computeStatus = unresolvedCompute > 0 ? 'unresolved' : 'priced';
+  // An egress section that could not be read contributes nothing to the
+  // floor — a floor is a lower bound, and an unread section is a zero
+  // lower bound, not a zero price.
+  const egressFloor = Number.isFinite(egress.usd) ? egress.usd : 0;
 
   return {
     facts: {
@@ -310,8 +347,11 @@ export function estimateMonthlyCost({ machines, allocations, facts = FLY_PRICING
       usd: null,
       basis: 'the organisation support plan is not exposed by the API',
     },
-    floorUsd: roundUsd(computeUsd + egress.usd),
-    floorMeans: 'the compute and egress charges that could be read from the live topology; every other section is named as unresolved above',
+    floorUsd: roundUsd(computeUsd + egressFloor),
+    floorMeans:
+      egress.status === 'priced'
+        ? 'the compute and egress charges that could be read from the live topology; every other section is named as unresolved above'
+        : 'the compute charges that could be read from the live topology; the egress charges could not be read, so they contribute nothing to this floor, and every other section is named as unresolved above',
   };
 }
 
@@ -367,8 +407,13 @@ export function evaluateFreePlanEligibility({ cost, machines, facts = FLY_PRICIN
       `${staticEgress.length} static egress IPs cost $${cost.egress.usd}/month and the free plan credit does not cover static egress IPs`,
     );
   }
-  if (cost?.egress?.status === 'unresolved' && accountStatus !== 'ineligible') {
-    accountStatus = 'unresolved';
+  if (cost?.egress?.status === 'unresolved') {
+    // An unread egress section is named even when another section has
+    // already decided the verdict: the verdict is about the account, and
+    // the reasons say how much of it was actually read.
+    if (accountStatus !== 'ineligible') {
+      accountStatus = 'unresolved';
+    }
     accountReasons.push(cost.egress.reason);
   }
   if (accountStatus === 'unresolved') {

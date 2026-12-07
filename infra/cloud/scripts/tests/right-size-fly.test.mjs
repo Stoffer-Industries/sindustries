@@ -909,6 +909,18 @@ describe('right-size-fly: the capture producer', () => {
     );
   });
 
+  it('refuses an egress allocation payload that is not a list rather than pricing egress at zero', () => {
+    assert.throws(
+      () =>
+        buildFlyInventoryCapture({
+          organisation: 'personal',
+          capturedAt: '2026-12-07T09:00:00Z',
+          apps: [{ name: 'an-app', machines: [providerMachine()], allocations: { TotalCount: 0 } }],
+        }),
+      /not a list/,
+    );
+  });
+
   it('reads every app of the organisation, not only the declared ones', () => {
     const calls = [];
     const capture = captureFlyOrganisation({
@@ -1143,6 +1155,60 @@ describe('right-size-fly: the reconciliation', () => {
 
     assert.equal(JSON.stringify(record).includes('203.0.113.7'), false);
     assert.equal(record.apps[0].egress.allocationCount, 1);
+  });
+
+  it('does not price the egress of an app the capture could not read at zero', () => {
+    const capture = {
+      ...CAPTURE,
+      apps: [{ name: 'platform-production', machines: CAPTURE.apps[0].machines }],
+    };
+    const record = buildReconciliation({ capture, topology: TOPOLOGY });
+
+    assert.equal(record.apps[0].egress.read, false);
+    assert.deepEqual(record.totals.unreadEgressApps, ['platform-production']);
+    assert.equal(record.cost.egress.status, 'unresolved');
+    assert.ok(record.eligibility.account.reasons.join(' ').includes('unread'));
+  });
+
+  it('will not show an account as free while its egress was not read', () => {
+    const capture = {
+      ...CAPTURE,
+      apps: [
+        {
+          name: 'platform-production',
+          machines: [
+            {
+              id: 'm-1',
+              app: 'platform-production',
+              state: 'started',
+              config: { guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 256 } },
+            },
+          ],
+        },
+      ],
+    };
+    const topology = {
+      apps: {
+        'platform-production': { processGroups: [{ name: 'platform', memoryMb: 256 }] },
+      },
+    };
+    const record = buildReconciliation({ capture, topology });
+
+    assert.equal(record.cost.compute.usd, 2.19);
+    assert.equal(record.cost.egress.status, 'unresolved');
+    assert.equal(record.eligibility.compute.status, 'eligible');
+    assert.equal(record.eligibility.account.status, 'unresolved');
+    assert.ok(record.eligibility.account.reasons.join(' ').includes('unread'));
+  });
+
+  it('keeps an unread egress section out of the floor instead of pricing it at zero', () => {
+    const capture = {
+      ...CAPTURE,
+      apps: [{ name: 'platform-production', machines: CAPTURE.apps[0].machines }],
+    };
+    const record = buildReconciliation({ capture, topology: TOPOLOGY });
+
+    assert.equal(record.cost.floorUsd, 12.69);
   });
 
   it('reports the stopped Machine of a declared app as rollback material, not as a candidate', () => {

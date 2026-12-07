@@ -588,6 +588,41 @@ describe('fly-cost-model: the published prices', () => {
     assert.equal(priced.status, 'unresolved');
   });
 
+  it('does not call an allocation list it never read free', () => {
+    const priced = priceEgressAllocations(undefined);
+
+    assert.equal(priced.status, 'unresolved');
+    assert.equal(priced.usd, null);
+    assert.ok(priced.reason.includes('was not read'));
+  });
+
+  it('calls a list it read and found empty zero', () => {
+    const priced = priceEgressAllocations([]);
+
+    assert.equal(priced.status, 'priced');
+    assert.equal(priced.usd, 0);
+  });
+
+  it('does not call the egress of an app it could not read free', () => {
+    const priced = priceEgressAllocations([{ app: 'platform-production', unread: true }]);
+
+    assert.equal(priced.status, 'unresolved');
+    assert.equal(priced.usd, 0);
+    assert.ok(priced.reason.includes('unread'));
+  });
+
+  it('keeps an unread egress section out of the floor instead of pricing it at zero', () => {
+    const cost = estimateMonthlyCost({
+      machines: [
+        { id: 'm1', app: 'a', state: 'started', cpuKind: 'shared', cpus: 1, memoryMb: 256 },
+      ],
+    });
+
+    assert.equal(cost.egress.status, 'unresolved');
+    assert.equal(cost.floorUsd, 2.19);
+    assert.ok(cost.floorMeans.includes('egress charges could not be read'));
+  });
+
   it('estimates a floor and names every section it could not read', () => {
     const cost = estimateMonthlyCost({
       machines: [
