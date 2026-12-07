@@ -1462,13 +1462,16 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
  * behind a record that looked exactly like a successful one.
  *
  * So the post-change read is judged by the same rules the preflight uses,
- * plus the two that only make sense after a change:
+ * plus the three that only make sense after a change:
  *
  *   - production must be AVAILABLE: the health read must be present, carry
  *     routes, and every route must be ok (the preflight's own rules);
  *   - production must be STABLE: no OOM and no restart since the pre-read;
  *   - the read must be COMPLETE: a section that could not be read proves
- *     nothing, so it is a blocker and not a gap in the record.
+ *     nothing, so it is a blocker and not a gap in the record;
+ *   - the read must be LATER than the pre-read: a read taken before the
+ *     change (or at the same instant) describes the organisation as it was
+ *     BEFORE the change, so it proves nothing about it.
  *
  * The headroom THRESHOLD is deliberately not judged here. It differs per
  * surface and only Tom can accept it, so the record carries the observed
@@ -1477,9 +1480,13 @@ export function buildReconciliation({ capture, topology, topologySource = null, 
  *
  * @param {object} [input]
  * @param {object|null} [input.postRead] the post-change read
+ * @param {string|null} [input.preReadCapturedAt] the capture time of the
+ *   PRE-change read (the evidence document's own capture time). The order
+ *   of the two reads is what makes the second one a POST-change read, so
+ *   a judgement without it cannot be made.
  * @returns {{ ok: boolean, blockers: Array<{ code: string, message: string }> }}
  */
-export function evaluatePostChangeRead({ postRead } = {}) {
+export function evaluatePostChangeRead({ postRead, preReadCapturedAt = null } = {}) {
   const blockers = [];
   const read =
     postRead && typeof postRead === 'object' && !Array.isArray(postRead) ? postRead : null;
@@ -1495,6 +1502,37 @@ export function evaluatePostChangeRead({ postRead } = {}) {
       blocker(
         'post-read-missing',
         'the post-change read carries no capture time, so it cannot be matched to the change',
+      ),
+    );
+  }
+
+  // CHRONOLOGY. A post-change read is only a post-change read if it was
+  // taken AFTER the pre-change read. Handing `verify` the pre-read — or a
+  // read from before the trial — proves nothing about the change, and the
+  // record would carry a "verified" verdict stamped with a time before the
+  // trial began. The order of the two reads is the thing that makes the
+  // second one a verification, so it is judged, not assumed.
+  const postReadAt = parseTimestamp(read.capturedAt);
+  const preReadAt = parseTimestamp(preReadCapturedAt);
+  if (preReadAt === null) {
+    blockers.push(
+      blocker(
+        'post-read-order-unprovable',
+        'the pre-change read carries no readable capture time, so the order of the two reads cannot be established',
+      ),
+    );
+  } else if (postReadAt === null) {
+    blockers.push(
+      blocker(
+        'post-read-order-unprovable',
+        'the post-change read carries a capture time that cannot be read, so the order of the two reads cannot be established',
+      ),
+    );
+  } else if (postReadAt <= preReadAt) {
+    blockers.push(
+      blocker(
+        'post-read-not-after-change',
+        `the post-change read was captured at ${String(read.capturedAt)}, which is not after the pre-change read at ${String(preReadCapturedAt)}, so it describes the organisation as it was BEFORE the change`,
       ),
     );
   }
@@ -1610,7 +1648,15 @@ export function buildVerificationRecord({ evidence, postRead }) {
 
   // The post-change read is JUDGED, not only filed. A failed verification
   // is recorded as a failed verification.
-  const verification = evaluatePostChangeRead({ postRead: read });
+  //
+  // The evidence document IS the pre-change read: its capture time is the
+  // moment the organisation was read BEFORE the change. The verification
+  // is only about the changed organisation if the post-read was taken
+  // after it, so the order is judged rather than assumed.
+  const verification = evaluatePostChangeRead({
+    postRead: read,
+    preReadCapturedAt: evidence?.capturedAt ?? null,
+  });
 
   const change = evidence?.change && typeof evidence.change === 'object' ? evidence.change : {};
   const updated = {
@@ -1620,8 +1666,10 @@ export function buildVerificationRecord({ evidence, postRead }) {
       verifiedAt: String(read.capturedAt ?? ''),
       verification: {
         status: verification.ok ? 'verified' : 'failed',
-        judged: ['availability', 'stability', 'completeness'],
+        judged: ['availability', 'stability', 'completeness', 'chronology'],
         unjudged: ['headroom-threshold'],
+        preReadCapturedAt: String(evidence?.capturedAt ?? ''),
+        postReadCapturedAt: String(read.capturedAt ?? ''),
         headroom: headroomFacts(read.memory),
         blockers: verification.blockers,
       },

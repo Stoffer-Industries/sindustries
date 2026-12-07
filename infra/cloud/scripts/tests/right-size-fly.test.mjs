@@ -759,13 +759,13 @@ describe('right-size-fly: the post-change read is judged', () => {
   const codes = (result) => result.blockers.map((entry) => entry.code);
 
   it('passes a complete, healthy, stable post-read', () => {
-    const result = evaluatePostChangeRead({ postRead: goodPostRead() });
+    const result = evaluatePostChangeRead({ postRead: goodPostRead(), preReadCapturedAt: CAPTURED_AT });
     assert.deepEqual(result.blockers, []);
     assert.equal(result.ok, true);
   });
 
   it('fails a post-read with no read at all', () => {
-    const result = evaluatePostChangeRead({ postRead: null });
+    const result = evaluatePostChangeRead({ postRead: null, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-missing'));
   });
@@ -773,7 +773,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read with no capture time', () => {
     const postRead = goodPostRead();
     delete postRead.capturedAt;
-    const result = evaluatePostChangeRead({ postRead });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-missing'));
   });
@@ -781,7 +781,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read whose health route is not ok', () => {
     const postRead = goodPostRead();
     postRead.health = { routes: [{ path: '/__status', ok: false }] };
-    const result = evaluatePostChangeRead({ postRead });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('unhealthy-route'));
   });
@@ -789,7 +789,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read with no health read at all', () => {
     const postRead = goodPostRead();
     postRead.health = null;
-    const result = evaluatePostChangeRead({ postRead });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('health-unreadable'));
   });
@@ -797,17 +797,17 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read that records an OOM or a restart', () => {
     const withOom = goodPostRead();
     withOom.events = { ooms: 1, restarts: 0 };
-    assert.ok(codes(evaluatePostChangeRead({ postRead: withOom })).includes('production-unstable'));
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withOom, preReadCapturedAt: CAPTURED_AT })).includes('production-unstable'));
 
     const withRestart = goodPostRead();
     withRestart.events = { ooms: 0, restarts: 2 };
-    assert.ok(codes(evaluatePostChangeRead({ postRead: withRestart })).includes('production-unstable'));
+    assert.ok(codes(evaluatePostChangeRead({ postRead: withRestart, preReadCapturedAt: CAPTURED_AT })).includes('production-unstable'));
   });
 
   it('fails a post-read whose events section carries no counters', () => {
     const postRead = goodPostRead();
     postRead.events = { nothing: 'useful' };
-    const result = evaluatePostChangeRead({ postRead });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-incomplete'));
   });
@@ -815,7 +815,7 @@ describe('right-size-fly: the post-change read is judged', () => {
   it('fails a post-read whose section could not be read', () => {
     const postRead = goodPostRead();
     postRead.topology = null;
-    const result = evaluatePostChangeRead({ postRead });
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
     assert.equal(result.ok, false);
     assert.ok(codes(result).includes('post-read-incomplete'));
   });
@@ -829,7 +829,7 @@ describe('right-size-fly: the post-change read is judged', () => {
       rollback: ROLLBACK,
       health,
     });
-    const post = evaluatePostChangeRead({ postRead: { ...goodPostRead(), health } });
+    const post = evaluatePostChangeRead({ postRead: { ...goodPostRead(), health }, preReadCapturedAt: CAPTURED_AT });
     assert.ok(codes(preflight).includes('unhealthy-route'));
     assert.ok(codes(post).includes('unhealthy-route'));
   });
@@ -855,6 +855,81 @@ describe('right-size-fly: the post-change read is judged', () => {
       peakRatio: 0.703,
     });
     assert.ok(updated.change.verification.unjudged.includes('headroom-threshold'));
+  });
+});
+
+/**
+ * The post-change read must come AFTER the pre-change read.
+ *
+ * The evidence document IS the pre-change read. Handing `verify` that same
+ * document as the post-read — or a read from before the trial — proves
+ * nothing about the change, and the record would carry a "verified" verdict
+ * stamped with a time before the trial began: the failure slice 20 closed,
+ * reopened through a different door.
+ */
+describe('right-size-fly: the post-change read must come after the pre-change read', () => {
+  const goodPostRead = () => ({
+    capturedAt: '2026-12-07T08:20:00Z',
+    health: { routes: [{ path: '/__status', ok: true }] },
+    topology: { apps: [{ name: 'sindustries-platform-production', machineCount: 1 }] },
+    events: { ooms: 0, restarts: 0 },
+    memory: { limitMb: 256, peakWorkingSetMb: 180 },
+  });
+
+  const codes = (result) => result.blockers.map((entry) => entry.code);
+
+  it('fails a post-read captured BEFORE the pre-change read', () => {
+    const postRead = { ...goodPostRead(), capturedAt: '2026-12-07T07:30:00Z' };
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-not-after-change'));
+  });
+
+  it('fails a post-read captured at the SAME instant as the pre-change read', () => {
+    const postRead = { ...goodPostRead(), capturedAt: CAPTURED_AT };
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-not-after-change'));
+  });
+
+  it('fails when the pre-change read carries no readable capture time', () => {
+    const result = evaluatePostChangeRead({
+      postRead: goodPostRead(),
+      preReadCapturedAt: null,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-order-unprovable'));
+  });
+
+  it('fails when the post-change read carries an unreadable capture time', () => {
+    const postRead = { ...goodPostRead(), capturedAt: 'not-a-timestamp' };
+    const result = evaluatePostChangeRead({ postRead, preReadCapturedAt: CAPTURED_AT });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('post-read-order-unprovable'));
+  });
+
+  it('accepts a post-read captured after the pre-change read', () => {
+    const result = evaluatePostChangeRead({
+      postRead: goodPostRead(),
+      preReadCapturedAt: CAPTURED_AT,
+    });
+    assert.deepEqual(result.blockers, []);
+    assert.equal(result.ok, true);
+  });
+
+  it('records the failed verdict, with BOTH capture times, so the order is visible', () => {
+    const updated = buildVerificationRecord({
+      evidence: makeEvidence(),
+      postRead: { ...goodPostRead(), capturedAt: '2026-12-07T07:30:00Z' },
+    });
+    assert.equal(updated.change.verification.status, 'failed');
+    assert.ok(
+      updated.change.verification.blockers.some(
+        (entry) => entry.code === 'post-read-not-after-change',
+      ),
+    );
+    assert.equal(updated.change.verification.preReadCapturedAt, CAPTURED_AT);
+    assert.equal(updated.change.verification.postReadCapturedAt, '2026-12-07T07:30:00Z');
   });
 });
 
@@ -906,6 +981,23 @@ describe('right-size-fly: the CLI judges the verification', () => {
     assert.notEqual(code, 0);
     assert.equal(record.change.verification.status, 'failed');
     assert.ok(record.change.verification.blockers.length > 0);
+  });
+
+  it('exits non-zero when the post-change read was taken BEFORE the pre-change read', () => {
+    const { code, record } = runVerify({ ...goodPostRead(), capturedAt: '2026-12-07T07:30:00Z' });
+    assert.notEqual(code, 0);
+    assert.equal(record.change.verification.status, 'failed');
+    assert.ok(
+      record.change.verification.blockers.some(
+        (entry) => entry.code === 'post-read-not-after-change',
+      ),
+    );
+  });
+
+  it('refuses to verify the PRE-change read against itself', () => {
+    const { code, record } = runVerify({ ...goodPostRead(), capturedAt: CAPTURED_AT });
+    assert.notEqual(code, 0);
+    assert.equal(record.change.verification.status, 'failed');
   });
 });
 

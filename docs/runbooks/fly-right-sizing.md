@@ -226,16 +226,19 @@ means no nonce is issued.
 **Not a preflight blocker — a FAILED post-change verification:**
 
 `verify` judges the read that comes AFTER the change. The preflight's health
-rules (`health-unreadable`, `unhealthy-route`) apply to it unchanged, plus two
-that only make sense after a change: production must be STABLE, and the read
-must be COMPLETE. A failed verification is recorded in the evidence AND exits
-non-zero, so a trial that left production unhealthy cannot read as a green
-run.
+rules (`health-unreadable`, `unhealthy-route`) apply to it unchanged, plus
+three that only make sense after a change: production must be STABLE, the
+read must be COMPLETE, and the read must be LATER than the pre-change read.
+A failed verification is recorded in the evidence AND exits non-zero, so a
+trial that left production unhealthy cannot read as a green run — and a read
+taken before the change cannot pass as a verification of it.
 
 | Refusal | What it refuses | What the operator must do |
 | --- | --- | --- |
 | `post-read-missing` | There is no post-change read, or it carries no capture time | Take the post-read. A change that was never read back was never verified |
 | `post-read-incomplete` | A section of the post-change read could not be read, is empty, or carries no OOM/restart counters | Read the section. An unread section proves nothing — the same rule the preflight applies |
+| `post-read-not-after-change` | The post-change read was captured at or BEFORE the pre-change read | Take the read AFTER the change. A read from before the trial describes the organisation as it was before the change, so it proves nothing about it |
+| `post-read-order-unprovable` | One of the two capture times cannot be read, so the order of the reads cannot be established | Re-capture the pre-change read, then the post-change read. An unreadable timestamp is not an order |
 | `production-unstable` | The post-change read records an OOM or a restart since the pre-read | Roll back to the committed size and record "retain `<size>` MB" with the evidence |
 
 **The headroom threshold is the operator's judgement, not the tool's.** The

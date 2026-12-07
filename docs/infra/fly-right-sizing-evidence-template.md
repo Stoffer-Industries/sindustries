@@ -201,6 +201,12 @@ as the pre-read, and it is judged, not only filed:
 
 - `health` — every route must be `ok: true`. A route that is not is a failed
   trial, not a note.
+- `capturedAt` — the moment the post-change read was taken. It must be AFTER
+  the capture time of the pre-change read (the evidence document's own
+  `capturedAt`). A read taken at or before it describes the organisation as
+  it was BEFORE the change, so it proves nothing about it: that is a
+  BLOCKER (`post-read-not-after-change`). A capture time that cannot be read
+  leaves the order unprovable (`post-read-order-unprovable`).
 - `events` — the OOM and restart counts SINCE the pre-read, so a Machine that
   restarted before the trial is not counted against it.
 - `memory` — the Machine's limit and the peak working set observed under
@@ -223,8 +229,10 @@ record: a failed trial is the evidence of a failed trial.
     "verifiedAt": "<ISO-8601>",
     "verification": {
       "status": "<verified | failed>",
-      "judged": ["availability", "stability", "completeness"],
+      "judged": ["availability", "stability", "completeness", "chronology"],
       "unjudged": ["headroom-threshold"],
+      "preReadCapturedAt": "<ISO-8601>",
+      "postReadCapturedAt": "<ISO-8601>",
       "headroom": { "limitMb": 256, "peakWorkingSetMb": 180, "peakRatio": 0.703 },
       "blockers": []
     },
