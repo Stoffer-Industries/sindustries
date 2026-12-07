@@ -1143,6 +1143,18 @@ jobs:
       - name: Run Fly right-sizing provider parsing and redaction tests
         run: node --test infra/cloud/platform/tests/fly-right-sizing.test.mjs
 
+      # Task 2de2673e — the guarded operator CLI is the layer that decides
+      # whether ONE exact Machine or egress allocation may be changed, on
+      # evidence. Every rule it enforces is a refusal (bulk target, stale
+      # evidence, an unreadable health read, a missing rollback, a nonce
+      # that does not match the target and the snapshot), so the suite is
+      # the proof that the gates actually refuse. It runs in the same job
+      # as the provider layer it reads: a test no CI job executes asserts
+      # nothing, and the orphan guard in ci-job-script-inventory.test.sh
+      # fails the build when one does not.
+      - name: Run Fly right-sizing guarded operator CLI tests
+        run: node --test infra/cloud/scripts/tests/right-size-fly.test.mjs
+
   gh-with-agent-token-tests:
     # Task b0d1b42e (Fix Ambient GITHUB_TOKEN Overriding Per-Agent GH Config
     # Precedence). AC1 + AC2 regression guard for the agents/lib
