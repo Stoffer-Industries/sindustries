@@ -32,6 +32,23 @@ class TaskLobstersCronPromptTests(unittest.TestCase):
         self.assertIn("each command to reach a terminal state", prompt)
         self.assertIn("one lobster's failure must not prevent the other lobster", prompt)
 
+    def test_prompt_forbids_reading_the_large_capture_with_the_read_tool(self) -> None:
+        """The feature envelope is ~2.8 MB; `read` truncates it, so parsing
+        what it returns reports a bogus 'malformed JSON' error."""
+        prompt = self._prompt_text()
+
+        self.assertIn("Do NOT read `/tmp/task-lobsters/feature.json` with the `read` tool", prompt)
+        self.assertIn("json.load(open('/tmp/task-lobsters/feature.json'))", prompt)
+        self.assertIn("only trustworthy", prompt)
+
+    def test_prompt_runs_each_lobster_command_exactly_once(self) -> None:
+        """A duplicated command block invites a second invocation, whose `>`
+        truncates the capture while the first run is still being validated."""
+        prompt = self._prompt_text()
+
+        self.assertEqual(prompt.count("feature-task/run.py"), 1)
+        self.assertEqual(prompt.count("content-tasks/run.py"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

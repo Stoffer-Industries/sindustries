@@ -17,19 +17,46 @@ state.
 feature lobster's stdout embeds every swept task's full record and comment
 history, so it is megabytes and grows monotonically with task age; echoed
 unredirected it overruns the tool's output-retention cap and the decisive
-middle of the envelope is discarded. Both commands below therefore redirect
-both streams to `/tmp`, and the exit status is written alongside:
+middle of the envelope is discarded. Both commands (section 1 and section 2)
+therefore redirect both streams to `/tmp`, and the exit status is written
+alongside. Run each command exactly once, from the section that owns it — a
+second invocation truncates the capture with `>` while the first run's
+results are still being read.
+
+**Do NOT read `/tmp/task-lobsters/feature.json` with the `read` tool.** The
+feature envelope is ~2.8 MB (it embeds every swept task's full record and
+comment history). The `read` tool returns a *truncated prefix* of a file that
+large, so parsing what it hands back reports a bogus "malformed JSON" error
+(e.g. `Expected double-quoted property name in JSON at position 43772`)
+about a file that is perfectly valid on disk. That truncation is the tool's
+output budget, not a defect in the capture.
+
+Extract and validate the envelope with a real JSON parser instead, and print
+only the fields you need:
 
 ```
-mkdir -p /tmp/task-lobsters
-set -a; [ -f "$HOME/.openclaw/.env" ] && . "$HOME/.openclaw/.env"; set +a; TASKS_API_BASE_URL=${TASKS_API_BASE_URL:-http://localhost:4001/api/v1} python3 /Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/workflows/feature-task/run.py > /tmp/task-lobsters/feature.json 2> /tmp/task-lobsters/feature.err; echo "exit=$?"
+python3 - <<'PY'
+import json
+d = json.load(open('/tmp/task-lobsters/feature.json'))   # raises => genuinely malformed
+print(json.dumps({k: d.get(k) for k in ('ok','count','aborted','abortedAfterTaskId','skippedCount','errors')}, indent=2, default=str)[:8000])
+print('result_task_ids:', [r.get('taskId') for r in d.get('results', [])])
+print('skipped_task_ids:', [r.get('taskId') for r in d.get('skipped', [])])
+PY
 ```
+
+`json.load` raising is the only trustworthy "the capture is malformed"
+signal. A parse error from parsing text you read back yourself is not.
 
 Read `ok`, `errors`, `aborted`, `abortedAfterTaskId`, `count`, `skipped`
-and `skippedCount` from `/tmp/task-lobsters/feature.json` (its `results[]`
-holds the per-task envelopes; `skipped` holds the per-task results for any
-task archived mid-sweep - reported as a skip, not a failure or a silent
-drop), and the per-task stderr from `/tmp/task-lobsters/feature.err`.
+and `skippedCount` from that summary (its `results[]` holds the per-task
+envelopes; `skipped` holds the per-task results for any task archived
+mid-sweep - reported as a skip, not a failure or a silent drop), and the
+per-task stderr from `/tmp/task-lobsters/feature.err`. Note that
+`feature.err` legitimately contains the lobster's stdout envelopes: the
+runner mirrors each task's stdout to stderr with a `[<taskId>:stdout]`
+prefix so progress is visible while it runs. That is expected, not an
+anomaly.
+
 Judge success from the **captured file**, never from the tool's retained
 stdout: a completion whose middle was discarded is not a completion you can
 reason from.
