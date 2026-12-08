@@ -1,14 +1,41 @@
 {
   "runtimeVersion": "budget-clerk-1.0.1",
   "nativeModules": {
-    "@clerk/expo": "^4.17.5",
-    "expo": "~54.0.34",
-    "expo-auth-session": "~7.0.8",
-    "expo-crypto": "~15.0.9",
-    "expo-notifications": "~0.32.17",
-    "expo-secure-store": "~15.0.8",
-    "expo-status-bar": "~3.0.9",
-    "expo-updates": "~29.0.17",
-    "expo-web-browser": "~15.0.11"
+    "@clerk/expo": {
+      "range": "^4.17.5",
+      "version": "4.17.5"
+    },
+    "expo": {
+      "range": "~54.0.34",
+      "version": "54.0.35"
+    },
+    "expo-auth-session": {
+      "range": "~7.0.8",
+      "version": "7.0.11"
+    },
+    "expo-crypto": {
+      "range": "~15.0.9",
+      "version": "15.0.9"
+    },
+    "expo-notifications": {
+      "range": "~0.32.17",
+      "version": "0.32.17"
+    },
+    "expo-secure-store": {
+      "range": "~15.0.8",
+      "version": "15.0.8"
+    },
+    "expo-status-bar": {
+      "range": "~3.0.9",
+      "version": "3.0.9"
+    },
+    "expo-updates": {
+      "range": "~29.0.17",
+      "version": "29.0.18"
+    },
+    "expo-web-browser": {
+      "range": "~15.0.11",
+      "version": "15.0.11"
+    }
   }
 }

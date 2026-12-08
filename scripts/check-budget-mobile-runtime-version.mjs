@@ -26,8 +26,19 @@
 // current native pins against that record, so a native change without a
 // runtime bump fails the build instead of shipping.
 //
+// The comparison is against the RESOLVED versions, not the declared ranges.
+// A range ("~15.0.9") is a promise about what npm may install; the lockfile
+// is what npm did install. A lockfile-only update moves expo-crypto from
+// 15.0.9 to 15.0.10 while the declared range still satisfies it, so the
+// binary's native module set changes with the runtime version left alone and
+// a range-only comparison stays green. The record therefore captures both
+// halves of the native build input: the declared range (the intent) and the
+// resolved version (the artefact). The resolved version is the exact native
+// build input - each Expo module's podspec version tracks its npm version, so
+// the resolved npm version IS the native version that gets compiled in.
+//
 // The value lives in app.json; the native module record lives beside it; the
-// rule lives here.
+// resolved versions live in package-lock.json; the rule lives here.
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -43,6 +54,11 @@ export const NATIVE_MODULE_RECORD_PATH = join(
   'budget-mobile',
   'runtime-native-modules.json',
 );
+export const LOCKFILE_PATH = join(HERE, '..', 'package-lock.json');
+// The lockfile path of the app workspace, relative to the lockfile root. npm
+// resolves a workspace dependency from the workspace directory upwards, so
+// this is what decides which copy of a package the app actually gets.
+export const APP_WORKSPACE_PATH = 'apps/budget-mobile';
 
 export function evaluateRuntimeVersion(config) {
   const errors = [];
@@ -67,6 +83,21 @@ export function evaluateRuntimeVersion(config) {
   return { ok: errors.length === 0, runtimeVersion: value, errors };
 }
 
+export function collectNativeModuleNames(dependencies, plugins) {
+  const deps = dependencies && typeof dependencies === 'object' ? dependencies : {};
+  const names = new Set();
+  for (const name of Object.keys(deps)) {
+    if (name === 'expo' || name.startsWith('expo-')) names.add(name);
+  }
+  for (const plugin of Array.isArray(plugins) ? plugins : []) {
+    const name = Array.isArray(plugin) ? plugin[0] : plugin;
+    if (typeof name === 'string' && name !== '' && Object.prototype.hasOwnProperty.call(deps, name)) {
+      names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
 /**
  * The packages that make up the app's NATIVE module set.
  *
@@ -89,35 +120,109 @@ export function evaluateRuntimeVersion(config) {
  */
 export function collectNativeModules(dependencies, plugins) {
   const deps = dependencies && typeof dependencies === 'object' ? dependencies : {};
-  const names = new Set();
-  for (const name of Object.keys(deps)) {
-    if (name === 'expo' || name.startsWith('expo-')) names.add(name);
-  }
-  for (const plugin of Array.isArray(plugins) ? plugins : []) {
-    const name = Array.isArray(plugin) ? plugin[0] : plugin;
-    if (typeof name === 'string' && name !== '' && Object.prototype.hasOwnProperty.call(deps, name)) {
-      names.add(name);
-    }
-  }
   const modules = {};
-  for (const name of [...names].sort()) modules[name] = deps[name];
+  for (const name of collectNativeModuleNames(dependencies, plugins)) modules[name] = deps[name];
   return modules;
+}
+
+/**
+ * Resolve the version npm ACTUALLY installs for each native module.
+ *
+ * The lockfile is the source of truth for the native build input: it is what
+ * `npm ci` installs, and it is what the cloud build installs (node_modules is
+ * gitignored, so the archive carries the lockfile, not a node_modules tree).
+ *
+ * Resolution follows npm's own rule for a workspace dependency: look in the
+ * workspace's own node_modules first, then walk up towards the lockfile root.
+ * A package hoisted to the root is only used when the workspace has no copy
+ * of its own - so a workspace-scoped install wins over a root one, exactly as
+ * it does at install time.
+ *
+ * @param {object} lockfile
+ *   The parsed package-lock.json.
+ * @param {string[]} names
+ *   Package names to resolve.
+ * @param {string} workspacePath
+ *   The workspace's path in the lockfile (e.g. "apps/budget-mobile").
+ * @returns {{versions: Record<string, string>, unresolved: string[]}}
+ */
+export function resolveLockedVersions(lockfile, names, workspacePath = APP_WORKSPACE_PATH) {
+  const packages =
+    lockfile && typeof lockfile.packages === 'object' && lockfile.packages ? lockfile.packages : {};
+  const segments =
+    typeof workspacePath === 'string' && workspacePath !== ''
+      ? workspacePath.split('/').filter(Boolean)
+      : [];
+  const versions = {};
+  const unresolved = [];
+  for (const name of Array.isArray(names) ? names : []) {
+    let version = null;
+    for (let depth = segments.length; depth >= 0; depth -= 1) {
+      const dir = segments.slice(0, depth).concat('node_modules').join('/');
+      const entry = packages[dir + '/' + name];
+      if (entry && typeof entry.version === 'string') {
+        version = entry.version;
+        break;
+      }
+    }
+    if (version === null) unresolved.push(name);
+    else versions[name] = version;
+  }
+  return { versions, unresolved };
+}
+
+/**
+ * Read one native module entry out of the record.
+ *
+ * A record entry captures BOTH halves of the native build input: the
+ * declared range (the intent) and the resolved version (the artefact).
+ *
+ * @param {unknown} entry
+ * @returns {{range: string|null, version: string|null, shaped: boolean}}
+ */
+export function readRecordEntry(entry) {
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    return {
+      range: typeof entry.range === 'string' ? entry.range : null,
+      version: typeof entry.version === 'string' ? entry.version : null,
+      shaped: true,
+    };
+  }
+  return { range: typeof entry === 'string' ? entry : null, version: null, shaped: false };
 }
 
 /**
  * Compare the app's CURRENT native module set against the recorded set.
  *
- * @param {{config: object, record: object, dependencies: object, plugins: unknown[]}} input
- * @returns {{ok: boolean, errors: string[], nativeModules: object, recordedNativeModules: object}}
+ * Three comparisons, because the native build input has three parts:
+ *   - the SET of native modules (a module added or removed changes the
+ *     binary's native surface),
+ *   - the DECLARED RANGE (the intent - a widened range is a promise that a
+ *     future install may move the native module),
+ *   - the RESOLVED VERSION (the artefact - what npm installed and what the
+ *     cloud build compiles in). This is the comparison that catches a
+ *     lockfile-only drift that leaves every declared range untouched.
+ *
+ * @param {{config: object, record: object, dependencies: object, plugins: unknown[], lockedVersions?: Record<string, string>, workspacePath?: string}} input
+ * @returns {{ok: boolean, errors: string[], nativeModules: object, recordedNativeModules: object, lockedVersions: object}}
  */
-export function evaluateNativeModuleRecord({ config, record, dependencies, plugins }) {
+export function evaluateNativeModuleRecord({
+  config,
+  record,
+  dependencies,
+  plugins,
+  lockedVersions = {},
+}) {
   const errors = [];
   const runtimeVersion =
     config && config.expo && typeof config.expo.runtimeVersion === 'string'
       ? config.expo.runtimeVersion.trim()
       : null;
   const current = collectNativeModules(dependencies, plugins);
-  const recorded = record && typeof record.nativeModules === 'object' && record.nativeModules ? record.nativeModules : {};
+  const recorded =
+    record && typeof record.nativeModules === 'object' && record.nativeModules
+      ? record.nativeModules
+      : {};
 
   const recordedVersion =
     record && typeof record.runtimeVersion === 'string' ? record.runtimeVersion.trim() : null;
@@ -140,16 +245,37 @@ export function evaluateNativeModuleRecord({ config, record, dependencies, plugi
   const added = [];
   const removed = [];
   const changed = [];
+  const rangeChanged = [];
+  const unresolved = [];
   for (const name of Object.keys(current)) {
     if (!Object.prototype.hasOwnProperty.call(recorded, name)) {
-      added.push(name + ' (' + current[name] + ')');
-    } else if (recorded[name] !== current[name]) {
-      changed.push(name + ' (' + recorded[name] + ' -> ' + current[name] + ')');
+      added.push(name + ' (' + describeModule(current[name], lockedVersions[name]) + ')');
+      continue;
+    }
+    const entry = readRecordEntry(recorded[name]);
+    if (!entry.shaped || entry.range === null || entry.version === null) {
+      errors.push(
+        'the native module record entry for "' +
+          name +
+          '" must record both the declared range and the resolved version ({"range": "...", "version": "..."}), got ' +
+          JSON.stringify(recorded[name]) +
+          '. A range alone cannot prove what the binary was built from.',
+      );
+      continue;
+    }
+    if (entry.range !== current[name]) {
+      rangeChanged.push(name + ' (' + entry.range + ' -> ' + current[name] + ')');
+    }
+    const locked = lockedVersions[name];
+    if (locked === undefined) {
+      unresolved.push(name);
+    } else if (entry.version !== locked) {
+      changed.push(name + ' (' + entry.version + ' -> ' + locked + ')');
     }
   }
   for (const name of Object.keys(recorded)) {
     if (!Object.prototype.hasOwnProperty.call(current, name)) {
-      removed.push(name + ' (' + recorded[name] + ')');
+      removed.push(name + ' (' + describeModule(recorded[name], lockedVersions[name]) + ')');
     }
   }
   if (added.length || removed.length || changed.length) {
@@ -165,13 +291,36 @@ export function evaluateNativeModuleRecord({ config, record, dependencies, plugi
         '). A native module change needs a NEW BINARY: bump expo.runtimeVersion and update the native module record in the same change, or an old binary will be served an OTA bundle built against native modules it does not have.',
     );
   }
+  if (rangeChanged.length) {
+    errors.push(
+      'the declared range of a native module changed since the record was written (' +
+        rangeChanged.join(', ') +
+        '). A changed range is a new promise about what npm may install for a native module; update the native module record in the same change.',
+    );
+  }
+  if (unresolved.length) {
+    errors.push(
+      'the lockfile does not resolve ' +
+        unresolved.join(', ') +
+        ' for ' +
+        APP_WORKSPACE_PATH +
+        '. The resolved version is the native build input, so it cannot be skipped.',
+    );
+  }
 
   return {
     ok: errors.length === 0,
     errors,
     nativeModules: current,
     recordedNativeModules: recorded,
+    lockedVersions,
   };
+}
+
+function describeModule(value, lockedVersion) {
+  if (lockedVersion) return lockedVersion;
+  if (value && typeof value === 'object' && typeof value.version === 'string') return value.version;
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 export function checkAppConfig(filePath, options = {}) {
@@ -186,6 +335,8 @@ export function checkAppConfig(filePath, options = {}) {
 
   const recordPath = options.recordPath || NATIVE_MODULE_RECORD_PATH;
   const packagePath = options.packagePath || APP_PACKAGE_PATH;
+  const lockPath = options.lockPath || LOCKFILE_PATH;
+  const workspacePath = options.workspacePath || APP_WORKSPACE_PATH;
   let record = null;
   try {
     record = JSON.parse(readFileSync(recordPath, 'utf8'));
@@ -204,7 +355,32 @@ export function checkAppConfig(filePath, options = {}) {
     return { ok: false, runtimeVersion: version.runtimeVersion, errors };
   }
 
-  const recordResult = evaluateNativeModuleRecord({ config, record, dependencies, plugins });
+  let lockedVersions = {};
+  try {
+    const lockfile = JSON.parse(readFileSync(lockPath, 'utf8'));
+    const resolved = resolveLockedVersions(
+      lockfile,
+      collectNativeModuleNames(dependencies, plugins),
+      workspacePath,
+    );
+    lockedVersions = resolved.versions;
+  } catch (error) {
+    errors.push(
+      'cannot read the lockfile ' +
+        lockPath +
+        ': ' +
+        error.message +
+        '. The resolved native module versions are the native build input, so they cannot be skipped.',
+    );
+  }
+
+  const recordResult = evaluateNativeModuleRecord({
+    config,
+    record,
+    dependencies,
+    plugins,
+    lockedVersions,
+  });
   errors.push(...recordResult.errors);
 
   return {
@@ -212,6 +388,7 @@ export function checkAppConfig(filePath, options = {}) {
     runtimeVersion: version.runtimeVersion,
     nativeModules: recordResult.nativeModules,
     recordedNativeModules: recordResult.recordedNativeModules,
+    lockedVersions: recordResult.lockedVersions,
     errors,
   };
 }
@@ -232,7 +409,10 @@ function main() {
     'Native module record OK: ' +
       Object.keys(result.nativeModules).length +
       ' native modules recorded for ' +
-      result.runtimeVersion,
+      result.runtimeVersion +
+      ' (resolved versions: ' +
+      Object.keys(result.lockedVersions || {}).length +
+      ')',
   );
 }
 
