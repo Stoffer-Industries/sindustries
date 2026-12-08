@@ -79,12 +79,12 @@ jobs:
               # but a change to it must re-run the platform surface.
               - '.github/workflows/deploy-production-platform.yml'
             # Task 39b79a40 (2026-12) retired the push-triggered staging
-            # platform deploy: staging is now on-demand only
-            # (docs/runbooks/staging-on-demand.md), so no push-to-main
-            # `changes` output exists for it any more. Production's
-            # platform deploy path is unconditional in
-            # deploy-production-platform.yml (workflow_call, invoked
-            # outside this file) and needs no path filter here.
+            # platform deploy, so deploy-platform-staging (the only other
+            # consumer of this filter) is gone. The `platform` filter
+            # itself is NOT retired: deploy-platform-production below still
+            # gates on `needs.changes.outputs.platform`, same as before
+            # this task, so an unrelated push to main does not re-deploy
+            # the production platform.
             gymtrack:
               - 'apps/gymtrack/**'
               - 'package.json'
@@ -1962,23 +1962,26 @@ jobs:
   # behavior nobody can reach is not a merge behavior, and the merged
   # credential set is only ever deployed if something calls the workflow.
   #
-  # The gates are the ones the staging caller uses, plus the staging
-  # deploy it follows: production is deployed after staging succeeds,
-  # never from a pull request, and never before the merge gate is
-  # green. Inside the reusable workflow the deploy itself stays behind
-  # PRODUCTION_PLATFORM_DEPLOY_ENABLED and
+  # Task 39b79a40 (2026-12) removed deploy-platform-staging's push-to-main
+  # deploy entirely, so this job no longer waits on it: `needs` naming a
+  # job this workflow does not define makes GitHub reject the whole file,
+  # so every `pull_request` and `push` run on every PR showed zero
+  # checks until this fix. Production now deploys on a green merge-gate
+  # alone, with NO staging validation gate in front of it — staging is
+  # on-demand only (docs/runbooks/staging-on-demand.md) and a push to
+  # main does not start it. Inside the reusable workflow the deploy
+  # itself stays behind PRODUCTION_PLATFORM_DEPLOY_ENABLED and
   # PRODUCTION_PLATFORM_PROVISION_ENABLED, and the provisioner fails
   # closed before any 'flyctl secrets set' when the operator credential
   # arrays are absent from the production Environment.
   deploy-platform-production:
     name: platform production
-    needs: [changes, merge-gate, deploy-platform-staging]
+    needs: [changes, merge-gate]
     if: >-
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       needs.merge-gate.result == 'success' &&
-      needs.deploy-platform-staging.result == 'success' &&
       needs.changes.outputs.platform == 'true'
     uses: ./.github/workflows/deploy-production-platform.yml
     secrets: inherit
