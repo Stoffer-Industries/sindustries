@@ -1749,6 +1749,62 @@ jobs:
       - name: Contract test for secret-scan enforcement
         run: bash infra/cloud/scripts/tests/secret-scan-enforcement.test.sh
 
+  secret-scan-pr-body:
+    name: secret scan (PR body)
+    runs-on: ubuntu-latest
+    # AC3 gap found 2026-12-08 (task 7e70591b / PR #1161): the gitleaks
+    # job above scans the change AND the tracked tree -- source files at a
+    # commit. It has never read a PR description text, so an AC that
+    # claims "the PR body contains concise evidence without exposing
+    # credentials" was discharged by citing that job, which cannot see the
+    # PR body at all. This job closes that gap: it scans the rendered PR
+    # body through the SAME pinned gitleaks CLI, the SAME shared config,
+    # and the SAME shared entrypoint (run-secret-scan.sh --file) as every
+    # other scan surface in this repository, so detection cannot drift
+    # between them -- see ac_parsing.rs::ac_claims_pr_body_content for the
+    # mechanical-evidence-gate half of this fix, which refuses a generic CI
+    # job citation for an AC that makes a PR-body claim and requires a
+    # citation naming this job instead.
+    #
+    # Scope is THIS run's own PR body only -- not the repository's
+    # historical PR bodies. GitHub PR description text is not part of the
+    # Git history secret-scan-history.yml covers, so a credential pasted
+    # into an EARLIER PR's body is a known, separate gap this job does not
+    # claim to close.
+    #
+    # github.event.pull_request.body is only populated on pull_request
+    # events (a push or merge_group run has no single PR body to read),
+    # so this job is conditioned on that event and reports "skipped"
+    # otherwise -- check-ci-results.py treats "skipped" as satisfying a
+    # required merge-gate input, exactly like feature-task-clippy below.
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve the pinned gitleaks release
+        id: pin
+        run: bash infra/cloud/scripts/install-gitleaks.sh --print-pin
+
+      - name: Cache the pinned gitleaks archive
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sindustries-gitleaks
+          key: gitleaks-cli-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.sha256 }}
+
+      - name: Install gitleaks CLI (pinned)
+        run: bash infra/cloud/scripts/install-gitleaks.sh
+
+      - name: Write the PR body to a scannable file
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pr-body"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body/body.txt"
+
+      - name: Scan the PR body for secrets
+        run: bash infra/cloud/scripts/run-secret-scan.sh --config .gitleaks.toml --file "$RUNNER_TEMP/pr-body/body.txt"
+
   feature-task-clippy:
     name: feature-task clippy (-D warnings)
     needs: changes
@@ -1842,6 +1898,7 @@ jobs:
       - typecheck-gate-tests
       - infra-cloud-bootstrap-staging-tests
       - gitleaks
+      - secret-scan-pr-body
       - feature-task-clippy
       - frontend-design-system-lint
       - gh-with-agent-token-tests

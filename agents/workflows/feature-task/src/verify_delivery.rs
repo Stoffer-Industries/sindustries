@@ -482,6 +482,71 @@ fn revoke_and_route_stale_qa_approval(
     Ok(true)
 }
 
+/// Revoke a granted `qa_agent` approval on an explicit, human-supplied
+/// reason that a live surface contradicts the approved verdict — the
+/// complement to `invalidate_stale_qa_approval` below, which only ever
+/// fires on a mechanical pin mismatch (SHA / AC-section digest / PR
+/// number). Those two detectors share no overlap by design: AC3's drift
+/// pins can all still match a PR whose evidence was nonetheless read from
+/// the wrong state or the wrong surface — e.g. a component test asserting
+/// a post-auth "not authorized" screen cited as proof that an AC about the
+/// PRE-auth sign-up CTA holds. Nothing about that failure moves a head SHA
+/// or rewrites the AC section, so AC3's own detector has nothing to key
+/// off; a human (Tom, Quinn, or Ash herself on a second look) has to say
+/// so explicitly.
+///
+/// Reuses exactly the same revoke-reconcile-comment plumbing
+/// `invalidate_stale_qa_approval` uses below — `api_client::api_delete`
+/// for the row, `attention_stack_after_qa_revocation` for the routing, and
+/// a `add_comment` audit trail — so there is one revocation code path, not
+/// two independently-maintained ones. Only the REASON differs: a fixed,
+/// drift-derived sentence there, an explicit caller-supplied sentence here.
+///
+/// Fails closed in two ways a drift-triggered revoke never has to: a blank
+/// `reason` is refused outright (an unexplained revocation reproduces the
+/// exact "approval with no evidence behind it" failure mode this whole gate
+/// exists to close, just on the other side), and a task with no currently
+/// APPROVED `qa_agent` row is refused rather than silently reported as
+/// success (there is nothing to invalidate, and a caller that got the task
+/// id wrong or is re-running against an already-revoked row deserves an
+/// error, not a quiet no-op that looks identical to having done the work).
+pub(crate) fn invalidate_qa_approval_for_live_contradiction(
+    base_url: &str,
+    dry_run: bool,
+    task_id: &str,
+    reason: &str,
+) -> Result<bool> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(anyhow::anyhow!(
+            "a live-contradiction revocation requires a non-empty --reason              naming what live evidence contradicts the approved verdict —              an unexplained revocation is exactly the failure mode this gate exists to close"
+        ));
+    }
+    let task = api_client::api_get_task(base_url, task_id)?;
+    if !task_approvals::task_approval_granted(&task, "qa_agent") {
+        return Err(anyhow::anyhow!(
+            "task {task_id} has no currently approved qa_agent grant to invalidate              (it may already be revoked, or was never granted)"
+        ));
+    }
+    let note = format!(
+        "Structured `qa_agent` approval revoked on an explicit live-contradiction report: {reason}          Next action: the delivery assignee re-verifies the affected AC(s) against the live surface the AC          text actually describes (not a component test or a post-condition state alone) and re-runs          `feature-task mechanical-evidence-check` before re-approving.          POST /tasks/{task_id}/approvals refuses an unattested qa_agent grant."
+    );
+    if dry_run {
+        return Ok(true);
+    }
+    if let Some(owner) = task.assignee.clone() {
+        let desired = attention_stack_after_qa_revocation(&task, &owner);
+        api_client::api_reconcile_attention::<Task>(base_url, task_id, desired, &note)?;
+    }
+    api_client::api_delete(base_url, &format!("/tasks/{task_id}/approvals/qa_agent"))?;
+    add_comment(
+        base_url,
+        task_id,
+        &format!("[qa-agent-live-contradiction]\n{note}"),
+    )?;
+    Ok(true)
+}
+
 /// `doing → acceptance` stage handler. Verifies the latest implementer PR
 /// has merged cleanly, the task description carries enough metadata to
 /// gate on, the mechanical evidence gate is satisfied, and the
@@ -837,6 +902,44 @@ mod tests {
     use crate::qa_evidence_drift::DriftField;
     use crate::LobsterState;
     use std::path::PathBuf;
+
+    // ---- invalidate_qa_approval_for_live_contradiction ----
+    //
+    // The blank-reason guard runs before any network call, so these tests
+    // are safe to exercise with a bogus base_url: a passing test proves the
+    // refusal fires, not a network failure masquerading as one.
+
+    #[test]
+    fn invalidate_qa_approval_for_live_contradiction_refuses_a_blank_reason() {
+        let err = invalidate_qa_approval_for_live_contradiction(
+            "http://127.0.0.1:1",
+            true,
+            "task-1",
+            "",
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("non-empty --reason"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn invalidate_qa_approval_for_live_contradiction_refuses_a_whitespace_only_reason() {
+        // Whitespace is not a reason — it must be trimmed before the
+        // emptiness check, not accepted as a non-empty string.
+        let err = invalidate_qa_approval_for_live_contradiction(
+            "http://127.0.0.1:1",
+            true,
+            "task-1",
+            "   \n\t  ",
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("non-empty --reason"),
+            "got: {err}"
+        );
+    }
 
     fn live_pr(number: i64, head: &str, digest: &str) -> (String, LiveEvidence) {
         (

@@ -23,7 +23,7 @@
 # fetched them.
 #
 # Usage:
-#   run-secret-scan.sh [--staged | --history | --tree]
+#   run-secret-scan.sh [--staged | --history | --tree | --file <path>]
 #                       [--config <path>] [--base <sha>] [--report <path>] [<root>]
 #
 # Exit codes:
@@ -31,7 +31,7 @@
 #   1  gitleaks found secrets (gitleaks' own exit code)
 #   2  gitleaks binary not found on PATH
 #   3  gitleaks config file not found
-#   4  scan scope resolved to zero commits or zero tracked files
+#   4  scan scope resolved to zero commits, zero tracked files, or a missing file
 #   5  invalid usage, or the scan root is not a git repository
 #
 # There is no fail-open path here on purpose: no `|| true`, no
@@ -68,13 +68,16 @@ annotate_warning() {
 
 usage() {
   cat <<'EOF'
-usage: run-secret-scan.sh [--staged | --history | --tree]
+usage: run-secret-scan.sh [--staged | --history | --tree | --file <path>]
                            [--config <path>] [--base <sha>]
                            [--report <path>] [<root>]
 
   --staged            scan staged changes (the local pre-commit hook's mode)
   --history           scan every commit reachable from local and remote refs
   --tree              scan tracked files only (gitignored files are excluded)
+  --file <path>       scan exactly one file, independent of git tracking
+                      (the PR-body secret scan: the file need not be tracked
+                      or even inside a git repository)
   --config <path>     gitleaks config (default: <root>/.gitleaks.toml)
   --base <sha>        base commit for the change scan (default: resolved
                       from the repository's base branch)
@@ -86,6 +89,7 @@ EOF
 STAGED=0
 HISTORY=0
 TREE=0
+FILE=""
 CONFIG=""
 BASE=""
 REPORT_PATH=""
@@ -104,6 +108,15 @@ while [ "$#" -gt 0 ]; do
     --tree)
       TREE=1
       shift
+      ;;
+    --file)
+      if [ "$#" -lt 2 ]; then
+        annotate_error "--file requires a path"
+        usage >&2
+        exit 5
+      fi
+      FILE="$2"
+      shift 2
       ;;
     --config)
       if [ "$#" -lt 2 ]; then
@@ -152,9 +165,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-mode_count=$((STAGED + HISTORY + TREE))
+FILE_MODE=0
+if [ -n "$FILE" ]; then
+  FILE_MODE=1
+fi
+mode_count=$((STAGED + HISTORY + TREE + FILE_MODE))
 if [ "$mode_count" -gt 1 ]; then
-  annotate_error "--staged, --history and --tree are mutually exclusive"
+  annotate_error "--staged, --history, --tree and --file are mutually exclusive"
   usage >&2
   exit 5
 fi
@@ -187,7 +204,11 @@ if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
   exit 3
 fi
 
-if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+# FILE mode scans one arbitrary file by path. It carries no commit/tree
+# scope and does not need ROOT to be a git repository at all: the PR body
+# text this mode exists for is written to a plain temp file by the
+# caller, outside any checkout.
+if [ "$FILE_MODE" -ne 1 ] && ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
   annotate_error "scan root is not a git repository: $ROOT"
   exit 5
 fi
@@ -467,6 +488,45 @@ PY
     exit "$status"
   fi
   echo "secret scan: no secrets found in $exported_count tracked file(s) (at $head_sha, finding count: 0, config: $CONFIG)"
+  exit 0
+fi
+
+# A single arbitrary file, by path. Independent of git: no commit, no tree,
+# no tracked-file requirement. This is the scope the secret-scan-pr-body CI
+# job uses — a PR's description text has no commit of its own, so none of
+# the other scopes can express it. An empty file is a valid "nothing to
+# scan" state (an empty PR body discloses nothing) and passes with an
+# explicit zero-byte note rather than being treated as an error — unlike
+# the tree/history scopes, where a zero-file scope is a configuration bug
+# and must fail loudly.
+if [ "$FILE_MODE" -eq 1 ]; then
+  if [ ! -f "$FILE" ]; then
+    annotate_error "secret scan file not found: $FILE"
+    exit 4
+  fi
+  file_bytes=0
+  if ! file_bytes="$(wc -c < "$FILE" | tr -d '[:space:]')"; then
+    annotate_error "could not read file size: $FILE"
+    exit 4
+  fi
+  file_label="$(basename "$FILE")"
+  if [ "$file_bytes" -eq 0 ]; then
+    echo "secret scan: file scope is empty ($file_label, 0 bytes) - nothing to scan"
+    exit 0
+  fi
+  file_dir="$TMP_DIR/file"
+  mkdir -p "$file_dir"
+  cp "$FILE" "$file_dir/$file_label"
+  echo "secret scan: file scope resolved to $file_label ($file_bytes bytes)"
+  status=0
+  gitleaks dir --verbose --redact=100 --no-banner --config "$CONFIG" \
+    --report-format json --report-path "$RAW_REPORT" "$file_dir" || status=$?
+  finding_count="$(report_count "$file_dir")"
+  if [ "$status" -ne 0 ]; then
+    annotate_error "secret scan failed on file $file_label (finding count: $finding_count)"
+    exit "$status"
+  fi
+  echo "secret scan: no secrets found in $file_label ($file_bytes bytes, finding count: 0, config: $CONFIG)"
   exit 0
 fi
 
