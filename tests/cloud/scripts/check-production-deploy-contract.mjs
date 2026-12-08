@@ -69,8 +69,10 @@ const HEALTH_PATH = '/health';
 
 // The topology the production platform overlay must NOT be able to
 // redefine. The renderer refuses these too; this check proves the
-// overlay has not started trying.
-const TOPOLOGY_KEYS = ['[processes]', '[http_service]', '[[vm]]', '[build]'];
+// overlay has not started trying. `[[vm]]` is deliberately absent: the
+// renderer permits that table only for the narrow memory-only override,
+// and its contract tests enforce that shape.
+const TOPOLOGY_KEYS = ['[processes]', '[http_service]', '[build]'];
 
 const errors = [];
 
