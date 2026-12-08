@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { authedRequest } from './helpers/auth';
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '../generated/prisma/index.js';
 
 const prismaMock = {
@@ -78,13 +78,9 @@ describe('tasks api endpoints', () => {
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it('GET /api/v1/tasks returns 503 when Prisma reports database quota exhaustion', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    prismaMock.task.findMany.mockRejectedValue(
+    prismaMock.task.findMany.mockRejectedValueOnce(
       new Prisma.PrismaClientUnknownRequestError(
         'Error in connector: Error querying the database: ERROR: Your account or project has exceeded the quota. Upgrade your plan to increase limits.',
         { clientVersion: '5.20.0' }
@@ -102,7 +98,7 @@ describe('tasks api endpoints', () => {
 
   it('GET /api/v1/tasks keeps non-availability Prisma faults as 500', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    prismaMock.task.findMany.mockRejectedValue(
+    prismaMock.task.findMany.mockRejectedValueOnce(
       new Prisma.PrismaClientKnownRequestError('column does not exist', {
         code: 'P2022',
         clientVersion: '5.20.0'
