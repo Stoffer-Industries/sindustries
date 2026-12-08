@@ -6,7 +6,7 @@
 # laptop by a human operator (Quinn / Tom) **and** from automation that
 # already has flyctl authenticated. It is **not** a replacement for the
 # canonical main-branch deploy path: `.github/workflows/deploy-staging-platform.yml`
-# (plus `deploy-staging-health-probe.yml` for the separate health-probe app),
+# (with no staging health-probe workflow; the production probe has its own workflow),
 # which is what `.github/workflows/ci.yml` calls after the merge gate. The
 # four per-service `deploy-staging-<service>.yml` workflows were retired at
 # the 2026-11-07 staging consolidation (task 219fb673) — their deploy jobs
