@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { authedRequest } from './helpers/auth';
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '../generated/prisma/index.js';
 
 const prismaMock = {
@@ -76,6 +76,10 @@ describe('tasks api endpoints', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('GET /api/v1/tasks returns 503 when Prisma reports database quota exhaustion', async () => {
