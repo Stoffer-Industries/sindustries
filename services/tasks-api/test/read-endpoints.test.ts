@@ -2,6 +2,7 @@ import request from 'supertest';
 import { authedRequest } from './helpers/auth';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '../generated/prisma/index.js';
 
 const prismaMock = {
   task: {
@@ -75,6 +76,41 @@ describe('tasks api endpoints', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+  });
+
+  it('GET /api/v1/tasks returns 503 when Prisma reports database quota exhaustion', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    prismaMock.task.findMany.mockRejectedValue(
+      new Prisma.PrismaClientUnknownRequestError(
+        'Error in connector: Error querying the database: ERROR: Your account or project has exceeded the quota. Upgrade your plan to increase limits.',
+        { clientVersion: '5.20.0' }
+      )
+    );
+
+    const response = await authedRequest(createApp()).get('/api/v1/tasks');
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      error: { code: 'DATABASE_UNAVAILABLE', message: 'Database unavailable' }
+    });
+    expect(JSON.stringify(response.body)).not.toContain('quota');
+  });
+
+  it('GET /api/v1/tasks keeps non-availability Prisma faults as 500', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    prismaMock.task.findMany.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('column does not exist', {
+        code: 'P2022',
+        clientVersion: '5.20.0'
+      })
+    );
+
+    const response = await authedRequest(createApp()).get('/api/v1/tasks');
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: { code: 'INTERNAL_SERVER_ERROR', message: 'Internal server error' }
+    });
   });
 
   it('GET /api/v1/tasks returns paginated task list', async () => {

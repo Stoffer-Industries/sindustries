@@ -2,7 +2,7 @@ import express from 'express';
 import { helmetPreset } from './middleware/helmetPreset';
 import { createRateLimit } from './middleware/rateLimit';
 import { requireAuthenticatedUser } from './middleware/requireAuth.ts';
-import { healthRouter } from './routes/health';
+import { createHealthHandler, createHealthRouter } from './routes/health';
 import { config } from './config/index.ts';
 import { tasksRouter } from './routes/tasks';
 import { taskApprovalsRouter } from './routes/taskApprovals';
@@ -12,6 +12,8 @@ import { requiredApprovalsRouter } from './routes/requiredApprovals';
 import { tagsRouter } from './routes/tags';
 import { featureTaskAnalyticsRouter } from './routes/featureTaskAnalytics.ts';
 import { sendError } from './lib/http.ts';
+import { checkDatabaseHealth } from './lib/databaseHealth.ts';
+import { isDatabaseUnavailableError } from './lib/databaseErrors.ts';
 
 // Content Scheduler was extracted into its own backend service as part of
 // task 94d5e4fc (PR #2 in the series). The route mounts, adapter
@@ -38,8 +40,13 @@ function getAllowedOrigins() {
   ]);
 }
 
-export function createApp() {
+type CreateAppOptions = {
+  checkDatabase?: () => Promise<void>;
+};
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = express();
+  const checkDatabase = options.checkDatabase ?? checkDatabaseHealth;
   const allowedOrigins = getAllowedOrigins();
   const rateLimitWindowMs = config.TASKS_API_RATE_LIMIT_WINDOW_MS;
   const rateLimitMax = config.TASKS_API_RATE_LIMIT_MAX;
@@ -83,17 +90,14 @@ export function createApp() {
   app.use('/api/v1/task-types', requireAuthenticatedUser);
   app.use('/api/v1/feature-task-analytics', requireAuthenticatedUser);
 
-  app.get('/health', (_req, res) => {
+  app.get('/health', createHealthHandler(checkDatabase, () => ({
     // `version` exposes the deployed commit SHA so the cloud-staging
     // validation harness (tests/cloud/staging-workflows.mjs) can confirm
     // `matchesIntent === true`. Set by infra/cloud/bin/deploy at deploy
     // time via `--env GIT_COMMIT_SHA=<sha>`; null in local dev.
-    res.status(200).json({
-      status: 'ok',
-      service: 'tasks-api',
-      version: process.env.GIT_COMMIT_SHA ?? null
-    });
-  });
+    service: 'tasks-api',
+    version: process.env.GIT_COMMIT_SHA ?? null
+  })));
 
   // Runtime identity probe (task 3c004590). A non-mutating endpoint that
   // lets a deployment prove that every registered service credential still
@@ -125,7 +129,7 @@ export function createApp() {
     return res.status(200).json({ actor: user.actor, kind: user.kind });
   });
 
-  app.use('/api/v1', healthRouter);
+  app.use('/api/v1', createHealthRouter(checkDatabase));
   app.use('/api/v1', tasksRouter);
   app.use('/api/v1', taskApprovalsRouter);
   app.use('/api/v1', taskAttentionOwnersRouter);
@@ -151,6 +155,14 @@ export function createApp() {
       });
     }
     console.error(error);
+    if (isDatabaseUnavailableError(error)) {
+      return res.status(503).json({
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database unavailable'
+        }
+      });
+    }
     res.status(500).json({
       error: {
         code: 'INTERNAL_SERVER_ERROR',
