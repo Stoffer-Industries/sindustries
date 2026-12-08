@@ -1231,6 +1231,21 @@ jobs:
       - name: Run live Vercel bundle verifier test
         run: node --test tests/cloud/tests/verify-live-vercel-bundle.test.mjs
 
+      # The candidate readiness gate replaces the anonymous candidate
+      # smoke: a candidate behind Vercel Authentication answers HTTP 200
+      # with Vercel's login page, so the smoke proved nothing.
+      - name: Run Vercel candidate readiness assertion test
+        run: node --test tests/cloud/tests/assert-vercel-deployment-ready.test.mjs
+
+      # The GymTrack login page is the sign-in page for the Tasks app and
+      # Mission Control. The origins it is willing to send a visitor back
+      # to are pinned to the hostname matrix, so they cannot drift.
+      - name: Run cross-app sign-in allow-list check
+        run: node tests/cloud/scripts/check-cross-app-sign-in-allow-list.mjs
+
+      - name: Run cross-app sign-in allow-list test
+        run: node --test tests/cloud/tests/check-cross-app-sign-in-allow-list.test.mjs
+
       # The deploy-time build-env assertion is what keeps an empty VITE_*
       # value from compiling into a blank app. Run by explicit path so the
       # repository-wide contract-test orphan guard sees it as executed.
