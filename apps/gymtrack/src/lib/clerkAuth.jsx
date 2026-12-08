@@ -4,6 +4,7 @@ import { AuthContext } from './authContext.jsx';
 import { getClerkPublishableKey } from './clerkConfig.js';
 import { setSupabaseAccessTokenGetter, supabase } from './supabase.js';
 import { clearClerkSsoDestination, rememberClerkSsoDestination } from './clerkSsoDestination.js';
+import { clerkRedirectUrlFor } from './externalSignInTarget.js';
 import { reportAuthError } from './browserTelemetry.js';
 
 const AUTH_REQUEST_TIMEOUT_MS = 15_000;
@@ -131,7 +132,14 @@ export function ClerkAuthProvider({ children }) {
   const signIn = useCallback(
     async (email, password) => {
       try {
-        const { error: identifyError } = await clerkSignIn.create({ identifier: email });
+        // The identifier step identifies the account so the app can use a
+        // factor Clerk actually exposes for that user. It carries no
+        // destination: Clerk's `create` takes no redirect URL for an
+        // identifier sign-in, and the cross-app destination is applied by
+        // the caller once the sign-in completes.
+        const { error: identifyError } = await clerkSignIn.create({
+          identifier: email
+        });
         if (identifyError) {
           // An unknown or malformed identifier is an explicitly handled
           // authentication failure, so it belongs in the browser telemetry
@@ -425,7 +433,14 @@ export function ClerkAuthProvider({ children }) {
   const startOAuthRedirect = useCallback(
     async (provider, redirectPath = '/workout') => {
       const strategy = clerkStrategyForProvider(provider);
-      const redirectUrl = new URL(redirectPath, window.location.origin).toString();
+      // Clerk is only ever given a destination on THIS origin. A
+      // cross-app destination belongs to another origin, and Clerk refuses
+      // a redirect URL that is not on the instance's allow-list — so
+      // handing it one would fail the whole sign-in whenever that origin
+      // is not allow-listed in the Clerk dashboard. The cross-app
+      // destination travels in the SSO destination store instead, and the
+      // SSO callback sends the visitor there.
+      const redirectUrl = clerkRedirectUrlFor(redirectPath);
       const redirectCallbackUrl = new URL('/sso-callback', window.location.origin).toString();
       try {
         // Inside the try: the destination write is best-effort storage and

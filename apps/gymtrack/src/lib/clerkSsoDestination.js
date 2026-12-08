@@ -1,3 +1,5 @@
+import { isAllowedExternalSignInOrigin } from './externalSignInTarget.js';
+
 const DESTINATION_KEY = 'gymtrack:clerk-sso-destination';
 
 /**
@@ -22,8 +24,15 @@ let memoryDestination = null;
 function safeInternalDestination(value) {
   try {
     const url = new URL(value, window.location.origin);
-    if (url.origin !== window.location.origin) return '/workout';
-    return `${url.pathname}${url.search}${url.hash}`;
+    if (url.origin === window.location.origin) {
+      return `${url.pathname}${url.search}${url.hash}`;
+    }
+    // A cross-app destination is allowed ONLY for the frontends that share
+    // this Clerk instance (task ddd2f57d): the visitor came from the Tasks
+    // app or Mission Control, and must land back there rather than in
+    // GymTrack. Any other origin is refused.
+    if (isAllowedExternalSignInOrigin(url.origin)) return url.toString();
+    return '/workout';
   } catch {
     return '/workout';
   }

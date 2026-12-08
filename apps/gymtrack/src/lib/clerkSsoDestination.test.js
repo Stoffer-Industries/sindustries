@@ -40,6 +40,19 @@ describe('clerkSsoDestination', () => {
     expect(consumeClerkSsoDestination()).toBe('/workout');
   });
 
+  it('carries a cross-app destination through the provider round trip', () => {
+    // The visitor came from the Tasks app: the OAuth/SSO round trip
+    // leaves this origin and comes back to the SSO callback, which then
+    // sends the visitor to the app that started the flow.
+    rememberClerkSsoDestination('https://tasks.sindustries.co.nz/board');
+    expect(consumeClerkSsoDestination()).toBe('https://tasks.sindustries.co.nz/board');
+  });
+
+  it('rejects a cross-app destination on an origin that is not allow-listed', () => {
+    rememberClerkSsoDestination('https://tasks.sindustries.co.nz.evil.example/board');
+    expect(consumeClerkSsoDestination()).toBe('/workout');
+  });
+
   it('does not throw when sessionStorage.setItem is unavailable', () => {
     breakStorage('setItem');
     expect(() => rememberClerkSsoDestination('/history')).not.toThrow();
