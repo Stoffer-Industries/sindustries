@@ -3,17 +3,30 @@ import { enableScreens } from 'react-native-screens';
 
 import { registerRootComponent } from 'expo';
 
+import { runLaunchBootstrap } from './src/launch/bootstrap';
+
 enableScreens();
 
-import App from './App';
-import { scrubClerkClientJwtOnce } from './src/state/clerkTokenCache';
+// The app module is loaded after the launch bootstrap, not before.
+//
+// expo-updates writes a JavaScript fatal error to its own log store and then
+// aborts the process, so the text of the failure only exists on the device. The
+// bootstrap reads that store on the next launch, and the app module is only
+// evaluated once the bootstrap has decided what to render: if a fatal was
+// captured, the diagnostic screen renders instead of the app.
+//
+// The Clerk client JWT scrub moved into the bootstrap (src/launch/bootstrap.ts)
+// so it finishes before the first render instead of racing it.
+void runLaunchBootstrap().then((outcome) => {
+  if (outcome.kind === 'fatal') {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createFatalErrorRootComponent } = require('./src/launch/fatalErrorRoot') as
+      typeof import('./src/launch/fatalErrorRoot');
+    registerRootComponent(createFatalErrorRootComponent(outcome.record));
+    return;
+  }
 
-// The Clerk client JWT lives in the iOS keychain, which survives app deletion, so a
-// value written by an earlier build can keep every later launch from getting past the
-// auth provider. Clear it once before the first render.
-void scrubClerkClientJwtOnce();
-
-// registerRootComponent calls AppRegistry.registerComponent('main', () => App);
-// It also ensures that whether you load the app in Expo Go or in a native build,
-// the environment is set up appropriately
-registerRootComponent(App);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { default: App } = require('./App') as typeof import('./App');
+  registerRootComponent(App);
+});

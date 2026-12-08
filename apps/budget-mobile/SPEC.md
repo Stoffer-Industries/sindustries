@@ -44,6 +44,15 @@ The sync route reports whether the requested window was covered in full. The app
 - Shows `dev build / embedded` or `dev build` when Expo Updates has no update ID in local development.
 - Provides a manual update check action for TestFlight/debug validation.
 
+## Launch diagnostics
+
+- When a launch ends in a JavaScript fatal error, expo-updates aborts the app before anything renders. The text of that failure only exists in the log store expo-updates keeps on the device.
+- The launch bootstrap reads that log store before the app module is evaluated. When it finds an error, the next launch shows the recorded error instead of the app.
+- The diagnostic screen shows the error message, the JavaScript stack, when it happened and which update was running. The text is selectable so it can be copied.
+- **Try the app anyway** dismisses the diagnostic, loads the app, and stops the same error from taking over every later launch.
+- The diagnostic only takes over the launch when the error belongs to the update that is running now and is less than a day old. An error from an older update, an error that is more than a day old, and an error the user has already dismissed do not block the launch.
+- The diagnostic never changes what the app does once it starts.
+
 ## E2E coverage
 
 No automated E2E coverage is currently defined for Budget Mobile. TestFlight install, Apple signing, and EAS Update delivery require Expo/Apple credentials plus a physical iPhone, so this task is covered by TypeScript validation and manual TestFlight/EAS verification.
