@@ -42,8 +42,8 @@ app = 'sindustries-platform-production'
   # (ContentSchedulerTab in apps/mission-control/src/tabs/).
   PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS = 'https://mission-control.sindustries.co.nz'
 
-# The production platform has been right-sized live to 512 MB. Keep this
+# The production platform has been right-sized live to 1 GB. Keep this
 # environment-owned size separate from the shared staging topology.
 [[vm]]
-  memory = '512mb'
-  memory_mb = 512
+  memory = '1gb'
+  memory_mb = 1024
