@@ -63,13 +63,13 @@ test('contract check rejects a deploy that does not assert the required build-ti
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
-test('contract check rejects promoting a candidate before its bundle is verified', async () => {
+test('contract check rejects deploying a candidate before its bundle is verified', async () => {
   const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-candidate-'));
   try {
     mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
     const source = readFileSync(join(root, workflowPath), 'utf8')
       .replace(
-        'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "$CANDIDATE_URL"',
+        'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --bundle-dir .vercel/output/static',
         'true'
       );
     writeFileSync(join(fixture, workflowPath), source);
@@ -78,7 +78,75 @@ test('contract check rejects promoting a candidate before its bundle is verified
     assert.ok(failure);
     assert.match(
       `${failure.stdout}${failure.stderr}`,
-      /candidate bundle must be verified before the candidate is promoted/
+      /must verify the built bundle before it deploys a candidate/
+    );
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test('contract check rejects a bundle that is verified only after the deploy', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-order-'));
+  try {
+    mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
+    const verification = 'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --bundle-dir .vercel/output/static';
+    const source = readFileSync(join(root, workflowPath), 'utf8')
+      .replace(verification, 'true')
+      .replace(
+        '      - name: Promote candidate',
+        [
+          '      - name: Verify the built bundle before it is deployed',
+          '        run: |',
+          `          ${verification}`,
+          '',
+          '      - name: Promote candidate'
+        ].join('\n')
+      );
+    writeFileSync(join(fixture, workflowPath), source);
+    let failure;
+    try { await exec('node', [script, fixture]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(
+      `${failure.stdout}${failure.stderr}`,
+      /built bundle must be verified before the candidate is deployed/
+    );
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test('contract check rejects reading the candidate bundle over HTTP', async () => {
+  // The candidate is behind Vercel Authentication: an anonymous fetch of
+  // the candidate URL reads Vercel's login page, not the bundle, so the
+  // candidate bundle must never be fetched that way.
+  const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-protected-'));
+  try {
+    mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
+    const source = readFileSync(join(root, workflowPath), 'utf8')
+      .replace(
+        'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --bundle-dir .vercel/output/static',
+        'node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "$CANDIDATE_URL"'
+      );
+    writeFileSync(join(fixture, workflowPath), source);
+    let failure;
+    try { await exec('node', [script, fixture]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(
+      `${failure.stdout}${failure.stderr}`,
+      /must not be read over HTTP/
+    );
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test('contract check rejects promoting a candidate that was never asserted ready', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'vercel-deploy-contract-ready-'));
+  try {
+    mkdirSync(join(fixture, '.github/workflows'), { recursive: true });
+    const source = readFileSync(join(root, workflowPath), 'utf8')
+      .replace('tests/cloud/scripts/assert-vercel-deployment-ready.mjs', 'true');
+    writeFileSync(join(fixture, workflowPath), source);
+    let failure;
+    try { await exec('node', [script, fixture]); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.match(
+      `${failure.stdout}${failure.stderr}`,
+      /must assert the candidate deployment is ready/
     );
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });

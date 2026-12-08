@@ -146,6 +146,19 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         run: vercel build --target="$VERCEL_TARGET" --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN"
 
+      - name: Verify the built bundle before it is deployed
+        # A build whose required VITE_* value is empty still answers HTTP
+        # 200 and still renders a blank page, so the bundle that is about
+        # to be uploaded is verified BEFORE a deployment exists. The
+        # check reads the prebuilt output on disk, so it cannot be
+        # defeated by a CDN edge, a stale deployment, or the Vercel
+        # Authentication page that every anonymous request to a candidate
+        # URL is answered with.
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --bundle-dir .vercel/output/static
+
       - name: Deploy production candidate
         if: steps.gate.outputs.enabled == 'true'
         id: candidate
@@ -154,37 +167,33 @@ jobs:
           candidate_url="$(vercel deploy --prebuilt --target="$VERCEL_TARGET" --skip-domain --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN")"
           echo "url=$candidate_url" >> "$GITHUB_OUTPUT"
 
-      - name: Smoke candidate
+      - name: Assert the candidate deployment is ready
+        # The candidate URL cannot be read anonymously: both production
+        # Vercel projects carry `ssoProtection: all_except_custom_domains`,
+        # so an anonymous request to a candidate answers with Vercel's
+        # login page. The readiness of the candidate is therefore asked of
+        # Vercel over the API, with the deploy token, and the deployment
+        # is checked to carry the build output that was verified above.
         if: steps.gate.outputs.enabled == 'true'
         env:
           CANDIDATE_URL: ${{ steps.candidate.outputs.url }}
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 20); do
-            if curl --fail --silent --show-error --max-time 15 "$CANDIDATE_URL/" >/dev/null; then exit 0; fi
-            sleep 5
-          done
-          echo "::error::Candidate smoke failed after 20 attempts."
-          exit 1
-
-      - name: Verify candidate bundle before promotion
-        # The candidate smoke check only proves the candidate answers HTTP
-        # 200. A build whose required VITE_* value is empty still answers
-        # 200 and still renders a blank page, so the candidate's bundle
-        # content is verified before the candidate can take the stable
-        # hostname.
-        if: steps.gate.outputs.enabled == 'true'
-        env:
-          CANDIDATE_URL: ${{ steps.candidate.outputs.url }}
-        run: |
-          set -euo pipefail
-          node tests/cloud/scripts/verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "$CANDIDATE_URL"
+          node tests/cloud/scripts/assert-vercel-deployment-ready.mjs \
+            --url "$CANDIDATE_URL" \
+            --token "$VERCEL_TOKEN" \
+            --scope "$VERCEL_TEAM_SCOPE" \
+            --bundle-dir .vercel/output/static
 
       - name: Promote candidate
         if: steps.gate.outputs.enabled == 'true'
         run: vercel promote "${{ steps.candidate.outputs.url }}" --yes --scope "$VERCEL_TEAM_SCOPE" --token="$VERCEL_TOKEN"
 
       - name: Verify stable hostname, TLS, and live bundle
+        # The stable custom domain is the one surface that is NOT behind
+        # Vercel Authentication, so it is the one surface whose live
+        # bundle can be read: this is the end-to-end proof that the
+        # promoted deployment serves the production values.
         if: steps.gate.outputs.enabled == 'true'
         env:
           DOMAIN: ${{ steps.facts.outputs.domain }}

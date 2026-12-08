@@ -26,23 +26,53 @@ requirePattern(
   /assert-vercel-build-env\.mjs/,
   'workflow must assert the required build-time env vars before it builds a candidate',
 );
+requirePattern(
+  /assert-vercel-deployment-ready\.mjs/,
+  'workflow must assert the candidate deployment is ready before it is promoted',
+);
 
 // A candidate that answers HTTP 200 can still be a blank app: a build whose
 // required VITE_* value is empty compiles into a bundle that throws at
-// module init and renders nothing. The candidate's bundle content must
-// therefore be verified BEFORE the candidate is promoted to the stable
-// hostname, not only after it is live.
-const candidateBundleCheck = workflow.indexOf('verify-live-vercel-bundle.mjs --surface');
+// module init and renders nothing. The bundle must therefore be verified
+// BEFORE a deployment exists, and the verification must read the build
+// output on disk.
+//
+// The candidate's own URL cannot be used for that check. Both production
+// Vercel projects carry `ssoProtection: all_except_custom_domains`, so an
+// anonymous request to a candidate URL is answered with Vercel's login
+// page: the "bundle" such a check reads is that login page, and every
+// candidate fails with a missing production value. That is what broke the
+// production frontend deploys from 2026-12-06 onwards.
+const builtBundleCheck = workflow.indexOf('verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --bundle-dir');
+const deployCommand = workflow.indexOf('vercel deploy');
 const promoteCommand = workflow.indexOf('vercel promote');
-if (candidateBundleCheck === -1) {
-  errors.push('workflow must verify the candidate bundle before promotion');
+if (builtBundleCheck === -1) {
+  errors.push('workflow must verify the built bundle before it deploys a candidate');
+} else if (deployCommand === -1) {
+  errors.push('workflow must deploy a candidate');
+} else if (builtBundleCheck > deployCommand) {
+  errors.push(
+    'the built bundle must be verified before the candidate is deployed: ' +
+      'a bundle whose required VITE_* value is empty renders a blank page',
+  );
+}
+if (/verify-live-vercel-bundle\.mjs[^\n]*--url\s+"?\$CANDIDATE_URL/.test(workflow)) {
+  errors.push(
+    'the candidate bundle must not be read over HTTP: the candidate is behind Vercel Authentication, ' +
+      'so an anonymous fetch reads Vercel login page instead of the bundle',
+  );
+}
+const liveBundleCheck = workflow.indexOf('verify-live-vercel-bundle.mjs --surface "${{ inputs.surface }}" --url "https://$DOMAIN/"');
+if (liveBundleCheck === -1) {
+  errors.push('workflow must verify the live bundle on the stable custom domain');
+}
+const readinessCheck = workflow.indexOf('assert-vercel-deployment-ready.mjs');
+if (readinessCheck === -1) {
+  errors.push('workflow must assert the candidate deployment is ready before it is promoted');
 } else if (promoteCommand === -1) {
   errors.push('workflow must promote a verified candidate');
-} else if (candidateBundleCheck > promoteCommand) {
-  errors.push(
-    'the candidate bundle must be verified before the candidate is promoted: ' +
-      'a candidate that answers HTTP 200 can still render a blank page',
-  );
+} else if (readinessCheck > promoteCommand) {
+  errors.push('the candidate deployment must be asserted ready before the candidate is promoted');
 }
 requirePattern(/openssl x509 -noout -checkhost/, 'workflow must verify the stable hostname certificate');
 
