@@ -71,6 +71,29 @@ const ALLOWED_OVERLAY_TABLES = new Set(['env']);
 const ALLOWED_OVERLAY_KEYS = new Set(['app']);
 
 /**
+ * ARRAY tables an overlay may contribute to.
+ *
+ * `[[vm]]` is the one array table an overlay may own, and only its
+ * memory keys. The VM SHAPE (cpu kind, cpu count) is shared topology: a
+ * different cpu count is a different machine, not a different size, and
+ * the shared config is where that belongs. The SIZE is the one VM value
+ * that is genuinely environment-owned — staging inherits the shared
+ * default, and production carries the size a sizing trial proved.
+ */
+const ALLOWED_OVERLAY_ARRAY_TABLES = new Set(['vm']);
+
+/**
+ * The keys an overlay's `[[vm]]` block may set.
+ *
+ * `memory` is the Fly size string ('512mb', '1gb') and `memory_mb` is
+ * the same size in megabytes. Both state the same fact, so the renderer
+ * requires them to agree when both are present, and keeps them in step
+ * in the rendered config: a rendered config carrying `memory = '1gb'`
+ * next to `memory_mb = 2048` would leave the effective size ambiguous.
+ */
+const ALLOWED_OVERLAY_VM_KEYS = new Set(['memory', 'memory_mb']);
+
+/**
  * The `[env]` keys an overlay may set.
  *
  * These are the environment-owned values: the three CORS allow-lists, the
@@ -115,6 +138,94 @@ function parseAssignment(line) {
 }
 
 /**
+ * Parse a single TOML assignment line into a SCALAR.
+ *
+ * `parseAssignment` accepts only the single-quoted string shape the
+ * `[env]` table uses. The `[[vm]]` block also carries a bare integer
+ * (`memory_mb = 512`), so this parser accepts both shapes and says
+ * which one it saw.
+ *
+ * @param {string} line
+ * @returns {{key: string, value: string|number, kind: 'string'|'integer'}|null}
+ *   null when the line is not an assignment
+ */
+function parseScalarAssignment(line) {
+  const string = /^([A-Za-z0-9_-]+)\s*=\s*'([^']*)'\s*$/.exec(line);
+  if (string) return { key: string[1], value: string[2], kind: 'string' };
+  const integer = /^([A-Za-z0-9_-]+)\s*=\s*(\d+)\s*$/.exec(line);
+  if (integer) return { key: integer[1], value: Number(integer[2]), kind: 'integer' };
+  return null;
+}
+
+/**
+ * Parse a Fly VM memory string into megabytes.
+ *
+ * Fly spells a machine size as a megabyte or gigabyte count ('512mb',
+ * '1gb'). The two spellings of the same size must be comparable, or an
+ * overlay could state `memory = '1gb'` and `memory_mb = 1024` and
+ * nothing would notice that they agree.
+ *
+ * @param {string} memory
+ * @returns {number} the size in megabytes
+ * @throws {Error} when the string is not a Fly memory size
+ */
+export function parseMemoryMb(memory) {
+  const match = /^(\d+)\s*(mb|gb)$/i.exec(String(memory).trim());
+  if (!match) {
+    throw new Error(
+      `'${memory}' is not a Fly VM memory size — expected a megabyte or gigabyte count such as '512mb' or '1gb'`,
+    );
+  }
+  const amount = Number(match[1]);
+  return match[2].toLowerCase() === 'gb' ? amount * 1024 : amount;
+}
+
+/**
+ * Format a size in megabytes as a Fly VM memory string.
+ *
+ * @param {number} memoryMb
+ * @returns {string}
+ * @throws {Error} when the size is not a positive whole number of MB
+ */
+export function formatMemoryMb(memoryMb) {
+  if (!Number.isInteger(memoryMb) || memoryMb <= 0) {
+    throw new Error(
+      `${memoryMb} is not a Fly VM size — expected a positive whole number of megabytes`,
+    );
+  }
+  return `${memoryMb}mb`;
+}
+
+/**
+ * Resolve an overlay's `[[vm]]` block into one unambiguous size.
+ *
+ * @param {{memory: string|null, memoryMb: number|null}} vm
+ * @returns {{memory: string, memoryMb: number}}
+ * @throws {Error} when the block states no size, or states it twice with
+ *   different values
+ */
+function resolveVmMemory(vm) {
+  const { memory, memoryMb } = vm;
+  if (memory === null && memoryMb === null) {
+    throw new Error(
+      'the [[vm]] block must set `memory` or `memory_mb` — a VM table with no size changes nothing',
+    );
+  }
+  if (memory !== null && memoryMb !== null) {
+    const parsed = parseMemoryMb(memory);
+    if (parsed !== memoryMb) {
+      throw new Error(
+        `the [[vm]] block is inconsistent: memory = '${memory}' is ${parsed} MB but ` +
+          `memory_mb = ${memoryMb} — a size must not be stated twice with different values`,
+      );
+    }
+    return { memory, memoryMb: parsed };
+  }
+  if (memory !== null) return { memory, memoryMb: parseMemoryMb(memory) };
+  return { memory: formatMemoryMb(memoryMb), memoryMb };
+}
+
+/**
  * Parse an overlay file into the environment-owned values it may set.
  *
  * @param {string} text
@@ -123,12 +234,35 @@ function parseAssignment(line) {
  *   is not allowed to set
  */
 export function parseOverlay(text) {
-  const overlay = { app: null, env: {} };
+  const overlay = { app: null, env: {}, vm: null };
   let table = null;
+  let vmBlock = false;
 
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
+
+    const arrayTableMatch = /^\[\[([^\]]+)\]\]$/.exec(line);
+    if (arrayTableMatch) {
+      const name = arrayTableMatch[1];
+      if (!ALLOWED_OVERLAY_ARRAY_TABLES.has(name)) {
+        throw new Error(
+          `overlay may not define the [[${name}]] table — only ${[...ALLOWED_OVERLAY_ARRAY_TABLES]
+            .map((t) => `[[${t}]]`)
+            .join(' and ')} may be overridden; the topology is owned by the shared config`,
+        );
+      }
+      if (overlay.vm !== null) {
+        throw new Error(
+          'overlay may not declare more than one [[vm]] table — the VM size is one decision, ' +
+            'and a second table would leave the effective size ambiguous',
+        );
+      }
+      overlay.vm = { memory: null, memoryMb: null };
+      table = null;
+      vmBlock = true;
+      continue;
+    }
 
     const tableMatch = /^\[([^\]]+)\]$/.exec(line);
     if (tableMatch) {
@@ -141,6 +275,40 @@ export function parseOverlay(text) {
         );
       }
       table = name;
+      vmBlock = false;
+      continue;
+    }
+
+    if (vmBlock) {
+      const scalar = parseScalarAssignment(line);
+      if (!scalar) {
+        throw new Error(
+          `overlay contains an unsupported line: ${rawLine.trim()} — the [[vm]] block may set ` +
+            'only `memory` and `memory_mb`',
+        );
+      }
+      if (!ALLOWED_OVERLAY_VM_KEYS.has(scalar.key)) {
+        throw new Error(
+          `overlay may not set the [[vm]] key \`${scalar.key}\` — an overlay may set only ` +
+            `${[...ALLOWED_OVERLAY_VM_KEYS]
+              .map((k) => `\`${k}\``)
+              .join(' and ')}; the CPU shape, the process groups and the rest of the VM ` +
+            'topology belong to the shared config',
+        );
+      }
+      if (scalar.key === 'memory') {
+        if (scalar.kind !== 'string') {
+          throw new Error(
+            "the [[vm]] `memory` value must be a quoted Fly size string, e.g. '512mb'",
+          );
+        }
+        overlay.vm.memory = scalar.value;
+      } else {
+        if (scalar.kind !== 'integer') {
+          throw new Error('the [[vm]] `memory_mb` value must be a whole number of megabytes');
+        }
+        overlay.vm.memoryMb = scalar.value;
+      }
       continue;
     }
 
@@ -148,7 +316,7 @@ export function parseOverlay(text) {
     if (!assignment) {
       throw new Error(
         `overlay contains an unsupported line: ${rawLine.trim()} — only ` +
-          "top-level `app` and single-quoted [env] values are supported",
+          "top-level `app`, single-quoted [env] values and a [[vm]] memory are supported",
       );
     }
 
@@ -178,6 +346,8 @@ export function parseOverlay(text) {
     overlay.env[assignment.key] = assignment.value;
   }
 
+  if (overlay.vm !== null) overlay.vm = resolveVmMemory(overlay.vm);
+
   return overlay;
 }
 
@@ -193,7 +363,41 @@ export function mergeFlyConfig(sharedText, overlay) {
   const out = [];
   let table = null;
   let seenApp = false;
+  let vmMemoryLines = 0;
   const emittedEnvKeys = new Set();
+
+  // Locate the shared `[[vm]]` block. An overlay may override the VM
+  // MEMORY, but only in a block that exists and is unambiguous: a shared
+  // config with two `[[vm]]` tables has two machines, and one overlay
+  // value cannot say which one it means.
+  const vmOverride = overlay.vm ?? null;
+  const vmHeaderIndexes = [];
+  lines.forEach((line, index) => {
+    if (/^\s*\[\[vm\]\]\s*$/.test(line)) vmHeaderIndexes.push(index);
+  });
+  if (vmOverride) {
+    if (vmHeaderIndexes.length === 0) {
+      throw new Error(
+        'the shared Fly config has no [[vm]] block, so its VM memory cannot be overridden',
+      );
+    }
+    if (vmHeaderIndexes.length > 1) {
+      throw new Error(
+        `the shared Fly config declares ${vmHeaderIndexes.length} [[vm]] blocks — exactly one ` +
+          'is required to override the VM memory',
+      );
+    }
+  }
+  const vmStart = vmHeaderIndexes.length === 1 ? vmHeaderIndexes[0] : -1;
+  let vmEnd = lines.length;
+  if (vmStart !== -1) {
+    for (let index = vmStart + 1; index < lines.length; index += 1) {
+      if (/^\s*\[/.test(lines[index])) {
+        vmEnd = index;
+        break;
+      }
+    }
+  }
 
   // The env keys the SHARED config defines. An overlay may only set a
   // key the shared config already owns: an overlay value for a key the
@@ -225,8 +429,29 @@ export function mergeFlyConfig(sharedText, overlay) {
     }
   }
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const trimmed = line.trim();
+
+    // Inside the shared [[vm]] block the ONLY thing an overlay may
+    // rewrite is the memory, and it rewrites BOTH spellings of it when
+    // the shared config carries both — a rendered config that kept
+    // `memory_mb = 2048` next to `memory = '1gb'` would leave the
+    // effective size ambiguous.
+    if (vmOverride && index > vmStart && index < vmEnd) {
+      const memoryMatch = /^(\s*)memory\s*=/.exec(line);
+      if (memoryMatch) {
+        out.push(`${memoryMatch[1]}memory = '${vmOverride.memory}'`);
+        vmMemoryLines += 1;
+        continue;
+      }
+      const memoryMbMatch = /^(\s*)memory_mb\s*=/.exec(line);
+      if (memoryMbMatch) {
+        out.push(`${memoryMbMatch[1]}memory_mb = ${vmOverride.memoryMb}`);
+        vmMemoryLines += 1;
+        continue;
+      }
+    }
 
     const tableMatch = /^\[([^\]]+)\]$/.exec(trimmed);
     if (tableMatch) {
@@ -273,6 +498,12 @@ export function mergeFlyConfig(sharedText, overlay) {
       out.push(`  ${key} = '${value}'`);
       emittedEnvKeys.add(key);
     }
+  }
+
+  if (vmOverride && vmMemoryLines === 0) {
+    throw new Error(
+      "the shared Fly config's [[vm]] block declares no memory — there is no VM memory to override",
+    );
   }
 
   if (overlay.app !== null && !seenApp) {
@@ -393,21 +624,35 @@ export function assertOverlayEnvironmentMatchesEnvironment(
 /**
  * Render the effective Fly config for one environment.
  *
- * @param {{sharedPath: string, overlayPath?: string|null, outPath?: string|null,
- *   environment?: string|null, stampHeader?: boolean}} options
+ * The overlay may be supplied as a FILE (`overlayPath`) or as TEXT
+ * (`overlayText`). The text form exists for the sizing trial: a
+ * candidate config is the COMMITTED production overlay plus a `[[vm]]`
+ * memory block, and rendering it from text means the candidate is
+ * derived from the committed overlay rather than from a hand-written
+ * copy of it. When both are given, `overlayText` carries the content
+ * and `overlayPath` names the source in the provenance header, so the
+ * candidate and the committed render carry byte-identical headers and
+ * the difference between them is exactly the memory.
+ *
+ * @param {{sharedPath: string, overlayPath?: string|null, overlayText?: string|null,
+ *   outPath?: string|null, environment?: string|null, stampHeader?: boolean}} options
  * @returns {{rendered: string, outPath: string|null}}
  */
 export function renderFlyConfig({
   sharedPath,
   overlayPath = null,
+  overlayText = null,
   outPath = null,
   environment = null,
   stampHeader = true,
 }) {
   const sharedText = readFileSync(resolve(sharedPath), 'utf8');
-  const overlay = overlayPath
-    ? parseOverlay(readFileSync(resolve(overlayPath), 'utf8'))
-    : { app: null, env: {} };
+  const overlay =
+    overlayText !== null && overlayText !== undefined
+      ? parseOverlay(overlayText)
+      : overlayPath
+        ? parseOverlay(readFileSync(resolve(overlayPath), 'utf8'))
+        : { app: null, env: {}, vm: null };
 
   if (environment) {
     assertOverlayAppMatchesEnvironment(overlay.app, environment, sharedPath);

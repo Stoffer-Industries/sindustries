@@ -558,3 +558,143 @@ describe('the production health-probe overlay', () => {
     assert.equal(countTables(rendered, 'vm'), 1);
   });
 });
+
+describe('the narrow VM memory override', () => {
+  // The shared config owns the VM SHAPE; an overlay may own the SIZE.
+  // The shared file is the real shape: one [[vm]] block with both
+  // spellings of the size and the CPU shape beside it.
+  const SHARED_VM = [
+    "app = 'shared-app'",
+    '',
+    '[[vm]]',
+    "  memory = '2gb'",
+    "  cpu_kind = 'shared'",
+    '  cpus = 1',
+    '  memory_mb = 2048',
+    '',
+    '[deploy]',
+    "  strategy = 'canary'",
+    '',
+  ].join('\n');
+
+  it('overrides the size and keeps the CPU shape and the rest of the config', () => {
+    const overlay = parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n");
+    const merged = mergeFlyConfig(SHARED_VM, overlay);
+
+    assert.match(merged, /memory = '1gb'/);
+    assert.match(merged, /memory_mb = 1024/);
+    assert.doesNotMatch(merged, /2048/);
+    assert.match(merged, /cpu_kind = 'shared'/);
+    assert.match(merged, /cpus = 1/);
+    assert.match(merged, /strategy = 'canary'/);
+  });
+
+  it('accepts the size in megabytes alone and derives the Fly size', () => {
+    const overlay = parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory_mb = 512\n");
+    assert.deepEqual(overlay.vm, { memory: '512mb', memoryMb: 512 });
+
+    const merged = mergeFlyConfig(SHARED_VM, overlay);
+    assert.match(merged, /memory = '512mb'/);
+    assert.match(merged, /memory_mb = 512/);
+  });
+
+  it('accepts both spellings when they agree', () => {
+    const overlay = parseOverlay(
+      "app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n  memory_mb = 1024\n",
+    );
+    assert.deepEqual(overlay.vm, { memory: '1gb', memoryMb: 1024 });
+  });
+
+  it('refuses a CPU override', () => {
+    assert.throws(
+      () =>
+        parseOverlay(
+          "app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n  cpu_kind = 'dedicated'\n",
+        ),
+      /may not set the \[\[vm\]\] key `cpu_kind`/,
+    );
+  });
+
+  it('refuses a cpu count override', () => {
+    assert.throws(
+      () => parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n  cpus = 2\n"),
+      /may not set the \[\[vm\]\] key `cpus`/,
+    );
+  });
+
+  it('refuses a second [[vm]] table', () => {
+    assert.throws(
+      () =>
+        parseOverlay(
+          "app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n\n[[vm]]\n  memory = '512mb'\n",
+        ),
+      /more than one \[\[vm\]\] table/,
+    );
+  });
+
+  it('refuses a size stated twice with different values', () => {
+    assert.throws(
+      () =>
+        parseOverlay(
+          "app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n  memory_mb = 2048\n",
+        ),
+      /is inconsistent/,
+    );
+  });
+
+  it('refuses a [[vm]] block that states no size', () => {
+    assert.throws(
+      () => parseOverlay("app = 'shared-app'\n\n[[vm]]\n"),
+      /must set `memory` or `memory_mb`/,
+    );
+  });
+
+  it('refuses a size that is not a positive whole number of megabytes', () => {
+    assert.throws(
+      () => parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory_mb = 0\n"),
+      /not a Fly VM size/,
+    );
+  });
+
+  it('refuses to override a shared config with no [[vm]] block', () => {
+    const overlay = parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n");
+    assert.throws(
+      () => mergeFlyConfig("app = 'shared-app'\n\n[deploy]\n  strategy = 'canary'\n", overlay),
+      /has no \[\[vm\]\] block/,
+    );
+  });
+
+  it('refuses to override a shared config with two [[vm]] blocks', () => {
+    const overlay = parseOverlay("app = 'shared-app'\n\n[[vm]]\n  memory = '1gb'\n");
+    const shared = [
+      "app = 'shared-app'",
+      '',
+      '[[vm]]',
+      "  memory = '2gb'",
+      '',
+      '[[vm]]',
+      "  memory = '1gb'",
+      '',
+    ].join('\n');
+    assert.throws(() => mergeFlyConfig(shared, overlay), /declares 2 \[\[vm\]\] blocks/);
+  });
+
+  it('renders the real production platform at the trial size', () => {
+    const overlayText = read(PLATFORM_PRODUCTION_OVERLAY);
+    const rendered = renderFlyConfig({
+      sharedPath: repoUrl(PLATFORM_SHARED).pathname,
+      overlayPath: repoUrl(PLATFORM_PRODUCTION_OVERLAY).pathname,
+      overlayText,
+      environment: 'production',
+    }).rendered;
+
+    assert.match(rendered, /memory = '1gb'/);
+    assert.match(rendered, /memory_mb = 1024/);
+    assert.match(rendered, /cpu_kind = 'shared'/);
+    // The rest of the production topology is untouched.
+    assert.equal(valueOf(rendered, 'app'), 'sindustries-platform-production');
+    assert.equal(countTables(rendered, 'processes'), 1);
+    assert.equal(countTables(rendered, 'http_service'), 1);
+    assert.match(rendered, /strategy = 'canary'/);
+  });
+});

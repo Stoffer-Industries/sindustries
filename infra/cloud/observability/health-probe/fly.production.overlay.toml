@@ -1,5 +1,6 @@
 # fly.production.overlay.toml — environment-owned values for the PRODUCTION
-# health-probe app.
+# health-probe app. The narrow `[[vm]]` block below owns only production
+# memory; all other VM shape remains in the shared config.
 #
 # This file is an OVERLAY, not a copy. The probe topology — image, probe
 # service, VM shape, canary strategy, the 30s probe cadence — lives in
@@ -47,3 +48,8 @@ app = 'sindustries-health-probe-production'
 [env]
   FLY_APP_PROBE_INTERVAL_SECONDS = '120'
   DB_PROBE_INTERVAL_SECONDS = '3600'
+
+# The production probe has been right-sized live to 256 MB.
+[[vm]]
+  memory = '256mb'
+  memory_mb = 256

@@ -136,12 +136,10 @@ kill_timeout = '30s'
   processes = ['platform']
 
 [[vm]]
-  # 2GB, not 1GB: the consolidated Machine runs four Node runtimes plus
-  # nginx plus the supervisor. The task spec's $6.70/mo figure assumed four
-  # 1GB machines' worth of headroom fits in one; it does not. The per-child
-  # RSS is reported by /__status so the size can be re-measured after the
-  # first staging boot. Quinn accepted 2GB shared-cpu-1x as the starting
-  # point (task 219fb673).
+  # 2GB is the shared staging default: the consolidated Machine runs four
+  # Node runtimes plus nginx plus the supervisor. Production owns its tested
+  # memory size in platform.production.overlay.toml; the shared file keeps
+  # the staging baseline and the CPU shape in one place.
   memory = '2gb'
   cpu_kind = 'shared'
   cpus = 1

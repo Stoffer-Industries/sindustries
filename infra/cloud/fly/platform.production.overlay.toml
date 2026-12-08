@@ -20,8 +20,8 @@
 # in a different directory would deploy a different image. The rendered
 # path is gitignored: it is generated output, never a source file.
 #
-# The renderer refuses any overlay key or table outside `app` and `[env]`,
-# so this file cannot become a second source of truth for the topology.
+# The renderer permits only `app`, `[env]`, and the narrow `[[vm]]` memory
+# override, so this file cannot become a second source of truth for topology.
 #
 # The values below are derived from the environment manifest
 # (infra/cloud/platform/platform-environments.mjs). The contract test
@@ -41,3 +41,9 @@ app = 'sindustries-platform-production'
   # content-scheduler-api is consumed by mission-control
   # (ContentSchedulerTab in apps/mission-control/src/tabs/).
   PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS = 'https://mission-control.sindustries.co.nz'
+
+# The production platform has been right-sized live to 1 GB. Keep this
+# environment-owned size separate from the shared staging topology.
+[[vm]]
+  memory = '1gb'
+  memory_mb = 1024
