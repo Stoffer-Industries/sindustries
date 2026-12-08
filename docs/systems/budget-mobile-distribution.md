@@ -4,7 +4,7 @@
 
 Budget Mobile (`apps/budget-mobile`) is distributed to iOS testers through Expo EAS Build and TestFlight. The Sindustries repo owns the app configuration, EAS profiles, and GitHub Actions update workflow. Expo owns build orchestration and OTA update hosting; Apple owns TestFlight delivery and signing credentials.
 
-The Budget Mobile app uses `expo-updates` with `runtimeVersion.policy = "sdkVersion"` and the EAS Update branch/channel named `main`. Native runtime changes still require a new TestFlight build; compatible JS and asset changes can ship over the air.
+The Budget Mobile app uses `expo-updates` with an explicit `expo.runtimeVersion` string and the EAS Update branch/channel named `main`. The runtime version is bumped whenever a native dependency changes, so an installed binary is never served a JS bundle built against a different generation of native modules. Native runtime changes still require a new TestFlight build; compatible JS and asset changes can ship over the air.
 
 ## Runtime behaviour and operational flow
 
@@ -25,7 +25,7 @@ Operational repo configuration:
 
 - `apps/budget-mobile/app.json`
   - `expo.updates.url = https://u.expo.dev/<project-id>`
-  - `expo.runtimeVersion.policy = sdkVersion`
+  - `expo.runtimeVersion = <explicit string>` - bumped whenever a native dependency changes (see `scripts/check-budget-mobile-runtime-version.mjs`)
   - `expo.extra.eas.projectId = <project-id>`
   - `expo.ios.bundleIdentifier = nz.co.sindustries.budgetmobile`
 - `apps/budget-mobile/eas.json`
