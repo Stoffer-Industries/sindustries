@@ -558,7 +558,11 @@ Base path: `/api/v1`
 | `GET` | `/tasks/:id/comments` | List comments |
 | `POST` | `/tasks/:id/comments` | Add comment (drift-tolerant) |
 | `GET` | `/tags` | List tags with usage counts |
-| `GET` | `/health` | Health check |
+| `GET` | `/health` | Database-aware health check — `200` only when Postgres is queryable; `503` with `dependencies.database = unavailable` otherwise |
+
+Both public health surfaces (`/health` and `/api/v1/health`) execute a minimal `SELECT 1` against the primary Postgres dependency. They return `200` with `dependencies.database = ok` only when the query succeeds, and a sanitized `503` with `dependencies.database = unavailable` otherwise. Provider errors and query text stay in service logs, not the response. The consolidated Fly app's machine liveness remains the separate `/__status` supervisor check, so a database outage alerts as a red data-plane health check without restarting an otherwise healthy platform process.
+
+Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`. The classifier is deliberately narrow: connection/authentication/timeouts, pool exhaustion, and provider quota exhaustion map to `503`; schema/query/programming faults remain `500 INTERNAL_SERVER_ERROR` so code defects are not disguised as dependency outages.
 
 **Spec drift guard:** ordinary `PATCH /tasks/:id` description changes preserve drift protection and revoke an approved spec row when ACs change. An intentional post-lock revision uses `PATCH { description, resyncSpecChecksum: true }`; only Tom or Quinn may call it, the server computes the new checksum, and description + checksum + audit comment commit in one transaction without revoking approvals. Clients never submit the replacement hash. The Comments endpoint (`POST /tasks/:id/comments`) does **not** apply the drift guard — comments are meta-discussion, not scope changes.
 

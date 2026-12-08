@@ -20,9 +20,11 @@ CORS defaults to local dev origins. For non-default clients, set `CORS_ALLOWED_O
 npm run dev
 ```
 
-Health checks:
+Health checks (public, database-aware):
 - `GET /health`
 - `GET /api/v1/health`
+
+Both return `200` only when a minimal Postgres query succeeds. A database outage returns a sanitized `503` with `dependencies.database = unavailable`; authenticated domain requests return `503 DATABASE_UNAVAILABLE` for the same dependency-failure class.
 
 REST API (M3 slice):
 - `GET /api/v1/tasks` (status/priority/assignee/tag/q/dueBefore/dueAfter filters + cursor pagination)
