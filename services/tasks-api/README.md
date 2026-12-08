@@ -24,7 +24,7 @@ Health checks (public, database-aware):
 - `GET /health`
 - `GET /api/v1/health`
 
-Both return `200` only when a minimal Postgres query succeeds. A database outage returns a sanitized `503` with `dependencies.database = unavailable`; authenticated domain requests return `503 DATABASE_UNAVAILABLE` for the same dependency-failure class.
+Both return `200` only when a minimal Postgres query succeeds within two seconds. A database outage returns a sanitized `503` with `dependencies.database = unavailable`; authenticated domain requests return `503 DATABASE_UNAVAILABLE` for the same dependency-failure class. Fly machine liveness remains the separate `/__status` supervisor check, but deploy and rollback smoke checks call `/health` and therefore fail intentionally while Postgres is unavailable.
 
 REST API (M3 slice):
 - `GET /api/v1/tasks` (status/priority/assignee/tag/q/dueBefore/dueAfter filters + cursor pagination)

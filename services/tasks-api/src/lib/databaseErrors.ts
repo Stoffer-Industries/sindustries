@@ -10,6 +10,11 @@ const DATABASE_UNAVAILABLE_CODES = new Set([
   'P2037'  // too many database connections
 ]);
 
+// Neon reported the production quota event as a PrismaClientUnknownRequestError
+// with no stable P-code, so provider text is the only available discriminator.
+// If that wording changes, an unknown error deliberately falls back to 500 rather
+// than classifying every unknown query/schema defect as dependency downtime. The
+// database-backed health endpoint still returns 503 for any failed probe.
 const DATABASE_UNAVAILABLE_MESSAGE =
   /exceeded the quota|database (?:is )?unavailable|can't reach database server|connection (?:refused|terminated|closed)|timed? out|timeout/i;
 
