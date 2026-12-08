@@ -163,8 +163,14 @@ else
 fi
 
 # 6. failure-inject.sh --help
+#
+# Task 39b79a40 removed deploy-failed/deploy-restored from failure-inject.sh:
+# those scenarios invoked the retired staging deploy workflow, and the
+# sindustries-deploy-failed alert they targeted already had no live drill
+# path after task 2c782afb AC3 removed its alert file from the shipped
+# set this script enumerates. They are not expected here any more.
 inj_help="$(bash "${INJ}" --help 2>&1)"
-for needle in redis-down redis-up tasks-api-down tasks-api-up budget-api-down budget-api-up db-down db-up deploy-failed deploy-restored --dry-run; do
+for needle in redis-down redis-up tasks-api-down tasks-api-up budget-api-down budget-api-up db-down db-up --dry-run; do
   if printf '%s\n' "${inj_help}" | grep -q -E "(^| )${needle}( |$)"; then
     ok "failure-inject --help lists ${needle}"
   else
@@ -173,7 +179,7 @@ for needle in redis-down redis-up tasks-api-down tasks-api-up budget-api-down bu
 done
 
 # 7. every scenario --dry-run exits 0 without env
-for scenario in redis-down redis-up tasks-api-down tasks-api-up budget-api-down budget-api-up db-down db-up deploy-failed deploy-restored; do
+for scenario in redis-down redis-up tasks-api-down tasks-api-up budget-api-down budget-api-up db-down db-up; do
   set +e
   out="$(bash "${INJ}" "${scenario}" --dry-run 2>&1)"
   code=$?
