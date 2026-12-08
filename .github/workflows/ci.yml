@@ -1968,6 +1968,11 @@ jobs:
       - name: Run budget-mobile runtime version guard unit tests
         run: node --test scripts/test/check-budget-mobile-runtime-version.test.mjs
 
+      - name: Run Budget Mobile launch fatal-log unit tests
+        # The decision logic behind the launch diagnostic (apps/budget-mobile/src/launch).
+        # Needs Node 22.18 or newer for TypeScript type stripping; CI pins node 22.
+        run: node --test scripts/test/budget-mobile-fatal-log-entries.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]
