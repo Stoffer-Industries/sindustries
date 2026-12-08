@@ -107,13 +107,40 @@ Current staging cost (4 services, near-idle):
 | Resource                                        | Monthly estimate         | Notes                                                |
 | ----------------------------------------------- | ------------------------ | ---------------------------------------------------- |
 | Fly — 4 × `shared-cpu-1x` 1 GB machines         | ~$20/mo                  | HTTP services stop when idle; the worker stays available for queued jobs |
-| Neon — staging branch (free tier)               | $0                       | Free tier covers staging; production will move to Pro |
+| Neon — `sindustries` project (Launch plan)        | ~$19–58/mo               | ONE project serves both environments as branches — production is the root branch; see "Neon cost" below |
 | Fly-managed Upstash — staging Redis (Pay-as-you-go) | usage-based           | Dedicated `sindustries-staging` database in `syd`    |
 | Domain — `sindustries.co.nz` (annual)           | ~$15/yr (~$1.25/mo)      | Quinn-registered; replaces the foundation's `sindustries.dev` reservation per task `5cb4a8fe` |
 | GH Actions (deploys on push to main)            | $0                       | Within repo free tier                                |
 | **Total staging**                               | **~$21/mo**              |                                                      |
 
-Production cost projection: dominated by Neon compute-hours + Fly-managed Upstash request volume. Production uses its own `sindustries-production` Pay-as-you-go database in `syd`.
+Production cost projection: dominated by Neon compute-hours + Fly-managed Upstash request volume. Production is the **root branch of the same Neon project** (`sindustries`) that staging branches from — there is no separate production database. The `sindustries-production` name in this document is the **Fly-managed Upstash Redis** add-on, not a Neon database.
+
+### Neon cost (measured, 2026-12-09)
+
+The Neon organisation `Stoffer Industries` (`org-dry-grass-92330972`) is on the
+**Launch** plan (pay-as-you-go, no monthly minimum). It moved there from Free
+on 2026-12-09, after the free tier refused every query: measured egress was
+**5.53 GB against a 5 GB/project allowance** while compute was *inside* its
+allowance (~62 CU-hours/month against 100). The trigger was egress, not
+compute — see `infra/runbooks/tasks-api-production-db-quota-exhausted.md` in
+the workspace repo.
+
+| fact | value |
+| --- | --- |
+| Project | `sindustries` (`odd-breeze-32823209`), region `aws-ap-southeast-2` (Sydney) |
+| Branches | `production` (root), `staging`, `recovery-cutover-2026-11-22` |
+| Compute | 3 endpoints, `autoscaling_limit_min_cu` 0.25, `suspend_timeout_seconds=0` (never suspends) |
+| Launch rates | $0.106/CU-hour; storage $0.35/GB-month; egress 500 GB/project included, then $0.09/GB |
+
+Three always-on endpoints at 0.25 CU is ≈547 CU-hours/month ≈ **$58/mo**. Letting
+the two non-production endpoints suspend after five minutes drops it to
+≈182 CU-hours/month ≈ **$19/mo** — Launch is the first plan on which
+scale-to-zero can be disabled for production, so the "always on" choice is
+now a billing decision rather than a platform constraint.
+
+**Launch cannot express an IP allowlist** (Scale can), so the accepted
+connectivity control is unchanged — see "The Neon connectivity control is
+schema-scoped service-role isolation" below.
 
 ### Consolidated platform (task `219fb673`)
 
@@ -324,16 +351,38 @@ read-backs are in
 [`docs/cloud/production-provisioning-readback.md`](../cloud/production-provisioning-readback.md).
 
 **The Neon connectivity control is schema-scoped service-role isolation.**
-The production Neon organisation deliberately remains on the Free plan,
-where IP Allow is unavailable. Tom's 2026-11-18 decision re-specifies
-AC2's evidence around the control this account can enforce: one
-write-capable, schema-scoped login role per production schema, with the
-staging and dev credentials both proved unable to connect to the
-production branch. The provisioning-state checker decides
-`neon.connectivity-restriction` from the live role inventory, the denial
-proof and the recorded acceptance; on a complete Free-plan record the
+The production Neon organisation was on the Free plan when Tom's 2026-11-18
+decision re-specified AC2's evidence around the control this account can
+enforce: one write-capable, schema-scoped login role per production schema,
+with the staging and dev credentials both proved unable to connect to the
+production branch. It moved to the **Launch** plan on 2026-12-09 (the free-tier
+quota refusal — see "Neon cost" above), and **Launch cannot express an IP
+allowlist either** (only Scale can), so the accepted control is unchanged and
+the repository still does not claim an allowlist. The provisioning-state
+checker decides `neon.connectivity-restriction` from the live role inventory,
+the denial proof and the recorded acceptance; on a complete plan record the
 IP-allowlist gates are **not applicable**, not green. The checker never
-claims an allowlist that the provider cannot express. The abandoned
+claims an allowlist that the provider cannot express.
+
+> **Open (2026-12-09) — the provisioning-state checker's plan vocabulary has
+> not caught up.** `isNeonFreePlan()` in
+> `infra/cloud/platform/production-operator-evidence.mjs` recognises only
+> `free` / `neonfreeplan` / `subscriptionfree`, and two AC2 gates in
+> `tests/cloud/scripts/check-production-provisioning-state.mjs` key on it: the
+> accepted-control gate (the `neonFreeTierIsolationAccepted` conjunction) and
+> the branch that reports the IP-allowlist gates as *not applicable*. With the
+> live plan token now `launch`, `isNeonFreePlan()` is false, so that branch no
+> longer applies and the gates will demand allowlist evidence the plan cannot
+> produce — they fail closed, which is the safe direction but reports this
+> account as non-compliant. The fix is a plan-classification change (a
+> "plan without IP Allow" predicate covering `launch`, keeping the control
+> name honest), which changes what the checker claims and belongs to the
+> owning agents rather than to a documentation change. Until it lands, treat
+> the plan-dependent AC2 gates as **unverified**, not green, and re-run
+> `node tests/cloud/scripts/check-production-provisioning-state.mjs <state-file>`
+> on a Launch capture before trusting them.
+
+The abandoned
 app-scoped Fly egress allocations are a cleanup candidate, not an open AC2
 gate. See
 [`docs/cloud/production-neon-contract.md`](../cloud/production-neon-contract.md).

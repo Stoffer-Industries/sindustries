@@ -55,14 +55,24 @@ the environment manifest (`databaseServiceRoleSharedAccess`), and is
 recorded in the `neon.service-role-scope` proof's `acceptedSharedAccess`
 block; the provisioning gate refuses when the two disagree.
 
-**Connectivity control:** Neon on the Free plan cannot express an IP
-allowlist (`allowed_ips.ips` is empty, `protected=false`,
-`block_public_connections=false`). Tom decided on 2026-11-18 to remain on
-Free and accept **schema-scoped service roles** as AC2's connectivity
+**Connectivity control:** Neon **cannot express an IP allowlist** on this
+account's plan (`allowed_ips.ips` is empty, `protected=false`,
+`block_public_connections=false`). Tom decided on 2026-11-18 to accept
+**schema-scoped service roles** as AC2's connectivity
 control: one write-capable, per-schema role for each production schema,
 plus the refused staging/dev connections recorded above. The repository
 does not claim that an IP allowlist exists; §7 records the accepted
 replacement and the cleanup note for the abandoned allowlist path.
+
+> **Plan change (2026-12-09):** the organisation moved from Free to **Launch**
+> after the free-tier quota refused every production query. The accepted
+> control is unchanged — Launch cannot express an IP allowlist either (only
+> Scale can). The plan token the provisioning-state checker reads changed
+> with it, and the checker's plan vocabulary still only knows `free`
+> (`isNeonFreePlan()`), so the plan-dependent AC2 gates will fail closed
+> until that classification is extended. Treat them as **unverified** rather
+> than green; see the open note in
+> [`docs/systems/cloud-platform.md`](../systems/cloud-platform.md).
 
 **Read-back artifact:** this file (`docs/cloud/production-provisioning-readback.md`).
 
