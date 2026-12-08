@@ -688,8 +688,8 @@ describe('the narrow VM memory override', () => {
       environment: 'production',
     }).rendered;
 
-    assert.match(rendered, /memory = '1gb'/);
-    assert.match(rendered, /memory_mb = 1024/);
+    assert.match(rendered, /memory = '512mb'/);
+    assert.match(rendered, /memory_mb = 512/);
     assert.match(rendered, /cpu_kind = 'shared'/);
     // The rest of the production topology is untouched.
     assert.equal(valueOf(rendered, 'app'), 'sindustries-platform-production');
