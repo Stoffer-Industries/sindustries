@@ -183,6 +183,25 @@ fi
 export FLY_API_TOKEN
 
 cd "$REPO_ROOT"
+
+# Render the effective staging config (the shared topology plus the
+# staging-owned zero floor) before validating or deploying it. Every
+# alias in FLY_CONFIG_FOR resolves to the SAME shared file, so one render
+# covers every service name. This ad-hoc operator path must deploy the
+# SAME zero-floor config CI deploys (task 39b79a40) — deploying the raw
+# shared file directly would silently carry its floor of 1 and leave a
+# Machine running around the clock, defeating the on-demand design.
+if [[ "$FLY_CONFIG" == "infra/cloud/fly/platform.fly.toml" ]]; then
+  FLY_CONFIG_RENDERED="infra/cloud/fly/platform.staging.fly.toml"
+  node infra/cloud/platform/render-fly-config.mjs \
+    --shared "infra/cloud/fly/platform.fly.toml" \
+    --overlay "infra/cloud/fly/platform.staging.overlay.toml" \
+    --out "$FLY_CONFIG_RENDERED" \
+    --environment staging \
+    || fail "could not render the staging Fly config from infra/cloud/fly/platform.staging.overlay.toml" 2
+  FLY_CONFIG="$FLY_CONFIG_RENDERED"
+fi
+
 [[ -f "$FLY_CONFIG" ]] || fail "fly.toml not found: $FLY_CONFIG" 2
 
 info "validating $FLY_CONFIG"

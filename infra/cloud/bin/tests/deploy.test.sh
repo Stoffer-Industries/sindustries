@@ -182,8 +182,8 @@ echo "test: --image pinned tag is forwarded"
 reset_log
 FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" "$SCRIPT" tasks-api --image registry/repo:abc1234def5678 2>&1
 assert_eq "deploy tasks-api exit code" "0" "$?"
-assert_log_contains "INVOKED: config validate --config infra/cloud/fly/platform.fly.toml"
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=abc1234def5678 --image registry/repo:abc1234def5678"
+assert_log_contains "INVOKED: config validate --config infra/cloud/fly/platform.staging.fly.toml"
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=abc1234def5678 --image registry/repo:abc1234def5678"
 assert_log_contains "INVOKED: releases --app sindustries-platform-staging --json"
 assert_log_contains "INVOKED: machines list --app sindustries-platform-staging --json"
 assert_log_contains "INVOKED: curl"
@@ -193,11 +193,11 @@ reset_log
 FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" "$SCRIPT" budget-api 2>&1
 assert_eq "deploy budget-api exit code" "0" "$?"
 # The deploy argv for budget-api should NOT contain "--image"
-if grep -E "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml .*--image" "$TMP/fly.log"; then
+if grep -E "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml .*--image" "$TMP/fly.log"; then
   echo "FAIL: budget-api deploy should not pass --image when caller didn't pass one" >&2
   exit 1
 fi
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA="
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA="
 
 echo "test: API smoke check retries while the promoted machine finishes starting"
 reset_log
@@ -217,7 +217,7 @@ reset_log
 FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" \
   "$SCRIPT" content-scheduler-api --image registry/repo:cafe1234 2>&1
 assert_eq "deploy content-scheduler-api exit code" "0" "$?"
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=cafe1234 --image registry/repo:cafe1234"
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=cafe1234 --image registry/repo:cafe1234"
 
 echo "test: every service alias smoke-checks the FULL platform set (shared fate)"
 # Every alias deploys the one shared app, so every alias must validate
@@ -251,14 +251,14 @@ reset_log
 FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true FLY_WORKER_STARTUP=1 PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" "$SCRIPT" auto-post-worker --image registry/repo:def4567abc8901 2>&1
 assert_eq "deploy worker exit code" "0" "$?"
 assert_log_contains "INVOKED: logs --app sindustries-platform-staging --no-tail"
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=def4567abc8901 --image registry/repo:def4567abc8901"
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=def4567abc8901 --image registry/repo:def4567abc8901"
 
 echo "test: platform deploys the consolidated app and smoke-checks all three services"
 reset_log
 FLY_API_TOKEN=stub FLY_WORKER_STARTUP=1 STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" "$SCRIPT" platform --image registry/repo:aaaabbbbccccdddd 2>&1
 assert_eq "deploy platform exit code" "0" "$?"
-assert_log_contains "INVOKED: config validate --config infra/cloud/fly/platform.fly.toml"
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=aaaabbbbccccdddd --image registry/repo:aaaabbbbccccdddd"
+assert_log_contains "INVOKED: config validate --config infra/cloud/fly/platform.staging.fly.toml"
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=aaaabbbbccccdddd --image registry/repo:aaaabbbbccccdddd"
 assert_log_contains "INVOKED: releases --app sindustries-platform-staging --json"
 assert_log_contains "INVOKED: machines list --app sindustries-platform-staging --json"
 # All three service health routes are checked through the router's
@@ -299,7 +299,7 @@ reset_log
 FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/bin:$PATH" FLY_LOG="$TMP/fly.log" "$SCRIPT" tasks-api 2>&1
 assert_eq "deploy tasks-api (no image) exit code" "0" "$?"
 HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=$HEAD_SHA"
+assert_log_contains "INVOKED: deploy --config infra/cloud/fly/platform.staging.fly.toml --strategy canary --wait-timeout 600 --env GIT_COMMIT_SHA=$HEAD_SHA"
 
 echo "test: local-source deploy refuses a dirty worktree"
 reset_log
