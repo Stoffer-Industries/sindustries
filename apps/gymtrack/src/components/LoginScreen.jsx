@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
 import { oauthProviderLabel, useOAuthRedirect } from '../lib/useOAuthRedirect.js';
+import { readExternalSignInTarget } from '../lib/externalSignInTarget.js';
 import {
   DISABLED_OAUTH_PROVIDERS,
   SUPPORTED_OAUTH_PROVIDERS
@@ -28,6 +29,10 @@ export default function LoginScreen() {
   const navigate = useNavigate();
   const location = useLocation();
   const fromState = location.state?.from;
+  // A visitor who came from the Tasks app or Mission Control arrives with
+  // Clerk's `redirect_url`; they must land back there after signing in,
+  // not in GymTrack (task ddd2f57d).
+  const externalTarget = readExternalSignInTarget(location.search);
   const from = fromState
     ? `${fromState.pathname ?? '/workout'}${fromState.search ?? ''}`
     : '/workout';
@@ -40,6 +45,23 @@ export default function LoginScreen() {
   const [error, setError] = useState(null);
   const [availableProviders, setAvailableProviders] = useState(INITIAL_AVAILABLE_PROVIDERS);
 
+  // A visitor who is ALREADY signed in (into this Clerk instance) and
+  // arrived from another app still has to go back to that app: the
+  // destination is cross-origin, so it cannot be handed to the router's
+  // <Navigate> (which would treat it as a path on this origin) and the
+  // browser is sent there instead.
+  useEffect(() => {
+    if (session && externalTarget) window.location.assign(externalTarget);
+  }, [session, externalTarget]);
+
+  if (session && externalTarget) {
+    return (
+      <main role="status" aria-live="polite">
+        Taking you back to the app you came from…
+      </main>
+    );
+  }
+
   if (session) {
     return <Navigate to={from} replace />;
   }
@@ -49,7 +71,7 @@ export default function LoginScreen() {
     // The shared hook owns the whole click contract: it never rejects, so a
     // provider that throws surfaces as a visible message instead of an
     // unhandled rejection (the silent no-op reported in task 7e7826c5).
-    const result = await startOAuth(provider, from);
+    const result = await startOAuth(provider, externalTarget ?? from);
     if (result.providerDisabled) {
       setAvailableProviders((prev) => prev.filter((value) => value !== provider));
       setError(
@@ -76,6 +98,10 @@ export default function LoginScreen() {
     // The email flow owns the screen from here: drop any OAuth error so it
     // cannot linger above the email or verification form.
     clearOAuthError();
+    // The cross-app destination is applied by the browser navigation
+    // after the sign-in completes, not by Clerk: Clerk only accepts a
+    // redirect URL on an origin its dashboard allows, and the app that
+    // sent the visitor here is a different origin.
     const { data, error: signInError } = await signIn(email, password);
     setSubmitting(false);
     if (signInError) {
@@ -84,6 +110,10 @@ export default function LoginScreen() {
     }
     if (data?.needsVerification) {
       setVerificationMode(data.verificationMode);
+      return;
+    }
+    if (externalTarget) {
+      window.location.assign(externalTarget);
       return;
     }
     navigate(from, { replace: true });
@@ -98,6 +128,10 @@ export default function LoginScreen() {
     setSubmitting(false);
     if (verificationError) {
       setError(verificationError.message);
+      return;
+    }
+    if (externalTarget) {
+      window.location.assign(externalTarget);
       return;
     }
     navigate(from, { replace: true });
@@ -215,9 +249,11 @@ export default function LoginScreen() {
       </form>
       )}
 
-      <p className="auth-alt" data-testid="login-create-account">
-        New to GymTrack? <Link to="/signup" state={{ from: fromState }}>Create an account</Link>
-      </p>
+      {externalTarget ? null : (
+        <p className="auth-alt" data-testid="login-create-account">
+          New to GymTrack? <Link to="/signup" state={{ from: fromState }}>Create an account</Link>
+        </p>
+      )}
     </main>
   );
 }
