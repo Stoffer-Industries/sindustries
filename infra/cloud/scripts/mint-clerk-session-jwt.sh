@@ -35,6 +35,9 @@
 #   -h, --help             Show this help
 #
 # Requirements: CLERK_SECRET_KEY (sk_live_*/sk_test_*), curl, jq, node.
+# Every Clerk call is bounded (--connect-timeout 15, --max-time 60): this
+# helper is called from CI smoke tests on four products, so a hung Clerk API
+# must fail the job instead of hanging it until the workflow timeout.
 # The JWT goes to stdout and diagnostics go to stderr, so
 # TOKEN="$(mint-clerk-session-jwt.sh user_xxx)" stays safe.
 #
@@ -45,7 +48,10 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+  # Print the header comment block: every line after the shebang until the
+  # first line that is not a comment. The end is derived, not hardcoded, so
+  # adding a header line cannot silently truncate the help output again.
+  sed -n '2,$ { /^#/!q; s/^# \{0,1\}//p; }' "$0"
 }
 
 USER_ID=""
@@ -145,7 +151,7 @@ FRONTEND_BASE="https://$FRONTEND_API"
 echo "-> Minting a Clerk sign-in ticket for $USER_ID" >&2
 TICKET_JSON="$(
   jq -n --arg user_id "$USER_ID" '{user_id: $user_id, expires_in_seconds: 300}' |
-    curl --fail --silent --show-error -X POST \
+    curl --fail --silent --show-error --connect-timeout 15 --max-time 60 -X POST \
       -H "Authorization: Bearer $CLERK_SECRET_KEY" \
       -H "Content-Type: application/json" \
       --data-binary @- \
@@ -163,7 +169,16 @@ SIGN_IN_ARGS=(
 if [ -n "$ORIGIN" ]; then
   SIGN_IN_ARGS+=(-H "Origin: $ORIGIN")
 fi
-SIGN_IN_JSON="$(curl --fail --silent --show-error "${SIGN_IN_ARGS[@]}" "$FRONTEND_BASE/v1/client/sign_ins")"
+if ! SIGN_IN_JSON="$(
+  curl --fail --silent --show-error --connect-timeout 15 --max-time 60 \
+    "${SIGN_IN_ARGS[@]}" "$FRONTEND_BASE/v1/client/sign_ins"
+)"; then
+  echo "ERROR: the sign-in redeem step was rejected by $FRONTEND_BASE." >&2
+  echo "  A 403 here usually means the instance does not allow this Origin." >&2
+  echo "  Pass --origin <url> (or set CLERK_SIGN_IN_ORIGIN) with an origin the" >&2
+  echo "  instance allows, then re-run." >&2
+  exit 1
+fi
 
 if ! SESSION_ID="$(jq -er '.response.created_session_id' <<<"$SIGN_IN_JSON" 2>/dev/null)"; then
   echo "ERROR: the sign-in did not complete. Server response:" >&2
@@ -175,7 +190,7 @@ fi
 
 echo "-> Minting a session JWT for session $SESSION_ID" >&2
 TOKEN_JSON="$(
-  curl --fail --silent --show-error -X POST \
+  curl --fail --silent --show-error --connect-timeout 15 --max-time 60 -X POST \
     -H "Authorization: Bearer $CLERK_SECRET_KEY" \
     -H "Content-Type: application/json" \
     "https://api.clerk.com/v1/sessions/$SESSION_ID/tokens"
@@ -207,7 +222,7 @@ EXPIRES_AT="$(TOKEN_TO_CHECK="$JWT" node -e '
 ' 2>/dev/null || echo '')"
 
 if [ "$REVOKE" = "1" ]; then
-  curl --fail --silent --show-error -X POST \
+  curl --fail --silent --show-error --connect-timeout 15 --max-time 60 -X POST \
     -H "Authorization: Bearer $CLERK_SECRET_KEY" \
     "https://api.clerk.com/v1/sessions/$SESSION_ID/revoke" >/dev/null || true
   echo "-> Revoked session $SESSION_ID (an already-issued JWT stays valid until it expires)" >&2
