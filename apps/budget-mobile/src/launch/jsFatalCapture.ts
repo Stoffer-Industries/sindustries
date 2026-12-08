@@ -86,7 +86,13 @@ export function captureJsFatal(error: unknown, now: number = Date.now()): JsFata
  * asynchronous write that is still in flight when the abort happens would be
  * lost.
  *
- * Returns false when the runtime has no global error handler to hook into.
+ * The hand-over to the previous handler is what aborts the process, so this
+ * wrapper must never swallow an error: without a previous handler to hand the
+ * error to, the fatal error would disappear, the app would keep running and
+ * the diagnostic would never appear.
+ *
+ * Returns false when the runtime has no global error handler to hook into, or
+ * no previous handler to hand the error on to.
  */
 export function installJsFatalCapture(
   onFatal: (capture: JsFatalCapture) => void | Promise<void>,
@@ -96,6 +102,13 @@ export function installJsFatalCapture(
   if (!errorUtils || typeof errorUtils.setGlobalHandler !== 'function') return false;
 
   const previous = typeof errorUtils.getGlobalHandler === 'function' ? errorUtils.getGlobalHandler() : undefined;
+
+  // React Native's own default handler rethrows the error
+  // (`@react-native/js-polyfills/error-guard.js`), so there is no safe version
+  // of this wrapper without a previous handler: wrapping it would replace an
+  // abort with a swallowed error. Refuse to install and leave the runtime's
+  // own handling alone.
+  if (typeof previous !== 'function') return false;
 
   errorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
     if (isFatal) {
@@ -110,11 +123,11 @@ export function installJsFatalCapture(
         const result = onFatal(capture);
         if (result && typeof (result as Promise<void>).then === 'function') {
           const handOver = () => {
-            try {
-              previous?.(error, isFatal);
-            } catch {
-              /* the previous handler must not break the hand-over */
-            }
+            // Not wrapped in a try/catch: the previous handler's throw is
+            // React Native's abort path (its default handler rethrows), so
+            // swallowing it here would leave the app running after a fatal
+            // error.
+            previous(error, isFatal);
           };
           (result as Promise<void>).then(handOver, handOver);
           return;
@@ -124,11 +137,10 @@ export function installJsFatalCapture(
       }
     }
 
-    try {
-      previous?.(error, isFatal);
-    } catch {
-      /* the previous handler must not break the launch */
-    }
+    // Not wrapped in a try/catch on purpose, for the same reason as above:
+    // React Native's default handler rethrows the error and that throw is the
+    // abort. Swallowing it would let the app keep running after a fatal error.
+    previous(error, isFatal);
   });
 
   return true;
