@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { archiveTask as archiveTaskRequest, createTask as createTaskRequest, createTaskComment as createTaskCommentRequest, fetchTask as fetchTaskRequest, fetchTasks, updateTask as updateTaskRequest } from './tasksApi';
 
-const DEFAULT_REFRESH_INTERVAL_MS = 3000;
+// The board polls the list endpoint, and the list endpoint ships every task's
+// comment thread on every row. At 3s that was ~28,800 full list reads a day
+// per open tab — measured at ~690 MB/day of egress out of Neon project
+// `sindustries`, which is what pushed the free tier past its 5 GB/project
+// allowance on 2026-12-08. 15s keeps the board feeling live (agents' task
+// states still land within one cycle) at a fifth of the egress.
+//
+// The structural fix is not here: `GET /api/v1/tasks` should not carry
+// comments and approvals on every list row. See the open egress work item.
+const DEFAULT_REFRESH_INTERVAL_MS = 15000;
 
 export function useTasks(filters, options = {}) {
   const {

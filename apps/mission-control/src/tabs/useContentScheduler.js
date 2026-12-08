@@ -54,14 +54,20 @@ export function useContentScheduler() {
     reload();
   }, [reload]);
 
-  // AC6: refresh the queue + today-status every 10s while the tab is
-  // mounted so auto-posted items (driven by the worker's delayed job)
-  // show up in the UI within one refresh cycle. The interval is UI-only;
-  // it does not drive publishing.
+  // AC6: refresh the queue + today-status while the tab is mounted so
+  // auto-posted items (driven by the worker's delayed job) show up in the UI
+  // within one refresh cycle. The interval is UI-only; it does not drive
+  // publishing.
+  //
+  // 30s, not 10s: each poll re-reads the queue from the cloud database, and
+  // the task board's own 3s poll (now 15s) plus this one was measured at
+  // ~690 MB/day of egress out of Neon project `sindustries` — enough to push
+  // the free tier past its 5 GB/project allowance on 2026-12-08. The queue is
+  // driven by a delayed worker, so a 30s cycle costs nothing in freshness.
   useEffect(() => {
     const intervalId = setInterval(() => {
       reload();
-    }, 10_000);
+    }, 30_000);
     return () => clearInterval(intervalId);
   }, [reload]);
 
