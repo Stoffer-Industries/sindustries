@@ -38,6 +38,10 @@ export type LaunchBootstrapOutcome =
  * The bootstrap never throws: a failure here falls through to a normal launch.
  */
 export async function runLaunchBootstrap(): Promise<LaunchBootstrapOutcome> {
+  // A refused install means the runtime has no global error handler to hand
+  // the error on to. Wrapping it anyway would swallow the fatal error instead
+  // of aborting, so the runtime's own handling is left alone and the
+  // diagnostic falls back to the message expo-updates logged.
   installJsFatalCapture((capture) => persistJsFatalCaptureWithinBudget(capture));
 
   const fromLog = await readUpdateLogFatalError();

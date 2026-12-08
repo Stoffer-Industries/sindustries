@@ -236,9 +236,10 @@ test('a thrown value without a stack still yields a message', () => {
 
 test('the global error handler captures the stack and hands the error on', () => {
   let handler = null;
+  const previousCalls = [];
   const scope = {
     ErrorUtils: {
-      getGlobalHandler: () => handler,
+      getGlobalHandler: () => (e, isFatal) => previousCalls.push([e, isFatal]),
       setGlobalHandler: (next) => {
         handler = next;
       }
@@ -252,15 +253,52 @@ test('the global error handler captures the stack and hands the error on', () =>
   handler(error, true);
 
   // The previous handler is called with the original error.
-  const previousCalls = [];
-  scope.ErrorUtils.getGlobalHandler = () => (e, isFatal) => previousCalls.push([e, isFatal]);
-  const second = installJsFatalCapture(() => undefined, scope);
-  assert.equal(second, true);
-
-  handler(error, true);
   assert.equal(previousCalls.length, 1);
   assert.equal(previousCalls[0][0], error);
   assert.equal(previousCalls[0][1], true);
+});
+
+test('the capture refuses to install when the runtime has no previous handler', () => {
+  let installedHandler = null;
+  const scope = {
+    ErrorUtils: {
+      getGlobalHandler: () => undefined,
+      setGlobalHandler: (next) => {
+        installedHandler = next;
+      }
+    }
+  };
+
+  const installed = installJsFatalCapture(() => undefined, scope);
+
+  // Nothing is wrapped, so the runtime keeps its own handling and this module
+  // cannot swallow a fatal error.
+  assert.equal(installed, false);
+  assert.equal(installedHandler, null);
+});
+
+test('a previous handler that throws is not swallowed', () => {
+  let handler = null;
+  const scope = {
+    ErrorUtils: {
+      // React Native's own default handler rethrows the error, and that throw
+      // is the abort.
+      getGlobalHandler: () => (error) => {
+        throw error;
+      },
+      setGlobalHandler: (next) => {
+        handler = next;
+      }
+    }
+  };
+
+  assert.equal(installJsFatalCapture(() => undefined, scope), true);
+
+  const error = new Error('boom');
+  assert.throws(
+    () => handler(error, true),
+    (thrown) => thrown === error
+  );
 });
 
 test('the error is handed on only after an asynchronous capture is safe', async () => {
