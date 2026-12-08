@@ -2,15 +2,16 @@
 # Regression guard for Fly deploy change filters (task 2b66ae79, moved to
 # the central CI caller by task 02c5475c).
 #
-# Task 39b79a40 (staging on-demand) removed the `platform` and
-# `health_probe` paths-filter outputs entirely: the push-to-main deploy
-# jobs that consumed them (deploy-platform-staging,
-# deploy-health-probe-staging) no longer exist, and task 39b79a40's
-# own regression required "remove unused change outputs only when no
-# test job consumes them" — so this file's historical `platform`
-# assertions are replaced with an explicit absence check, and only
-# `gymtrack_mcp` (still a real push-triggered deploy filter) keeps its
-# positive shape assertions.
+# Task 39b79a40 (staging on-demand) removed the `health_probe`
+# paths-filter output entirely: the push-to-main deploy job that
+# consumed it (deploy-health-probe-staging) no longer exists. The
+# `platform` filter is NOT retired by this task: its staging consumer
+# (deploy-platform-staging) is gone, but deploy-platform-production
+# still gates on `needs.changes.outputs.platform`, exactly as it did
+# before this task, so an unrelated push to main does not redeploy the
+# production platform. Only `gymtrack_mcp` (still a real
+# push-triggered deploy filter) keeps its positive shape assertions
+# here; `platform`'s presence is asserted explicitly below.
 
 set -euo pipefail
 
@@ -69,14 +70,22 @@ for changed, expected in cases:
 
 retired_filters = (
     'tasks_api', 'budget_api', 'content_scheduler_api', 'auto_post_worker',
-    # Task 39b79a40: staging's platform/health-probe deploy filters were
-    # removed along with the push-to-main deploy jobs they fed — staging
-    # is on-demand only now (workflow_dispatch, not change-triggered).
-    'platform', 'health_probe',
+    # Task 39b79a40: staging's health-probe deploy filter was removed
+    # along with the push-to-main deploy job it fed — the staging probe
+    # is retired entirely (no on-demand replacement). 'platform' is NOT
+    # here: it still gates deploy-platform-production.
+    'health_probe',
 )
 for retired in retired_filters:
     if retired in filters:
         failures.append(f'ci.yml: retired changes filter {retired!r} is still present')
+
+if 'platform' not in filters:
+    failures.append(
+        'ci.yml: changes filter \'platform\' is missing — '
+        'deploy-platform-production still needs it to avoid redeploying '
+        'production on an unrelated push to main'
+    )
 
 if failures:
     for failure in failures:

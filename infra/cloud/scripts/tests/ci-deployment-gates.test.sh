@@ -782,13 +782,25 @@ else:
             if any(matches_filter(path, globs) for path in changed_paths)
         }
 
-    retired_filters = {'content_scheduler_api', 'auto_post_worker', 'platform', 'health_probe'}
+    # 'platform' is NOT in this set: task 39b79a40 removed its only
+    # staging consumer (deploy-platform-staging), but deploy-platform-
+    # production still gates on needs.changes.outputs.platform, exactly
+    # as it did before this task, so an unrelated push to main does not
+    # redeploy the production platform. 'health_probe' has no remaining
+    # consumer after task 39b79a40 and must stay retired.
+    retired_filters = {'content_scheduler_api', 'auto_post_worker', 'health_probe'}
     present_retired_filters = sorted(retired_filters & set(parsed_filters))
     if present_retired_filters:
         fail(
             'ci.yml: paths-filter still declares retired filter(s) '
             f'{present_retired_filters} — task 39b79a40 removed the push-to-main '
             'staging platform/health-probe deploy jobs these outputs fed'
+        )
+    if 'platform' not in parsed_filters:
+        fail(
+            'ci.yml: paths-filter is missing the platform filter — '
+            'deploy-platform-production still needs it to avoid redeploying '
+            'production on an unrelated push to main'
         )
 
     scheduler_only_change = ['services/content-scheduler-api/src/server.ts']
