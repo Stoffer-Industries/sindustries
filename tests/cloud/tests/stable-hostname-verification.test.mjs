@@ -111,23 +111,25 @@ test('dry-run mode emits verdict=pass with one row per committed matrix surface,
     assert.equal(result.mode, 'dry-run', 'mode must be dry-run');
     assert.equal(result.verdict, 'pass', 'dry-run must always report verdict=pass (skip is a planned state)');
     assert.equal(result.runId, 'test-dry-1', 'explicit --run-id must be preserved');
-    // Every row in the committed matrix has a real staging hostname except
-    // the auto-post-worker, which records publicUrl=false. The harness
-    // emits a skip row for the worker with host=null; all other rows are
-    // skip with host=<matrix.staging>.
+    // Every row in the committed matrix has a real staging hostname
+    // except a surface whose matrix row records staging=null — the
+    // auto-post-worker (publicUrl=false) and, since task 39b79a40, the
+    // health-probe surface (its staging deploy was retired). The
+    // harness emits a skip row with host=null for either reason; all
+    // other rows are skip with host=<matrix.staging>.
     const matrix = JSON.parse(readFileSync(REAL_MATRIX, 'utf8'));
-    const workerSurfaces = matrix.surfaces.filter((s) => s.kind === 'worker' && s.publicUrl === false);
-    const publicSurfaces = matrix.surfaces.filter((s) => !(s.kind === 'worker' && s.publicUrl === false));
+    const noStagingSurfaces = matrix.surfaces.filter((s) => s.staging === null);
+    const stagingSurfaces = matrix.surfaces.filter((s) => s.staging !== null);
     assert.equal(result.surfaces.length, matrix.surfaces.length, 'one row per matrix surface');
     assert.equal(
       result.surfaces.filter((r) => r.status === 'skip' && r.host !== null).length,
-      publicSurfaces.length,
-      'every public surface row must be skip with host=<staging hostname>'
+      stagingSurfaces.length,
+      'every surface with a staging hostname must be skip with host=<staging hostname>'
     );
     assert.equal(
       result.surfaces.filter((r) => r.host === null).length,
-      workerSurfaces.length,
-      'every worker surface row must have host=null'
+      noStagingSurfaces.length,
+      'every surface with matrix staging=null must have host=null'
     );
     // Production blockers are empty in dry-run; the acceptedLimitations
     // array carries the dry-run rationale.
@@ -162,6 +164,11 @@ test('dry-run rows assert the matrix staging CNAME target, not the production pr
       if (row.kind === 'worker') continue;
       const surface = matrix.surfaces.find((s) => s.id === row.id);
       assert.ok(surface, `row ${row.id} must map to a matrix surface`);
+      // A surface whose staging deploy was retired (matrix staging=null,
+      // e.g. health-probe since task 39b79a40) has no CNAME to compare:
+      // the harness short-circuits to a skip row before computing
+      // details.expectedCnameTarget at all.
+      if (surface.staging === null) continue;
       assert.ok(surface.cnameTargets, `matrix surface ${row.id} must record cnameTargets`);
       assert.equal(
         row.details.expectedCnameTarget,
@@ -175,7 +182,11 @@ test('dry-run rows assert the matrix staging CNAME target, not the production pr
       );
       checked += 1;
     }
-    assert.equal(checked, 6, 'all six public surfaces must carry a staging CNAME expectation');
+    // Five, not six: health-probe's staging deploy was retired (task
+    // 39b79a40), so it has no staging CNAME expectation to carry any
+    // more — the matrix records staging=null for it and the loop above
+    // skips it explicitly.
+    assert.equal(checked, 5, 'all five remaining public surfaces with a staging hostname must carry a staging CNAME expectation');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

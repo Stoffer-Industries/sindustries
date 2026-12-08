@@ -47,10 +47,6 @@ const STAGING_PLATFORM_FLY_TOML = readFileSync(
   new URL('../../fly/platform.fly.toml', import.meta.url),
   'utf8',
 );
-const STAGING_HEALTH_PROBE_FLY_TOML = readFileSync(
-  new URL('../../observability/health-probe/fly.toml', import.meta.url),
-  'utf8',
-);
 const TASKS_APPROVAL_AUTH_SOURCE = readFileSync(
   new URL('../../../../services/tasks-api/src/middleware/approvalAuth.ts', import.meta.url),
   'utf8',
@@ -176,7 +172,18 @@ describe('platform environment manifest', () => {
   it('gives every environment the facts that differ between them', () => {
     for (const environment of Object.values(PLATFORM_ENVIRONMENTS)) {
       assert.ok(environment.platformApp, `${environment.id} needs a platform app name`);
-      assert.ok(environment.healthProbeApp, `${environment.id} needs a health-probe app name`);
+      // Task 39b79a40 (staging on-demand) retired the staging
+      // health-probe entirely: production still needs its probe app
+      // name, staging must NOT have one.
+      if (environment.id === 'production') {
+        assert.ok(environment.healthProbeApp, `${environment.id} needs a health-probe app name`);
+      } else {
+        assert.equal(
+          environment.healthProbeApp,
+          undefined,
+          `${environment.id} must not have a health-probe app (task 39b79a40)`,
+        );
+      }
       assert.ok(environment.githubEnvironment, `${environment.id} needs a GitHub environment`);
       assert.ok(environment.redisAddon?.name, `${environment.id} needs a Redis add-on name`);
       assert.ok(environment.schemas.tasks, `${environment.id} needs a tasks schema`);
@@ -229,17 +236,25 @@ describe('platform environment manifest', () => {
     assert.notEqual(PRODUCTION.redisAddon.name, STAGING.redisAddon.name);
   });
 
-  it('matches the deployed staging health-probe app and hostname matrix', () => {
-    assert.equal(STAGING.healthProbeApp, 'sindustries-health-probe-staging');
-    assert.match(
-      STAGING_HEALTH_PROBE_FLY_TOML,
-      /^app = 'sindustries-health-probe-staging'$/m,
-    );
+  it('has retired its health-probe app, hostname, and CNAME target (task 39b79a40)', () => {
+    assert.equal(STAGING.healthProbeApp, undefined);
+    assert.equal(STAGING.healthProbeBaseUrl, undefined);
     const healthProbe = HOSTNAME_MATRIX.surfaces.find((surface) => surface.id === 'health-probe');
+    assert.equal(healthProbe.staging, null, 'the matrix must record staging=null for health-probe');
     assert.equal(
       healthProbe.cnameTargets.staging,
-      `${STAGING.healthProbeApp}.fly.dev`,
+      null,
+      'the matrix must record cnameTargets.staging=null for health-probe',
     );
+    assert.ok(
+      typeof healthProbe.rationale === 'string' && healthProbe.rationale.length > 0,
+      'the matrix must record a rationale for the retired staging hostname',
+    );
+    // The staging health-probe fly.toml itself still exists on disk
+    // (shared/production topology is not deleted), but nothing deploys
+    // it to staging any more — see infra/cloud/platform/platform-
+    // environment-facts.mjs ARTEFACTS.staging.healthProbeFlyConfig
+    // (null).
   });
 
   it('maps the production health probe to the manifest app while retaining only the legacy fallback', () => {

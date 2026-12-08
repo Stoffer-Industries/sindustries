@@ -68,8 +68,15 @@ export const PLATFORM_ENVIRONMENTS = {
     label: 'staging',
     /** The consolidated platform app: ONE app, ONE Machine, FOUR children. */
     platformApp: 'sindustries-platform-staging',
-    /** The health-probe app that watches this environment. */
-    healthProbeApp: 'sindustries-health-probe-staging',
+    // Task 39b79a40 (staging on-demand) retired the staging health-probe
+    // app, its deploy workflow, and its DNS. Deliberately NO
+    // `healthProbeApp` / `healthProbeBaseUrl` keys here: production
+    // retains both (see the production entry below), and every call site
+    // that reads them must treat an absent probe as a fact of THIS
+    // environment, not a missing value to paper over. A probe watching a
+    // platform that is stopped most of the time would either report
+    // false negatives constantly or itself become a reason the platform
+    // never stops — either way, the wrong shape for an on-demand app.
     /** The GitHub Environment whose secrets carry the live values. */
     githubEnvironment: 'staging',
     /** The repository variable that names the Fly org for this environment. */
@@ -112,16 +119,7 @@ export const PLATFORM_ENVIRONMENTS = {
       budgetApi: 'https://budget-api.staging.sindustries.co.nz/api/v1',
       contentSchedulerApi: 'https://content-scheduler-api.staging.sindustries.co.nz/api/v1',
     },
-    /**
-     * The public base URL of this environment's health probe.
-     *
-     * The probe is a separate Fly app with its own stable hostname, so
-     * the probe deploy workflow needs one base URL of its own. It lives in
-     * the manifest for the same reason the API base URLs do: the deploy
-     * workflow resolves it at runtime instead of writing the hostname
-     * into the workflow, where a second copy would drift.
-     */
-    healthProbeBaseUrl: 'https://health-probe.staging.sindustries.co.nz',
+    // No healthProbeBaseUrl for staging — see the note above `platformApp`.
     /** The CORS allow-lists of this environment's frontends. */
     corsAllowedOrigins: {
       tasksApi: [

@@ -473,12 +473,26 @@ with tempfile.TemporaryDirectory() as tmpdir:
 deploy_jobs = {
     'deploy-website-staging',
     'deploy-website-production',
-    'deploy-platform-staging',
     'deploy-gymtrack-production',
     'deploy-gymtrack-mcp-production',
-    'deploy-health-probe-staging',
     'eas-update-production',
 }
+# Task 39b79a40 (staging on-demand) removed deploy-platform-staging and
+# deploy-health-probe-staging from the merge-gated CI deploy set:
+# staging no longer deploys automatically on a push to main. Assert the
+# removal explicitly rather than merely omitting them from deploy_jobs,
+# so a reintroduction (even under a different name mapping to the same
+# `uses:` target) is caught.
+for job_name, workflow in (
+    ('deploy-platform-staging', 'deploy-staging-platform.yml'),
+    ('deploy-health-probe-staging', 'deploy-staging-health-probe.yml'),
+):
+    if job_name in jobs:
+        fail(
+            f'ci.yml: {job_name} must not exist any more — task 39b79a40 made '
+            f'the staging deploy on-demand only ({workflow} is workflow_dispatch, '
+            'not called from push-to-main CI)'
+        )
 retired_deploy_jobs = {
     'deploy-tasks-api-staging',
     'deploy-budget-api-staging',
@@ -540,10 +554,8 @@ if 'deploy-website-staging' not in website_production_needs:
 
 called_workflows = {
     'website-deploy.yml',
-    'deploy-staging-platform.yml',
     'gymtrack-deploy.yml',
     'gymtrack-mcp-deploy.yml',
-    'deploy-staging-health-probe.yml',
     'deploy-production-platform.yml',
     'deploy-production-health-probe.yml',
 }
@@ -557,10 +569,34 @@ for name, doc in docs.items():
     if forbidden:
         fail(f'{name}: independent deployment triggers bypass CI: {sorted(forbidden)}')
 
+# deploy-staging-platform.yml is a SEPARATE case (task 39b79a40): staging
+# deploy is on-demand only, dispatched by an operator, never invoked
+# automatically from CI. It must be workflow_dispatch and must carry no
+# automatic trigger CI (or a push/PR) could invoke by accident.
+# deploy-staging-health-probe.yml is deleted entirely — the staging
+# health probe was retired, not merely detached from CI.
+if (workflow_dir / 'deploy-staging-health-probe.yml').exists():
+    fail(
+        'deploy-staging-health-probe.yml must not exist — task 39b79a40 retired '
+        'the staging health probe entirely'
+    )
+docs['deploy-staging-platform.yml'] = load('deploy-staging-platform.yml')
+staging_platform_triggers = on_block(docs['deploy-staging-platform.yml'])
+if not isinstance(staging_platform_triggers, dict) or 'workflow_dispatch' not in staging_platform_triggers:
+    fail(
+        'deploy-staging-platform.yml: must be workflow_dispatch — staging deploy is '
+        'operator-triggered on-demand (task 39b79a40), never automatic'
+    )
+automatic_triggers = {'push', 'pull_request', 'workflow_call'} & set(staging_platform_triggers or {})
+if automatic_triggers:
+    fail(
+        'deploy-staging-platform.yml: an automatic trigger would defeat the '
+        f'on-demand design: {sorted(automatic_triggers)}'
+    )
+
 fly_names = {
     'deploy-staging-platform.yml',
     'gymtrack-mcp-deploy.yml',
-    'deploy-staging-health-probe.yml',
     'deploy-production-platform.yml',
     'deploy-production-health-probe.yml',
 }
@@ -627,9 +663,35 @@ else:
     if not version or version == 'latest':
         fail('gymtrack-deploy.yml: Supabase CLI must be pinned to an explicit version')
 
-for name in ('deploy-staging-platform.yml', 'deploy-staging-health-probe.yml'):
-    if docs[name].get('concurrency', {}).get('cancel-in-progress') is not True:
-        fail(f'{name}: staging must cancel superseded deployments')
+# Task 39b79a40: deploy-staging-platform.yml no longer cancels an
+# in-progress run. It shares the staging-platform-lifecycle concurrency
+# group with cloud-staging-validate.yml specifically so one workflow can
+# never cancel another mid-cleanup and leave a Machine running — the
+# opposite of the pre-on-demand "staging always cancels" contract this
+# loop used to assert.
+staging_platform_concurrency = docs['deploy-staging-platform.yml'].get('concurrency', {})
+if staging_platform_concurrency.get('cancel-in-progress') is not False:
+    fail(
+        'deploy-staging-platform.yml: must set cancel-in-progress: false — a '
+        'cancelled run could leave a Machine running with no cleanup step left '
+        'to stop it (task 39b79a40)'
+    )
+if staging_platform_concurrency.get('group') != 'staging-platform-lifecycle':
+    fail(
+        "deploy-staging-platform.yml: concurrency group must be "
+        "'staging-platform-lifecycle', shared with cloud-staging-validate.yml "
+        '(task 39b79a40)'
+    )
+cloud_staging_validate = load('cloud-staging-validate.yml')
+validate_concurrency = cloud_staging_validate.get('concurrency', {})
+if validate_concurrency.get('group') != 'staging-platform-lifecycle':
+    fail(
+        "cloud-staging-validate.yml: concurrency group must be "
+        "'staging-platform-lifecycle', shared with deploy-staging-platform.yml "
+        '(task 39b79a40)'
+    )
+if validate_concurrency.get('cancel-in-progress') is not False:
+    fail('cloud-staging-validate.yml: must set cancel-in-progress: false (task 39b79a40)')
 
 for name in ('gymtrack-deploy.yml', 'gymtrack-mcp-deploy.yml',
               'deploy-production-platform.yml', 'deploy-production-health-probe.yml'):
@@ -675,11 +737,11 @@ if missing_producers:
 # when the suite has nothing to prove (zero consumers), which the check
 # above already guards against.
 mutated_outputs = set(changes_outputs)
-if 'platform' in mutated_outputs:
-    mutated_outputs.discard('platform')
+if 'website' in mutated_outputs:
+    mutated_outputs.discard('website')
     if not (consumer_refs - mutated_outputs):
         fail(
-            'ci.yml: producer/consumer check did not fail when platform '
+            'ci.yml: producer/consumer check did not fail when website '
             'was removed from the changes job outputs — regression test is broken'
         )
 
@@ -720,13 +782,17 @@ else:
             if any(matches_filter(path, globs) for path in changed_paths)
         }
 
+    retired_filters = {'content_scheduler_api', 'auto_post_worker', 'platform', 'health_probe'}
+    present_retired_filters = sorted(retired_filters & set(parsed_filters))
+    if present_retired_filters:
+        fail(
+            'ci.yml: paths-filter still declares retired filter(s) '
+            f'{present_retired_filters} — task 39b79a40 removed the push-to-main '
+            'staging platform/health-probe deploy jobs these outputs fed'
+        )
+
     scheduler_only_change = ['services/content-scheduler-api/src/server.ts']
     selected_scheduler_only = selected_outputs(scheduler_only_change)
-    if 'platform' not in selected_scheduler_only:
-        fail(
-            'ci.yml: scheduler-only change did not select the platform filter: '
-            f'changed={scheduler_only_change}, selected={sorted(selected_scheduler_only)}'
-        )
     for retired_filter in ('content_scheduler_api', 'auto_post_worker'):
         if retired_filter in selected_scheduler_only:
             fail(

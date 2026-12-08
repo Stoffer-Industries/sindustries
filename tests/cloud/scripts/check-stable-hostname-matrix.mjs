@@ -147,6 +147,19 @@ function main() {
       expect(typeof surface.rationale === 'string' && surface.rationale.length > 0, `${path}.rationale must be a non-empty string for a worker surface`);
       expect(surface.staging === null && surface.production === null, `${path} must have staging=null and production=null (worker has no public URL)`);
       expect(surface.providerFallback === null, `${path} must have providerFallback=null (worker has no public URL)`);
+    } else if (surface.staging === null) {
+      // A surface whose staging hostname was deliberately retired (task
+      // 39b79a40: the staging health-probe was removed entirely).
+      // Production must still be fully specified — only staging goes
+      // away — and `rationale` makes the retirement auditable from the
+      // matrix itself, the same way the worker row's `rationale` does.
+      expect(typeof surface.rationale === 'string' && surface.rationale.length > 0, `${path}.rationale must be a non-empty string when staging is retired (null)`);
+      expect(typeof surface.production === 'string' && surface.production.length > 0, `${path}.production must be a non-empty string`);
+      expect(surface.production.endsWith(`.${matrix.productionApex}`), `${path}.production must end with ".${matrix.productionApex}"`);
+      expect(typeof surface.providerFallback === 'string' && surface.providerFallback.length > 0, `${path}.providerFallback must be a non-empty string`);
+      if (surface.kind === 'api') {
+        expect(surface.providerFallback.endsWith('.fly.dev'), `${path}.providerFallback must end with ".fly.dev" for an api surface`);
+      }
     } else {
       expect(typeof surface.staging === 'string' && surface.staging.length > 0, `${path}.staging must be a non-empty string`);
       expect(typeof surface.production === 'string' && surface.production.length > 0, `${path}.production must be a non-empty string`);
@@ -191,21 +204,35 @@ function main() {
     }
     expect(surface.cnameTargets && typeof surface.cnameTargets === 'object', `${path}.cnameTargets must be an object with per-environment CNAME targets`);
     if (!surface.cnameTargets || typeof surface.cnameTargets !== 'object') continue;
-    expect(typeof surface.cnameTargets.staging === 'string' && surface.cnameTargets.staging.length > 0, `${path}.cnameTargets.staging must be a non-empty string`);
+    if (surface.staging === null) {
+      // The surface's own staging hostname is retired; its CNAME target
+      // must be null too, not merely absent — a leftover string value
+      // here would be a dangling DNS target with no hostname pointing
+      // at it.
+      expect(surface.cnameTargets.staging === null, `${path}.cnameTargets.staging must be null — surface.staging is null (retired)`);
+    } else {
+      expect(typeof surface.cnameTargets.staging === 'string' && surface.cnameTargets.staging.length > 0, `${path}.cnameTargets.staging must be a non-empty string`);
+    }
     expect(typeof surface.cnameTargets.production === 'string' && surface.cnameTargets.production.length > 0, `${path}.cnameTargets.production must be a non-empty string`);
     if (surface.kind === 'frontend') {
-      expect(surface.cnameTargets.staging.endsWith('.vercel-dns.com'), `${path}.cnameTargets.staging must be Vercel's managed custom-domain target ("${VERCEL_MANAGED_CNAME_TARGET}")`);
+      if (surface.staging !== null) {
+        expect(surface.cnameTargets.staging.endsWith('.vercel-dns.com'), `${path}.cnameTargets.staging must be Vercel's managed custom-domain target ("${VERCEL_MANAGED_CNAME_TARGET}")`);
+      }
       expect(surface.cnameTargets.production.endsWith('.vercel-dns.com'), `${path}.cnameTargets.production must be Vercel's managed custom-domain target ("${VERCEL_MANAGED_CNAME_TARGET}")`);
     } else if (surface.kind === 'api') {
-      expect(surface.cnameTargets.staging.endsWith('.fly.dev'), `${path}.cnameTargets.staging must be a Fly app hostname (*.fly.dev)`);
+      if (surface.staging !== null) {
+        expect(surface.cnameTargets.staging.endsWith('.fly.dev'), `${path}.cnameTargets.staging must be a Fly app hostname (*.fly.dev)`);
+      }
       expect(surface.cnameTargets.production.endsWith('.fly.dev'), `${path}.cnameTargets.production must be a Fly app hostname (*.fly.dev)`);
     }
     // A staging hostname must never CNAME to a production provider
     // target. Vercel's shared managed target is the one exception: it
     // is environment-agnostic by design, and the environment separation
     // for those surfaces is enforced by the domain-to-environment
-    // binding asserted below.
+    // binding asserted below. Skipped entirely when staging is retired
+    // (null) — there is no staging CNAME to compare.
     if (
+      surface.staging !== null &&
       isSameOrSubdomain(surface.cnameTargets.staging, surface.cnameTargets.production) &&
       normalizeHost(surface.cnameTargets.staging) !== VERCEL_MANAGED_CNAME_TARGET
     ) {
@@ -367,9 +394,11 @@ function main() {
     expect(!seen.has(surface.id), `${path}.id must be unique (duplicate "${surface.id}")`);
     seen.add(surface.id);
     if (surface.kind !== 'worker') {
-      expect(!seen.has(surface.staging), `${path}.staging must be unique across the matrix (duplicate "${surface.staging}")`);
+      if (surface.staging !== null) {
+        expect(!seen.has(surface.staging), `${path}.staging must be unique across the matrix (duplicate "${surface.staging}")`);
+        seen.add(surface.staging);
+      }
       expect(!seen.has(surface.production), `${path}.production must be unique across the matrix (duplicate "${surface.production}")`);
-      seen.add(surface.staging);
       seen.add(surface.production);
     }
   }

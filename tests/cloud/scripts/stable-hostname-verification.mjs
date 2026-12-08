@@ -767,24 +767,36 @@ async function main() {
   const environment = 'staging'; // Production counterpart is a Quinn manual gate (AC6).
   const errors = [];
 
-  // Walk the matrix and produce one row per surface. Worker surfaces
-  // (auto-post-worker) record a single skip row for the staging
-  // environment because the matrix records staging=null.
+  // Walk the matrix and produce one row per surface. A surface whose
+  // matrix row records staging=null records a single skip row for the
+  // staging environment instead of attempting a live check against a
+  // null host. This covers two distinct reasons, both carried in
+  // `surface.rationale`:
+  //   - a worker surface (auto-post-worker) has no public URL at all
+  //     (publicUrl=false), in either environment;
+  //   - an api surface whose staging deployment was deliberately
+  //     retired (health-probe, task 39b79a40) — production is
+  //     unaffected and still carries a real hostname.
   const rows = [];
   // The production-target set is the same for every row, so it is built
   // once here instead of being recomputed per surface inside the DNS
   // check.
   const productionTargets = productionCnameTargets(matrix);
   for (const surface of matrix.surfaces) {
-    if (surface.kind === 'worker' && surface.publicUrl === false) {
+    if (surface.staging === null) {
       rows.push({
         id: surface.id,
-        kind: 'worker',
+        kind: surface.kind,
         host: null,
         environment,
         expected: null,
         status: 'skip',
-        details: { reason: 'worker surface has no public URL by design (matrix records publicUrl=false)' },
+        details: {
+          reason:
+            surface.kind === 'worker'
+              ? 'worker surface has no public URL by design (matrix records publicUrl=false)'
+              : 'surface has no staging hostname — the matrix records staging=null (see surface.rationale)',
+        },
         evidence: surface.rationale,
       });
       continue;
