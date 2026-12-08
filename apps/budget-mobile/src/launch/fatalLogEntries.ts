@@ -8,7 +8,14 @@
  * before it aborts the process (ErrorRecovery.handle(error:) ->
  * writeErrorOrExceptionToLog -> startPipeline -> crash()). That log store is a
  * file on disk, it survives the abort, and it is the only place the original
- * exception text exists. The bootstrap reads it on the next launch.
+ * exception MESSAGE exists. The bootstrap reads it on the next launch.
+ *
+ * The log store does NOT hold the JavaScript frames: `serialize(error:)` copies
+ * `localizedDescription`, `localizedFailureReason` and `underlyingError`, and
+ * never `userInfo`, so `RCTJSStackTraceKey` never reaches it. The `stacktrace`
+ * field of a log entry is `Thread.callStackSymbols` taken at the logger call
+ * site, i.e. expo-updates' own NATIVE frames. The JavaScript frames are
+ * captured in JavaScript instead (see jsFatalCapture.ts) and merged in here.
  */
 
 /** The expo-updates log code for a JavaScript runtime error. */
@@ -31,6 +38,19 @@ export const MAX_FATAL_AGE_MS = 86_400_000;
  */
 export const MAX_PERSISTED_MESSAGE_CHARS = 1200;
 
+/**
+ * The captured JavaScript stack is persisted in its own keychain item, so it
+ * stays inside the keychain size limit on its own.
+ */
+export const MAX_PERSISTED_JS_STACK_CHARS = 1200;
+
+/**
+ * The captured JavaScript stack is only merged into a log entry when both come
+ * from the same failure. The log store and the JavaScript capture are written
+ * by different layers, so they are a moment apart, not a day apart.
+ */
+export const MAX_JS_STACK_MERGE_WINDOW_MS = 300_000;
+
 /** The shape of an expo-updates log entry, narrowed to the fields we use. */
 export type UpdatesLogEntryLike = {
   timestamp: number;
@@ -45,8 +65,16 @@ export type UpdatesLogEntryLike = {
 export type FatalErrorRecord = {
   /** The fatal message as expo-updates logged it. */
   message: string;
-  /** The JS stack frames, when expo-updates captured them. */
-  stacktrace: string[];
+  /**
+   * expo-updates' own NATIVE frames, taken at its logger call site. This is
+   * NOT the JavaScript stack.
+   */
+  nativeStacktrace: string[];
+  /**
+   * The JavaScript stack frames, captured by the app's own global error
+   * handler. Null when the failure happened before the app could capture it.
+   */
+  jsStack: string | null;
   /** When the fatal happened, in epoch milliseconds. */
   timestamp: number;
   /** The update that was running when it happened, when known. */
@@ -80,13 +108,14 @@ export function toFatalErrorRecord(
   entry: UpdatesLogEntryLike,
   source: FatalErrorRecord['source']
 ): FatalErrorRecord {
-  const stacktrace = Array.isArray(entry.stacktrace)
+  const nativeStacktrace = Array.isArray(entry.stacktrace)
     ? entry.stacktrace.filter((frame): frame is string => typeof frame === 'string')
     : [];
 
   return {
     message: typeof entry.message === 'string' ? entry.message : '',
-    stacktrace,
+    nativeStacktrace,
+    jsStack: null,
     timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : 0,
     updateId: typeof entry.updateId === 'string' && entry.updateId.length > 0 ? entry.updateId : null,
     source
@@ -100,6 +129,28 @@ export function pickNewestFatalError(
   if (!a) return b;
   if (!b) return a;
   return b.timestamp > a.timestamp ? b : a;
+}
+
+/**
+ * Merges a JavaScript stack capture into a fatal record.
+ *
+ * The capture is only merged when it belongs to the same failure: a capture
+ * from a different moment is a different error and would be misleading. A
+ * record that already carries a stack keeps it.
+ */
+export function mergeJsStackIntoRecord(
+  record: FatalErrorRecord | null,
+  capture: { stack: string | null; timestamp: number } | null | undefined,
+  options: { maxDeltaMs?: number } = {}
+): FatalErrorRecord | null {
+  if (!record) return null;
+  if (!capture || !capture.stack) return record;
+  if (record.jsStack) return record;
+
+  const maxDeltaMs = options.maxDeltaMs ?? MAX_JS_STACK_MERGE_WINDOW_MS;
+  if (Math.abs(capture.timestamp - record.timestamp) > maxDeltaMs) return record;
+
+  return { ...record, jsStack: capture.stack };
 }
 
 /**
@@ -144,10 +195,19 @@ export function formatFatalErrorForDisplay(record: FatalErrorRecord): string {
 
   lines.push(record.message.trim());
 
-  if (record.stacktrace.length > 0) {
+  if (record.jsStack) {
     lines.push('');
     lines.push('JS stack:');
-    lines.push(...record.stacktrace);
+    lines.push(...record.jsStack.split('\n'));
+  } else {
+    lines.push('');
+    lines.push('JS stack: not captured (the failure happened before the app could record it)');
+  }
+
+  if (record.nativeStacktrace.length > 0) {
+    lines.push('');
+    lines.push('Native stack (expo-updates logger, not the JavaScript stack):');
+    lines.push(...record.nativeStacktrace);
   }
 
   lines.push('');

@@ -3,12 +3,15 @@ import * as Updates from 'expo-updates';
 
 import {
   MAX_LOG_LOOKBACK_MS,
+  MAX_PERSISTED_JS_STACK_CHARS,
+  MAX_PERSISTED_MESSAGE_CHARS,
   fitForKeychain,
   selectNewestJsRuntimeError,
   toFatalErrorRecord,
   type FatalErrorRecord,
   type UpdatesLogEntryLike
 } from './fatalLogEntries';
+import type { JsFatalCapture } from './jsFatalCapture';
 
 /**
  * Device-side storage for the captured fatal error.
@@ -27,6 +30,14 @@ const SECURE_STORE_OPTIONS = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOC
 
 const FATAL_ERROR_KEY = 'budget-mobile.fatal-js-error.v1';
 const FATAL_SHOWN_KEY = 'budget-mobile.fatal-js-error-shown.v1';
+const FATAL_JS_STACK_KEY = 'budget-mobile.fatal-js-stack.v1';
+
+/**
+ * How long the capture is allowed to take before the error is handed on to the
+ * previous handler anyway. The process is aborted right after the error is
+ * reported, so a write that hangs must not stop the abort from happening.
+ */
+export const FATAL_CAPTURE_TIMEOUT_MS = 2000;
 
 export function currentUpdateId(): string | null {
   try {
@@ -56,10 +67,21 @@ export async function readPersistedFatalError(): Promise<FatalErrorRecord | null
     const raw = await SecureStore.getItemAsync(FATAL_ERROR_KEY, SECURE_STORE_OPTIONS);
     if (!raw) return null;
 
-    const parsed = JSON.parse(raw) as FatalErrorRecord;
+    const parsed = JSON.parse(raw) as { message?: unknown; timestamp?: unknown; updateId?: unknown };
     if (!parsed || typeof parsed.message !== 'string') return null;
 
-    return { ...parsed, source: 'keychain' };
+    const timestamp = Number(parsed.timestamp);
+
+    return {
+      message: parsed.message,
+      // The persisted copy is the message only: the JavaScript stack has its
+      // own keychain item and the native frames belong to expo-updates.
+      nativeStacktrace: [],
+      jsStack: null,
+      timestamp: Number.isFinite(timestamp) ? timestamp : 0,
+      updateId: typeof parsed.updateId === 'string' && parsed.updateId.length > 0 ? parsed.updateId : null,
+      source: 'keychain'
+    };
   } catch (error) {
     console.warn('[budget-mobile] could not read the persisted fatal error', error);
     return null;
@@ -69,10 +91,84 @@ export async function readPersistedFatalError(): Promise<FatalErrorRecord | null
 /** Persists a bounded copy of the fatal error in the keychain. */
 export async function persistFatalError(record: FatalErrorRecord): Promise<void> {
   try {
-    const bounded = { ...record, message: fitForKeychain(record.message) };
+    // Only the message is worth keeping here: the JavaScript stack has its own
+    // keychain item, and the native frames are expo-updates' logger frames.
+    const bounded = {
+      message: fitForKeychain(record.message, MAX_PERSISTED_MESSAGE_CHARS),
+      timestamp: record.timestamp,
+      updateId: record.updateId
+    };
     await SecureStore.setItemAsync(FATAL_ERROR_KEY, JSON.stringify(bounded), SECURE_STORE_OPTIONS);
   } catch (error) {
     console.warn('[budget-mobile] could not persist the fatal error', error);
+  }
+}
+
+/**
+ * Persists the JavaScript stack of a fatal error.
+ *
+ * This runs while the app is dying: the write has to be finished before the
+ * error is handed on, otherwise the abort takes the write with it.
+ */
+export async function persistJsFatalCapture(capture: JsFatalCapture): Promise<void> {
+  try {
+    const bounded = {
+      message: fitForKeychain(capture.message, 600),
+      stack: capture.stack ? fitForKeychain(capture.stack, MAX_PERSISTED_JS_STACK_CHARS) : null,
+      timestamp: capture.timestamp
+    };
+    await SecureStore.setItemAsync(FATAL_JS_STACK_KEY, JSON.stringify(bounded), SECURE_STORE_OPTIONS);
+  } catch (error) {
+    console.warn('[budget-mobile] could not persist the JavaScript stack', error);
+  }
+}
+
+/**
+ * Persists the capture, but never longer than FATAL_CAPTURE_TIMEOUT_MS: the
+ * error still has to reach the previous handler so the app can abort.
+ */
+export async function persistJsFatalCaptureWithinBudget(capture: JsFatalCapture): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    await Promise.race([
+      persistJsFatalCapture(capture),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, FATAL_CAPTURE_TIMEOUT_MS);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Reads the persisted JavaScript stack of the last fatal error. */
+export async function readPersistedJsFatalCapture(): Promise<JsFatalCapture | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(FATAL_JS_STACK_KEY, SECURE_STORE_OPTIONS);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as { message?: unknown; stack?: unknown; timestamp?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const timestamp = Number(parsed.timestamp);
+    return {
+      message: typeof parsed.message === 'string' ? parsed.message : '',
+      stack: typeof parsed.stack === 'string' ? parsed.stack : null,
+      timestamp: Number.isFinite(timestamp) ? timestamp : 0
+    };
+  } catch (error) {
+    console.warn('[budget-mobile] could not read the persisted JavaScript stack', error);
+    return null;
+  }
+}
+
+/** Drops the persisted JavaScript stack. */
+export async function clearPersistedJsFatalCapture(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(FATAL_JS_STACK_KEY, SECURE_STORE_OPTIONS);
+  } catch {
+    /* best effort: a failed delete must not throw */
   }
 }
 

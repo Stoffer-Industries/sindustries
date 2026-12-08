@@ -48,7 +48,8 @@ The sync route reports whether the requested window was covered in full. The app
 
 - When a launch ends in a JavaScript fatal error, expo-updates aborts the app before anything renders. The text of that failure only exists in the log store expo-updates keeps on the device.
 - The launch bootstrap reads that log store before the app module is evaluated. When it finds an error, the next launch shows the recorded error instead of the app.
-- The diagnostic screen shows the error message, the JavaScript stack, when it happened and which update was running. The text is selectable so it can be copied.
+- The expo-updates log entry holds the error message but not the JavaScript frames: the logged text is built from the error description, not from `userInfo`, and the entry's own `stacktrace` field is expo-updates' native logger frames. The launch bootstrap therefore installs a global error handler that captures the JavaScript stack before the app module is evaluated, and persists it before the error is handed on, because the abort takes any write that is still in flight with it.
+- The diagnostic screen shows the error message, the JavaScript stack when the app managed to capture it, the native stack expo-updates' own logger recorded, when it happened and which update was running. The text is selectable so it can be copied. When no JavaScript stack was captured, the screen says so instead of showing the native frames under the JavaScript heading.
 - **Try the app anyway** dismisses the diagnostic, loads the app, and stops the same error from taking over every later launch.
 - The diagnostic only takes over the launch when the error belongs to the update that is running now and is less than a day old. An error from an older update, an error that is more than a day old, and an error the user has already dismissed do not block the launch.
 - The diagnostic never changes what the app does once it starts.
