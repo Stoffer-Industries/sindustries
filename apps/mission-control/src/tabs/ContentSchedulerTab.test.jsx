@@ -243,14 +243,14 @@ describe('ContentSchedulerTab', () => {
       const beforeAdvance = listItems.mock.calls.length;
       const beforeAdvanceToday = getTodayStatus.mock.calls.length;
       // Advance just under one interval — no refresh yet.
-      vi.advanceTimersByTime(9_000);
+      vi.advanceTimersByTime(29_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance);
       // Advance past one interval — one refresh.
       vi.advanceTimersByTime(2_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance + 1);
       expect(getTodayStatus.mock.calls.length).toBe(beforeAdvanceToday + 1);
       // Advance past another interval — second refresh.
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(30_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance + 2);
     } finally {
       vi.useRealTimers();

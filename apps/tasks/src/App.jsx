@@ -158,8 +158,7 @@ export function App() {
     createTaskComment: createTaskCommentRequest,
     refreshTask
   } = useTasks(apiFilters, {
-    pauseAutoRefresh: selectedId !== null,
-    refreshIntervalMs: 3000
+    pauseAutoRefresh: selectedId !== null
   });
   const {
     getDraft,

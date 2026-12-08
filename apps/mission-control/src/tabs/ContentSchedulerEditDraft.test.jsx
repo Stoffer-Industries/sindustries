@@ -49,7 +49,7 @@ function threadItem(rootBody, partBody) {
   };
 }
 
-// Mount the tab with fake timers installed. The 10s background poll is the
+// Mount the tab with fake timers installed. The 30s background poll is the
 // real one from useContentScheduler, so advancing the clock genuinely
 // exercises the poll -> new item objects -> card prop path.
 async function boot() {
@@ -58,11 +58,11 @@ async function boot() {
 }
 
 async function advancePastPoll() {
-  await vi.advanceTimersByTimeAsync(11_000);
+  await vi.advanceTimersByTimeAsync(31_000);
   await vi.advanceTimersByTimeAsync(50);
 }
 
-describe('ContentSchedulerTab — an open edit draft survives the 10s refresh (task 8352c722)', () => {
+describe('ContentSchedulerTab — an open edit draft survives the 30s refresh (task 8352c722)', () => {
   beforeEach(() => {
     // Pin "now" so the 10-day calendar window is deterministic. The fake
     // timers are installed per-test (after setSystemTime) so the async
@@ -151,7 +151,7 @@ describe('ContentSchedulerTab — an open edit draft survives the 10s refresh (t
     expect(screen.getByTestId(`content-scheduler-thread-edit-body-${THREAD_ID}-0`).value).toBe('TYPED PART EDIT');
   });
 
-  // AC2 — the 10s auto-post-visibility refresh must still update rows that
+  // AC2 — the 30s auto-post-visibility refresh must still update rows that
   // are NOT being edited while another row has an open draft.
   it('still refreshes a non-edited row while another row is being edited', async () => {
     let call = 0;
