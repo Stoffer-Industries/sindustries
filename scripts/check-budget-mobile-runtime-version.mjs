@@ -26,6 +26,11 @@
 // current native pins against that record, so a native change without a
 // runtime bump fails the build instead of shipping.
 //
+// The set covers the WHOLE native surface, not only the Expo half: the app's
+// binary links the React Native runtime and its react-native-* modules as
+// well, and a change to any of them is a native change that needs a new
+// binary.
+//
 // The comparison is against the RESOLVED versions, not the declared ranges.
 // A range ("~15.0.9") is a promise about what npm may install; the lockfile
 // is what npm did install. A lockfile-only update moves expo-crypto from
@@ -88,6 +93,14 @@ export function collectNativeModuleNames(dependencies, plugins) {
   const names = new Set();
   for (const name of Object.keys(deps)) {
     if (name === 'expo' || name.startsWith('expo-')) names.add(name);
+    // The React Native native surface. The app's native surface is not only
+    // the Expo modules: `react-native` itself and every `react-native-*`
+    // module compile native code into the binary, so their resolved versions
+    // are native build inputs too. A lockfile-only drift of one of them (for
+    // example react-native-safe-area-context, whose range ~5.6.0 already
+    // resolves to 5.6.2) moves the binary's native code with every declared
+    // range untouched - the same drift the Expo half of the set would catch.
+    if (name === 'react-native' || name.startsWith('react-native-')) names.add(name);
   }
   for (const plugin of Array.isArray(plugins) ? plugins : []) {
     const name = Array.isArray(plugin) ? plugin[0] : plugin;
@@ -103,6 +116,9 @@ export function collectNativeModuleNames(dependencies, plugins) {
  *
  * The set is derived, not hand-listed, so it cannot rot:
  *   - `expo` and every `expo-*` direct dependency (the Expo native modules),
+ *   - `react-native` and every `react-native-*` direct dependency (the React
+ *     Native native surface - the RN runtime and the RN modules that compile
+ *     native code into the binary),
  *   - every package named in the app's `expo.plugins` list (a config plugin
  *     IS the native-module integration surface - this is how @clerk/expo, which
  *     is not an `expo-*` package, is covered).

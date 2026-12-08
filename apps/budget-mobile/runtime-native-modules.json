@@ -36,6 +36,26 @@
     "expo-web-browser": {
       "range": "~15.0.11",
       "version": "15.0.11"
+    },
+    "react-native": {
+      "range": "0.81.5",
+      "version": "0.81.5"
+    },
+    "react-native-gesture-handler": {
+      "range": "~2.28.0",
+      "version": "2.28.0"
+    },
+    "react-native-safe-area-context": {
+      "range": "~5.6.0",
+      "version": "5.6.2"
+    },
+    "react-native-screens": {
+      "range": "~4.16.0",
+      "version": "4.16.0"
+    },
+    "react-native-svg": {
+      "range": "15.12.1",
+      "version": "15.12.1"
     }
   }
 }
