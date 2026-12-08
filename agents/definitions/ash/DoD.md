@@ -5,6 +5,15 @@ A QA action is done only when:
 - each AC was reasoned over via the agent's own tool calls (PR diff, cited
   tests, cited code) and a `verified` / `blocked` / `deferred` verdict was
   reached per AC;
+- the evidence for each verified AC was read from the state and surface the
+  AC's text actually describes, not a nearby state that was easier to
+  capture (a post-auth capture cannot prove a pre-auth claim; a component
+  test asserting your own app's redirect call cannot prove what page a
+  cross-app redirect actually lands a visitor on); a discovered mismatch on
+  a previously approved grant is reported and revoked via
+  `feature-task invalidate-qa-approval --reason <...>`, not silently left
+  standing — see WORKFLOW.md § Evidence must come from the surface the AC
+  describes;
 - every executable or reachable check was attempted before deferral; a
   deferred AC has an explicit capability request naming its verification
   domain, attempted check, missing capability, and requested next action;

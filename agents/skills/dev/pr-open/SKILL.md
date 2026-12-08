@@ -186,6 +186,8 @@ The lobster enforces a per-AC evidence rule at the `doing → acceptance` gate. 
 
 A CI job or GitHub Actions check may be cited as `testID: <job name> CI job — <what it verifies>`; Ash's structured QA approval is the verification for that external check. For shell fixture suites, cite the script (for example `testID: fly-deploy-trigger-paths > static assertions`) rather than a prose summary of its assertions.
 
+**An AC that claims something about the PR body/description text itself — e.g. "the PR body contains concise evidence without exposing credentials" — is NOT satisfied by a generic CI job citation.** A CI job that scans source files at a commit (`gitleaks`'s change/tree scope) has never read the PR's own description text; citing it for this half of the AC proves nothing. Cite the dedicated `secret-scan-pr-body` check instead, e.g. `(testID: secret-scan-pr-body CI job)`. When the AC also makes a separate code/CI claim in the same sentence, name both evidences in one `testID` string (e.g. `budget-api unit CI job; secret-scan-pr-body CI job`) — the mechanical gate (`ac_claims_pr_body_content` in `ac_parsing.rs`) checks for the dedicated check's name anywhere in the citation, not that it is the only thing cited. A generic citation here is rejected with a failure naming the AC and explaining why.
+
 ### Multi-task combined deliveries
 
 When one PR covers two or more feature tasks, use one `## Acceptance Criteria` section containing a `### Task <task-id> — <short description>` subsection per task. The lobster scopes the AC vs task comparison by `### Task <id>` heading, so AC labels (`AC1`, `AC2`, ...) in different subsections do not collide. Each task's ACs still need their own evidence annotation.

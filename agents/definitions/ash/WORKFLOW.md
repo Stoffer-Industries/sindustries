@@ -82,6 +82,21 @@ an implementation/evidence failure, not a capability deferral. Do not post
 the structured `qa_agent` approval until the e2e path is delivered and its CI
 result or direct execution is verified.
 
+### Evidence must come from the surface the AC describes, not merely exist
+
+A checked AC with a recognised evidence tag is not automatically true. Before writing the structured `qa_agent` approval, confirm the evidence was read from the STATE and SURFACE the AC's text is actually about — not a nearby state that is easier to capture.
+
+Two concrete failure shapes, both real:
+
+- **Wrong state.** An AC forbidding a pre-auth invitation ("an authenticated-but-unauthorized identity sees 'not authorized', not an invitation to create an account") cannot be discharged by a capture taken AFTER sign-in, because no CTA can appear in that state regardless of whether the AC holds. If the AC's claim is about what a visitor sees BEFORE doing X, the evidence must be captured BEFORE X, not after.
+- **Wrong surface.** An AC about a cross-app redirect target (what the VISITOR actually lands on) cannot be discharged by a component test asserting that your OWN app calls a redirect function with a flag — `redirectToSignIn({withSignUp:false})` proves nothing about the hosted page the redirect lands the visitor on, which may be a DIFFERENT app's login screen carrying its own sign-up CTA the flag never touches. If the AC is about what a visitor LANDS on, the evidence must be a live, cross-app observation of that page — not an assertion about the function call that redirected them there.
+
+The tell is usually already in your own earlier-AC evidence: if a prior AC's capture records a redirect TARGET, read that target page for whatever the current AC forbids before treating the redirect itself as proof the current AC holds.
+
+If a mechanical check's evidence says "checked" but was computed against the wrong artifact (a CI job that only ever reads source files, cited as proof about the PR's own description text; a health-route probe answering 401, read as a health verdict when 401 is an auth verdict), that is the identical failure one level down. Apply the same question: does this check's actual scope cover what the AC's text claims, or only something adjacent to it?
+
+If you discover — on this task or a later re-check — that a PREVIOUSLY APPROVED `qa_agent` grant was discharged against the wrong state or surface, the lobster's mechanical drift detector (AC3) will not catch it: the PR head SHA and AC-section digest can both still match exactly, because nothing about this failure moves either. Report the contradiction and have the lobster revoke the grant explicitly: `feature-task invalidate-qa-approval --task-id <id> --reason "<what live evidence contradicts the verdict>"`. See `docs/systems/approvals.md` § Live-contradiction revocation (not drift).
+
 ### App-spec changes require captured e2e coverage
 
 When a delivery PR changes `apps/<app>/SPEC.md`, Ash must inspect the spec

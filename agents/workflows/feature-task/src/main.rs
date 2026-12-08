@@ -90,6 +90,30 @@ enum Commands {
     /// the Tasks API refuses an approval without a matching attestation
     /// (AC1 of task ad8346ee).
     MechanicalEvidenceCheck(MechanicalEvidenceCheckArgs),
+    /// Revoke a granted `qa_agent` approval on an explicit human report that
+    /// a live surface contradicts the approved verdict (e.g. a pre-auth
+    /// sign-up CTA the AC forbids, found on the actual product after Ash's
+    /// grant). Distinct from AC3's automatic drift detector, which only
+    /// fires on a mechanical pin mismatch (SHA / digest / PR number) and has
+    /// nothing to key off when the evidence itself was read from the wrong
+    /// state or the wrong surface. `--reason` is required and must name the
+    /// specific contradiction; an unexplained revocation is refused.
+    InvalidateQaApproval(InvalidateQaApprovalArgs),
+}
+
+#[derive(Parser, Clone)]
+pub(crate) struct InvalidateQaApprovalArgs {
+    #[arg(long, default_value = "http://localhost:4001/api/v1")]
+    base_url: String,
+    #[arg(long, default_value_t = false, action = ArgAction::Set)]
+    dry_run: bool,
+    #[arg(long)]
+    task_id: String,
+    /// What live evidence contradicts the approved verdict. Required and
+    /// must be non-empty — see `invalidate_qa_approval_for_live_contradiction`
+    /// for why an unexplained revocation is refused rather than accepted.
+    #[arg(long)]
+    reason: String,
 }
 
 #[derive(Parser, Clone)]
@@ -424,6 +448,22 @@ fn main() -> Result<()> {
             )?;
             serde_json::to_string_pretty(&attestation)?
         }
+        // Not a stage transition and not an attestation computation, so it
+        // emits its own small JSON result rather than either shape.
+        Commands::InvalidateQaApproval(args) => {
+            let invalidated = crate::verify_delivery::invalidate_qa_approval_for_live_contradiction(
+                &args.base_url,
+                args.dry_run,
+                &args.task_id,
+                &args.reason,
+            )?;
+            serde_json::to_string_pretty(&serde_json::json!({
+                "taskId": args.task_id,
+                "reason": args.reason,
+                "dryRun": args.dry_run,
+                "invalidated": invalidated,
+            }))?
+        }
         command => {
             let envelope = match command {
                 Commands::LoadTask { base_url, task_id } => {
@@ -456,6 +496,9 @@ fn main() -> Result<()> {
                 }
                 Commands::AcCheck(_) => {
                     unreachable!("ac-check is handled in the outer match")
+                }
+                Commands::InvalidateQaApproval(_) => {
+                    unreachable!("invalidate-qa-approval is handled in the outer match")
                 }
             };
             serde_json::to_string_pretty(&envelope)?

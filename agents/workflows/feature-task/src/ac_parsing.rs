@@ -103,6 +103,60 @@ fn is_external_ci_citation_name(test_id: &str) -> bool {
     value.contains("ci job") || value.contains("ci run") || value.contains("github actions")
 }
 
+// ---- Multi-claim AC coverage (incident: PR #1161 AC3, 2026-12-08) -----
+//
+// AC3 on task 7e70591b reads: "CI and the relevant local/API/deployment
+// contract checks are green, AND the PR body contains concise evidence
+// without exposing credentials." That sentence makes TWO independent
+// claims. The implementer cited ONE evidence tag — a CI job name — and the
+// mechanical gate (before this fix) treated the checked `- [x]` line as
+// "this AC is covered" the moment *any* recognised evidence annotation was
+// present, regardless of what the annotation actually proved.
+//
+// A CI job citation proves the first half. It proves nothing about the
+// second: `run-secret-scan.sh`'s scope is the change and the tracked tree —
+// source files at a commit — and has never read a PR's description text.
+// So the second clause was discharged by evidence that cannot speak to it,
+// and the checked checkbox became the claimant's own unverified assertion
+// about their own PR body.
+//
+// The fix: detect an AC that makes a claim about the PR BODY/DESCRIPTION
+// text itself (as distinct from the code or CI artifacts the PR carries),
+// and refuse a bare CI-job `testID` citation for it. The only `testID`
+// that satisfies this half is one that names the dedicated PR-body secret
+// scan check (`secret-scan-pr-body`, added alongside this fix — see
+// `infra/cloud/scripts/run-secret-scan.sh --file` and the CI job of the
+// same name in `.github/workflows/ci.yml`), because that is the only
+// check in the repository that ever reads PR body text. `not tested`,
+// `not code`, `pr:` and `sign-off` evidence are unaffected: those are
+// already explicit human judgement calls or cross-references, not a claim
+// that an automated check covers something it cannot see.
+
+/// True when an AC's text asserts something about the PR BODY or
+/// DESCRIPTION text itself — e.g. "the PR body contains concise evidence
+/// without exposing credentials" — rather than about the code or CI
+/// artifacts the PR carries. Detected by phrase rather than by AC number or
+/// task id, so the rule travels with whatever the task's own AC wording
+/// says instead of being pinned to one incident's label.
+pub(crate) fn ac_claims_pr_body_content(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("pr body") || lower.contains("pr description")
+}
+
+/// True when a `testID` citation names the dedicated PR-body secret-scan
+/// check rather than a generic CI job. A generic "CI job" citation proves
+/// the change/tree gitleaks scope passed (source files at a commit); it
+/// says nothing about the PR description text, which that scope has never
+/// read. Matched loosely (hyphen or space, case-insensitive) so either the
+/// job's display name ("secret scan (PR body)") or its machine id
+/// (`secret-scan-pr-body`) is recognised.
+fn is_pr_body_scan_citation(test_id: &str) -> bool {
+    let value = test_id.to_ascii_lowercase();
+    value.contains("secret-scan-pr-body")
+        || value.contains("secret scan pr body")
+        || value.contains("secret scan (pr body)")
+}
+
 /// Parse checkbox ACs as logical list items rather than physical lines.
 /// Markdown permits a long list item to wrap over several lines; the old
 /// line-oriented parser silently dropped those continuations and compared a
@@ -698,7 +752,7 @@ pub(crate) fn mechanical_evidence_failures(
     };
 
     let mut failures = Vec::new();
-    for (label, _task_text) in task_acs {
+    for (label, task_text) in task_acs {
         let (raw, evidence) = match pr_ac_evidence.get(label) {
             Some(ev) => ev,
             // AC missing from PR — handled by `task_ac_vs_open_pr_failures`.
@@ -711,6 +765,22 @@ pub(crate) fn mechanical_evidence_failures(
         };
         match evidence {
             Evidence::TestId(test_id) => {
+                // A PR-body claim (e.g. "the PR body contains concise
+                // evidence without exposing credentials") is a second,
+                // independent claim riding on the same checkbox as whatever
+                // code/CI claim the rest of the sentence makes. A generic CI
+                // job citation proves only the code/CI half; it has no way
+                // to see the PR description text at all, so it must not
+                // silently discharge this half too. Checked first, before
+                // the external-CI short-circuit below, so an AC that would
+                // otherwise pass as "external CI evidence" cannot slip a
+                // PR-body claim through on the same citation.
+                if ac_claims_pr_body_content(task_text) && !is_pr_body_scan_citation(test_id) {
+                    failures.push(format!(
+                        "{label} claims the PR body/description itself carries evidence or must not expose credentials, but its evidence \"{test_id}\" does not name the dedicated PR-body secret scan — a CI job scanning source files at a commit does not scan the PR description text (see run-secret-scan.sh's documented scope). Cite the `secret-scan-pr-body` check, e.g. `(testID: secret-scan-pr-body CI job)`, in addition to any code/CI evidence this AC also claims."
+                    ));
+                    continue;
+                }
                 if is_external_ci_evidence(raw, test_id) {
                     // This is intentionally an Ash-owned external check, not
                     // a local test filter. The structured QA approval is the
@@ -1525,6 +1595,114 @@ Lead-in.
             &[],
         );
         assert!(failures.is_empty(), "external CI evidence must be Ash-owned: {failures:?}");
+    }
+
+    // ---- Multi-claim AC coverage (PR #1161 AC3 regression) ----
+
+    #[test]
+    fn ac_claims_pr_body_content_recognises_the_incident_wording() {
+        assert!(ac_claims_pr_body_content(
+            "CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials."
+        ));
+        assert!(ac_claims_pr_body_content("The PR description must not leak secrets"));
+        assert!(!ac_claims_pr_body_content("CI and the relevant contract checks are green."));
+    }
+
+    #[test]
+    fn is_pr_body_scan_citation_recognises_the_dedicated_check_only() {
+        assert!(is_pr_body_scan_citation("secret-scan-pr-body CI job"));
+        assert!(is_pr_body_scan_citation("secret scan (PR body) CI job"));
+        assert!(!is_pr_body_scan_citation("budget-api unit + domain/mobile checks CI job"));
+        assert!(!is_pr_body_scan_citation("gitleaks CI job"));
+    }
+
+    #[test]
+    fn mechanical_evidence_rejects_a_generic_ci_job_for_a_pr_body_claim() {
+        // The exact incident shape: AC3 on task 7e70591b / PR #1161. The AC
+        // makes two claims (CI green AND the PR body is credential-free);
+        // the implementer cited one CI job name, which proves only the
+        // first half.
+        let body = "## Acceptance Criteria\n\
+            - [x] AC1: CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials. (testID: budget-api unit + domain/mobile checks CI job — green)";
+        let task_acs = single_ac(
+            "AC1",
+            "CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials.",
+        );
+        let failures = mechanical_evidence_failures("task-1", &task_acs, body, &[]);
+        assert_eq!(failures.len(), 1, "expected exactly one failure: {failures:?}");
+        assert!(failures[0].contains("AC1"));
+        assert!(failures[0].contains("secret-scan-pr-body"));
+    }
+
+    #[test]
+    fn mechanical_evidence_rejects_the_exact_pr_1161_body_text() {
+        // Verbatim from the merged PR #1161 body (task 7e70591b AC3), fetched
+        // live via `gh pr view 1161 --json body` on 2026-12-08: the em-dash
+        // suffix is real production prose, not a simplified test fixture.
+        let body = "## Acceptance Criteria\n\
+            - [x] AC3: CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials. (testID: budget-api unit + domain/mobile checks CI job — npm ci lockfile sync + apps/budget-mobile typecheck against the regenerated lockfile)";
+        let task_acs = single_ac(
+            "AC3",
+            "CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials.",
+        );
+        let failures = mechanical_evidence_failures("task-7e70591b", &task_acs, body, &[]);
+        assert_eq!(
+            failures.len(),
+            1,
+            "the real merged PR #1161 AC3 citation must be rejected: {failures:?}"
+        );
+        assert!(failures[0].contains("AC3"));
+        assert!(failures[0].contains("secret-scan-pr-body"));
+    }
+
+    #[test]
+    fn mechanical_evidence_accepts_the_dedicated_pr_body_scan_citation() {
+        let body = "## Acceptance Criteria\n\
+            - [x] AC1: CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials. (testID: secret-scan-pr-body CI job)";
+        let task_acs = single_ac(
+            "AC1",
+            "CI and the relevant local/API/deployment contract checks are green, and the PR body contains concise evidence without exposing credentials.",
+        );
+        let failures = mechanical_evidence_failures("task-1", &task_acs, body, &[]);
+        assert!(failures.is_empty(), "the dedicated PR-body scan citation must satisfy the body claim: {failures:?}");
+    }
+
+    #[test]
+    fn mechanical_evidence_pr_body_claim_rule_does_not_affect_ordinary_acs() {
+        // An AC with no PR-body/description claim is unaffected by this
+        // rule — a plain CI job citation still passes exactly as before.
+        let body = "## Acceptance Criteria\n\
+            - [x] AC1: CI and the relevant contract checks are green. (testID: budget-api unit CI job)";
+        let task_acs = single_ac("AC1", "CI and the relevant contract checks are green.");
+        let failures = mechanical_evidence_failures("task-1", &task_acs, body, &[]);
+        assert!(failures.is_empty(), "an AC with no PR-body claim must not be affected: {failures:?}");
+    }
+
+    #[test]
+    fn mechanical_evidence_pr_body_claim_tolerates_non_testid_evidence() {
+        // `not tested`, `not code`, `pr:` and `sign-off` are already
+        // explicit human judgement calls or cross-references, not a claim
+        // that an automated check covers something it cannot see — the new
+        // rule must not touch them.
+        for annotation in [
+            "(not tested: reviewed the PR body manually, no credentials present)",
+            "(not code: reviewed the PR body manually)",
+            "(pr: #42)",
+            "(sign-off: Tom)",
+        ] {
+            let body = format!(
+                "## Acceptance Criteria\n- [x] AC1: The PR body contains concise evidence without exposing credentials. {annotation}"
+            );
+            let task_acs = single_ac(
+                "AC1",
+                "The PR body contains concise evidence without exposing credentials.",
+            );
+            let failures = mechanical_evidence_failures("task-1", &task_acs, &body, &[]);
+            assert!(
+                failures.is_empty(),
+                "annotation {annotation:?} must not be rejected by the PR-body rule: {failures:?}"
+            );
+        }
     }
 
     #[test]
