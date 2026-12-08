@@ -2,6 +2,12 @@
 
 Staging is an on-demand Fly window. The consolidated staging platform is stopped between intentional validation windows; production remains always-on. The retired staging health-probe app is not part of the topology.
 
+## Production no longer waits on a staging deploy
+
+Before task 39b79a40, `deploy-platform-production` in `.github/workflows/ci.yml` ran only after `deploy-platform-staging` succeeded on the same push to `main` — staging's own deploy was the ordering gate in front of production. That staging job no longer runs on push (staging is on-demand only, see above), so `deploy-platform-production` no longer `needs` it and no longer gates on its result: production now deploys on a green `merge-gate` alone, with **no staging validation step in front of it**.
+
+This is intended, not a silently dropped safety check: staging validation now happens in an explicit, operator-initiated window (deploy-staging-platform.yml + cloud-staging-validate.yml) that is decoupled from the push-to-main timeline, not as a blocking precondition of a production deploy. If a change needs staging validation before it reaches production, run that window explicitly before merging, or before the merge's push-triggered production deploy completes — CI will not do it for you anymore.
+
 ## Open a deploy window
 
 1. Confirm the change is intended for staging and that the staging database/API secrets are configured in the GitHub `staging` Environment.
