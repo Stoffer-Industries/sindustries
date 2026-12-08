@@ -29,7 +29,8 @@ Operational repo configuration:
   - `expo.extra.eas.projectId = <project-id>`
 - `apps/budget-mobile/runtime-native-modules.json`
   - the native module set the current `expo.runtimeVersion` was pinned for: `runtimeVersion` plus `nativeModules` (every `expo`/`expo-*` direct dependency and every config-plugin package)
-  - the guard compares the app's current native pins against this record, so a native dependency change without a runtime bump FAILS the check instead of shipping an OTA bundle built against native modules an installed binary does not have
+  - each `nativeModules` entry records BOTH halves of the native build input: the declared range (`"range"`, the intent) and the version `package-lock.json` resolves (`"version"`, the artefact). The resolved version IS the native build input - each Expo module's podspec version tracks its npm version - so it is what the guard compares
+  - the guard compares the app's current native pins against this record - the declared ranges AND the versions the lockfile resolves - so a native dependency change without a runtime bump FAILS the check instead of shipping an OTA bundle built against native modules an installed binary does not have. A lockfile-only drift (`expo-crypto` 15.0.9 -> 15.0.10 inside `~15.0.9`) leaves every declared range untouched and is caught only because the resolved version is compared
   - a native change therefore needs three things in the same change: a new `expo.runtimeVersion`, an updated record, and a new binary
   - `expo.ios.bundleIdentifier = nz.co.sindustries.budgetmobile`
 - `apps/budget-mobile/eas.json`

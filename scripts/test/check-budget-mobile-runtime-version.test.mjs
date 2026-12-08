@@ -5,11 +5,14 @@ import { readFileSync } from 'node:fs';
 import {
   APP_CONFIG_PATH,
   APP_PACKAGE_PATH,
+  LOCKFILE_PATH,
   NATIVE_MODULE_RECORD_PATH,
   checkAppConfig,
+  collectNativeModuleNames,
   collectNativeModules,
   evaluateNativeModuleRecord,
   evaluateRuntimeVersion,
+  resolveLockedVersions,
 } from '../check-budget-mobile-runtime-version.mjs';
 
 test('rejects the sdkVersion policy', () => {
@@ -58,6 +61,7 @@ test('the native module set covers expo, expo-* and config plugin packages', () 
     expo: '~54.0.34',
     'expo-crypto': '~15.0.9',
   });
+  assert.deepEqual(collectNativeModuleNames({ expo: '~54.0.34', react: '19.1.0' }, []), ['expo']);
 });
 
 test('rejects a native module record whose runtime version disagrees with the app config', () => {
@@ -66,6 +70,7 @@ test('rejects a native module record whose runtime version disagrees with the ap
     record: { runtimeVersion: 'budget-clerk-1.0.0', nativeModules: {} },
     dependencies: {},
     plugins: [],
+    lockedVersions: {},
   });
   assert.equal(result.ok, false);
   assert.match(result.errors.join(' '), /names runtime version "budget-clerk-1\.0\.0"/);
@@ -74,9 +79,13 @@ test('rejects a native module record whose runtime version disagrees with the ap
 test('rejects a native module added since the record was written', () => {
   const result = evaluateNativeModuleRecord({
     config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
-    record: { runtimeVersion: 'budget-clerk-1.0.1', nativeModules: { 'expo-crypto': '~15.0.9' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
     dependencies: { 'expo-crypto': '~15.0.9', 'expo-notifications': '~0.32.17' },
     plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.9', 'expo-notifications': '0.32.17' },
   });
   assert.equal(result.ok, false);
   assert.match(result.errors.join(' '), /added expo-notifications/);
@@ -87,42 +96,152 @@ test('rejects a native module removed since the record was written', () => {
     config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
     record: {
       runtimeVersion: 'budget-clerk-1.0.1',
-      nativeModules: { 'expo-crypto': '~15.0.9', 'expo-secure-store': '~15.0.8' },
+      nativeModules: {
+        'expo-crypto': { range: '~15.0.9', version: '15.0.9' },
+        'expo-secure-store': { range: '~15.0.8', version: '15.0.8' },
+      },
     },
     dependencies: { 'expo-crypto': '~15.0.9' },
     plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.9' },
   });
   assert.equal(result.ok, false);
   assert.match(result.errors.join(' '), /removed expo-secure-store/);
 });
 
-test('rejects a native module whose version changed since the record was written', () => {
+test('rejects a native module whose declared range changed since the record was written', () => {
   const result = evaluateNativeModuleRecord({
     config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
-    record: { runtimeVersion: 'budget-clerk-1.0.1', nativeModules: { 'expo-crypto': '~15.0.9' } },
-    dependencies: { 'expo-crypto': '~16.0.0' },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
+    dependencies: { 'expo-crypto': '~15.0.10' },
     plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.9' },
   });
   assert.equal(result.ok, false);
-  assert.match(result.errors.join(' '), /changed expo-crypto \(~15\.0\.9 -> ~16\.0\.0\)/);
+  assert.match(result.errors.join(' '), /declared range of a native module changed .*expo-crypto/);
+});
+
+test('rejects a native module whose resolved version changed since the record was written', () => {
+  const result = evaluateNativeModuleRecord({
+    config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
+    dependencies: { 'expo-crypto': '~15.0.9' },
+    plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.10' },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join(' '), /changed expo-crypto \(15\.0\.9 -> 15\.0\.10\)/);
+});
+
+test('rejects a lockfile-only native version drift that leaves every declared range untouched', () => {
+  // The regression this guard exists for: npm moved expo-crypto from 15.0.9 to
+  // 15.0.10 inside ~15.0.9. The declared range still satisfies the locked
+  // version, so a range-only comparison stays green while the binary's native
+  // module set has changed.
+  const result = evaluateNativeModuleRecord({
+    config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
+    dependencies: { 'expo-crypto': '~15.0.9' },
+    plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.10' },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join(' '), /changed expo-crypto \(15\.0\.9 -> 15\.0\.10\)/);
+});
+
+test('rejects a record entry that does not capture the resolved version', () => {
+  const result = evaluateNativeModuleRecord({
+    config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': '~15.0.9' },
+    },
+    dependencies: { 'expo-crypto': '~15.0.9' },
+    plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.9' },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join(' '), /must record both the declared range and the resolved version/);
+});
+
+test('rejects a native module the lockfile does not resolve', () => {
+  const result = evaluateNativeModuleRecord({
+    config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
+    dependencies: { 'expo-crypto': '~15.0.9' },
+    plugins: [],
+    lockedVersions: {},
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join(' '), /lockfile does not resolve expo-crypto/);
 });
 
 test('ignores a change to a dependency that is not a native module', () => {
   const result = evaluateNativeModuleRecord({
     config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
-    record: { runtimeVersion: 'budget-clerk-1.0.1', nativeModules: { 'expo-crypto': '~15.0.9' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: { 'expo-crypto': { range: '~15.0.9', version: '15.0.9' } },
+    },
     dependencies: { 'expo-crypto': '~15.0.9', '@react-navigation/native': '^7.2.3' },
     plugins: [],
+    lockedVersions: { 'expo-crypto': '15.0.9' },
   });
   assert.equal(result.ok, true, result.errors.join('; '));
+});
+
+test('resolves the locked version from the workspace before the hoisted root copy', () => {
+  const lockfile = {
+    packages: {
+      'node_modules/expo-auth-session': { version: '7.0.8' },
+      'apps/budget-mobile/node_modules/expo-auth-session': { version: '7.0.11' },
+    },
+  };
+  const resolved = resolveLockedVersions(lockfile, ['expo-auth-session'], 'apps/budget-mobile');
+  assert.deepEqual(resolved.versions, { 'expo-auth-session': '7.0.11' });
+  assert.deepEqual(resolved.unresolved, []);
+});
+
+test('reports a native module the lockfile cannot resolve', () => {
+  const resolved = resolveLockedVersions({ packages: {} }, ['expo-crypto'], 'apps/budget-mobile');
+  assert.deepEqual(resolved.versions, {});
+  assert.deepEqual(resolved.unresolved, ['expo-crypto']);
 });
 
 test('the repository native module record passes the guard', () => {
   const result = checkAppConfig(APP_CONFIG_PATH, {
     recordPath: NATIVE_MODULE_RECORD_PATH,
     packagePath: APP_PACKAGE_PATH,
+    lockPath: LOCKFILE_PATH,
   });
   assert.equal(result.ok, true, result.errors.join('; '));
   assert.ok(result.nativeModules['expo-crypto']);
   assert.ok(result.nativeModules['@clerk/expo']);
+  assert.ok(result.lockedVersions['expo-crypto']);
+});
+
+test('the repository record captures the resolved version, not only the range', () => {
+  const record = JSON.parse(readFileSync(NATIVE_MODULE_RECORD_PATH, 'utf8'));
+  const lockfile = JSON.parse(readFileSync(LOCKFILE_PATH, 'utf8'));
+  for (const [name, entry] of Object.entries(record.nativeModules)) {
+    assert.equal(typeof entry.version, 'string', name + ' must record a resolved version');
+    const resolved = resolveLockedVersions(lockfile, [name], 'apps/budget-mobile');
+    assert.equal(
+      resolved.versions[name],
+      entry.version,
+      name + ' must record the version the lockfile resolves',
+    );
+  }
 });
