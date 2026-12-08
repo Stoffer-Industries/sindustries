@@ -57,12 +57,40 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 FLY_CONFIG="${REPO_ROOT}/infra/cloud/observability/health-probe/fly.toml"
-FLY_APP="$(grep '^app = ' "${FLY_CONFIG}" | sed -E "s/^app = '([^']+)'/\1/")"
+# The shared probe config is a render input, not a deploy target. The
+# production workflow resolves the app from the environment manifest.
+FLY_APP="${FLY_APP:-}"
 DASHBOARD_DIR="${SCRIPT_DIR}/grafana/dashboards"
 ALERT_DIR="${SCRIPT_DIR}/grafana/alerts"
 ENV_LOCAL="${SCRIPT_DIR}/.env.local"
 EVIDENCE_CAPTURE="${SCRIPT_DIR}/evidence-capture.sh"
 LOKI_SELECTOR_JQ="${SCRIPT_DIR}/loki-datasource-selector.jq"
+
+# Task 39b79a40 (staging on-demand) retired the staging health-probe
+# app, its deploy workflow, and its DNS entirely. FLY_CONFIG above is
+# the SHARED health-probe fly.toml, which is not a deploy target — this
+# script no longer resolves an app from it. Its app/secrets/deploy/smoke
+# subcommands are retired for staging, never production. Production's probe is
+# self-provisioned by its own CI workflow
+# (.github/workflows/deploy-production-health-probe.yml), which resolves
+# its app name and renders its config from the environment manifest
+# (platform-environment-facts.mjs --environment production) rather than
+# from this script's hard-coded shared path — so there is no safe
+# "--environment production" escape hatch to bolt on here without
+# duplicating that resolution and risking a second, drifting copy of it.
+#
+# The Fly-app subcommands are therefore retired along with the app they
+# targeted: refuse_staging_health_probe_mutation() below fails them
+# closed, unconditionally (dry-run or not — the action itself is
+# retired, not merely gated behind confirmation). The Grafana-only
+# subcommands (validate/dashboards/alerts/evidence) are UNAFFECTED: the
+# hosted Grafana Cloud tenant is environment-agnostic and still needs
+# provisioning for gymtrack and every other telemetry source.
+readonly STAGING_HEALTH_PROBE_APP="the retired staging health-probe app"
+refuse_staging_health_probe_mutation() {
+  echo "::error::'${1}' would mutate ${STAGING_HEALTH_PROBE_APP}, which task 39b79a40 retired — staging has no health probe any more. Production's probe is provisioned by .github/workflows/deploy-production-health-probe.yml, not by this script." >&2
+  exit 1
+}
 
 DRY_RUN=false
 SUBCOMMAND="all"
@@ -93,7 +121,7 @@ SUBCOMMANDS
               present. Set PROBE_SKIP_NETWORK=1 for an air-gapped run.
               Does NOT require Fly or Grafana access — probes are
               unauthenticated, so a 401 is reported as healthy.
-  app         Create the Fly app (sindustries-health-probe-staging)
+  app         Retired — staging has no health-probe app
               if it doesn't already exist. Idempotent.
   secrets     Set Fly secrets from .env.local on the health-probe app.
   dashboards  Upload dashboard JSONs to the hosted Grafana.
@@ -980,30 +1008,26 @@ step_evidence() {
 
 case "${SUBCOMMAND}" in
   validate)  step_validate ;;
-  app)       require_command fly; require_command jq; step_app ;;
-  secrets)   require_command fly; require_command jq; step_secrets ;;
+  app)       refuse_staging_health_probe_mutation "app" ;;
+  secrets)   refuse_staging_health_probe_mutation "secrets" ;;
   dashboards) require_command curl; require_command jq; step_dashboards ;;
   alerts)    require_command curl; require_command jq; step_alerts ;;
-  deploy)    require_command fly; step_deploy ;;
-  smoke)     require_command curl; step_smoke ;;
+  deploy)    refuse_staging_health_probe_mutation "deploy" ;;
+  smoke)     refuse_staging_health_probe_mutation "smoke" ;;
   evidence)  step_evidence ;;
   all)
-    require_command fly
     require_command curl
     require_command jq
     step_validate
-    step_app
-    step_secrets
+    echo "==> Skipping app/secrets/deploy/smoke: the staging health probe (${STAGING_HEALTH_PROBE_APP}) was retired by task 39b79a40. Production's probe is provisioned separately by .github/workflows/deploy-production-health-probe.yml."
     step_dashboards
     step_alerts
-    step_deploy
-    step_smoke
     step_evidence
     cat <<EOF
 
-==> Bootstrap complete
+==> Bootstrap complete (Grafana provisioning only — the Fly health-probe
+    app lifecycle is no longer this script's responsibility, see above)
 
-Fly app:    ${FLY_APP}
 Grafana:    ${GRAFANA_CLOUD_INSTANCE_URL%/}
 
 Dashboards provisioned:

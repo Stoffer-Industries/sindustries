@@ -2,7 +2,8 @@
 #
 # failure-inject.sh — guided AC2 failure scenarios for task 31233a0a.
 #
-# Quinn runs each scenario against staging to demonstrate that the
+# Quinn runs each scenario against the explicitly resolved production
+# health-probe app to demonstrate that the
 # matching alert (defined in infra/cloud/observability/grafana/alerts/)
 # fires, captures the alert state JSON via evidence-capture.sh, then
 # runs the matching recover scenario to demonstrate resolution.
@@ -17,8 +18,10 @@
 #   failure-inject.sh <scenario> [--dry-run] [--app <name>] [-h|--help]
 #
 # Scenarios (all have a matching <scenario>-up or <scenario>-recover counterpart):
-#   redis-down           Repoint the health-probe at an unreachable Redis
-#                        endpoint. Use --app only for a Fly Redis app.
+#   redis-down           Repoint the production health-probe at an
+#                        unreachable Redis endpoint. --app is required and
+#                        must name the production probe from the environment
+#                        manifest.
 #                        Expected alert: sindustries-redis-down (for=1m).
 #   tasks-api-down       Take the tasks-api service down. Expected alert:
 #                        sindustries-tasks-api-down (for=2m).
@@ -37,14 +40,10 @@
 #   outage needs a child-level mechanism inside the platform Machine, which
 #   does not exist yet. The refusal says so instead of scaling the
 #   platform by accident.
-#   db-down              Repoint the health-probe at a non-existent DB
+#   db-down              Repoint the production health-probe at a non-existent DB
 #                        host via a Fly secrets update. Expected alerts:
 #                        sindustries-tasks-api-db-down + budget-api-db-down.
 #   db-up                Restore the original HEALTH_PROBE_DATABASES secret.
-#   deploy-failed        Trigger a Fly deploy with a non-existent image
-#                        tag (the workflow can also be invoked with a
-#                        broken SHA). Expected alert: sindustries-deploy-failed.
-#   deploy-restored      Redeploy with the correct image tag.
 #
 # Flags:
 #   --dry-run     Print the failure command without applying it.
@@ -61,10 +60,29 @@ ENV_LOCAL="${SCRIPT_DIR}/.env.local"
 DRY_RUN=false
 APP_OVERRIDE=""
 
-# After the 2026-11-07 staging consolidation (task 219fb673) this is the
-# ONLY staging Fly app: the four per-service staging apps were destroyed
-# and every service now runs as a supervisor child inside it.
+# After the 2026-11-07 staging consolidation (task 219fb673), staging has
+# no health-probe app. Failure injection therefore requires the production
+# probe app resolved from the environment manifest; it cannot silently fall
+# back to a retired staging target.
 CONSOLIDATED_STAGING_APP="sindustries-platform-staging"
+
+production_probe_app() {
+  node "${REPO_ROOT}/infra/cloud/platform/platform-environment-facts.mjs" --environment production --field healthProbeApp
+}
+
+require_production_probe_app() {
+  local expected actual
+  expected="$(production_probe_app)"
+  actual="${APP_OVERRIDE:-}"
+  if [[ -z "${actual}" || "${actual}" != "${expected}" ]]; then
+    if [[ "${DRY_RUN}" = true ]]; then
+      echo "    [dry-run] REFUSED: --app must explicitly name the production health-probe app resolved from the environment manifest (${expected})."
+      exit 0
+    fi
+    echo "::error::failure injection requires --app '${expected}', resolved from the production environment manifest; staging has no health-probe app." >&2
+    exit 1
+  fi
+}
 
 print_help() {
   cat <<'HELP'
@@ -107,12 +125,6 @@ Scenarios (all have a matching <scenario>-up or <scenario>-recover counterpart):
                        host via a Fly secrets update. Expected alerts:
                        sindustries-tasks-api-db-down + budget-api-db-down.
   db-up                Restore the original HEALTH_PROBE_DATABASES secret.
-  deploy-failed        Trigger a Fly deploy with a non-existent image
-                       tag (the workflow can also be invoked with a
-                       broken SHA). Expected alert: sindustries-deploy-failed.
-                       NOTE: that alert file was removed (task 2c782afb
-                       AC3), so this scenario has no live alert to fire.
-  deploy-restored      Redeploy with the correct image tag.
 
 Flags:
   --dry-run     Print the failure command without applying it.
@@ -127,7 +139,7 @@ while [ "${#}" -gt 0 ]; do
     -h|--help) print_help; exit 0 ;;
     --dry-run) DRY_RUN=true; shift ;;
     --app)     APP_OVERRIDE="$2"; shift 2 ;;
-    redis-down|redis-up|tasks-api-down|tasks-api-up|budget-api-down|budget-api-up|db-down|db-up|deploy-failed|deploy-restored)
+    redis-down|redis-up|tasks-api-down|tasks-api-up|budget-api-down|budget-api-up|db-down|db-up)
       SCENARIO="$1"; shift ;;
     *)
       echo "::error::unknown argument: $1" >&2
@@ -252,54 +264,34 @@ start_app_machines() {
 
 scenario_redis_down() {
   print_scenario_header "redis-down" "sindustries-redis-down" "1m"
+  require_production_probe_app
   require_dry_run_or_token
-  if [ -n "${APP_OVERRIDE}" ]; then
-    local redis_app="${APP_OVERRIDE}"
-    run_flyctl redis suspend --app "${redis_app}" 2>/dev/null \
-      || run_flyctl machines suspend --app "${redis_app}" --all 2>/dev/null \
-      || echo "    (could not auto-pause ${redis_app}; manually pause in the Fly dashboard or scale its machines to 0)"
-  elif [ "${DRY_RUN}" = true ]; then
-    echo "    [dry-run] flyctl secrets set --app sindustries-health-probe-staging HEALTH_PROBE_REDIS='content-scheduler=redis://127.0.0.1:1'"
+  local probe_app="${APP_OVERRIDE}"
+  if [ "${DRY_RUN}" = true ]; then
+    echo "    [dry-run] flyctl secrets set --app ${probe_app} HEALTH_PROBE_REDIS='content-scheduler=redis://127.0.0.1:1'"
   else
-    flyctl secrets set \
-      --app sindustries-health-probe-staging \
-      HEALTH_PROBE_REDIS="content-scheduler=redis://127.0.0.1:1"
+    flyctl secrets set --app "${probe_app}" HEALTH_PROBE_REDIS="content-scheduler=redis://127.0.0.1:1"
   fi
-  if [ -n "${APP_OVERRIDE}" ]; then
-    cat <<NOTE
-
-    Wait ~90s, then:
-      bash infra/cloud/observability/evidence-capture.sh --format sh | bash
-    Capture alert-state JSON for sindustries-redis-down.
-    Run \`${0} redis-up [--app ${redis_app}]\` to recover.
-NOTE
-  else
-    cat <<NOTE
+  cat <<NOTE
 
     Wait ~90s, then capture alert-state JSON for sindustries-redis-down.
-    Run \`${0} redis-up\` to restore HEALTH_PROBE_REDIS from .env.local.
+    Run \`${0} redis-up --app ${probe_app}\` to restore HEALTH_PROBE_REDIS.
 NOTE
-  fi
 }
 
 scenario_redis_up() {
   print_scenario_header "redis-up (recover)" "sindustries-redis-down" "(should resolve)"
+  require_production_probe_app
   require_dry_run_or_token
-  if [ -n "${APP_OVERRIDE}" ]; then
-    local redis_app="${APP_OVERRIDE}"
-    run_flyctl redis resume --app "${redis_app}" 2>/dev/null \
-      || run_flyctl machines start --app "${redis_app}" --all 2>/dev/null \
-      || echo "    (could not auto-resume ${redis_app}; manually resume in the Fly dashboard or scale back to 1)"
-  elif [ "${DRY_RUN}" = true ]; then
-    echo "    [dry-run] flyctl secrets set --app sindustries-health-probe-staging HEALTH_PROBE_REDIS=<restored-from-env>"
+  local probe_app="${APP_OVERRIDE}"
+  if [ -z "${HEALTH_PROBE_REDIS:-}" ] && [ "${DRY_RUN}" != true ]; then
+    echo "::error::HEALTH_PROBE_REDIS not set in .env.local — cannot restore." >&2
+    exit 1
+  fi
+  if [ "${DRY_RUN}" = true ]; then
+    echo "    [dry-run] flyctl secrets set --app ${probe_app} HEALTH_PROBE_REDIS=<restored-from-env>"
   else
-    if [ -z "${HEALTH_PROBE_REDIS:-}" ]; then
-      echo "::error::HEALTH_PROBE_REDIS not set in .env.local — cannot restore." >&2
-      exit 1
-    fi
-    flyctl secrets set \
-      --app sindustries-health-probe-staging \
-      HEALTH_PROBE_REDIS="${HEALTH_PROBE_REDIS}"
+    flyctl secrets set --app "${probe_app}" HEALTH_PROBE_REDIS="${HEALTH_PROBE_REDIS}"
   fi
   cat <<NOTE
 
@@ -364,8 +356,9 @@ NOTE
 scenario_db_down() {
   print_scenario_header "db-down (repoint health-probe at unreachable DB)" \
     "sindustries-tasks-api-db-down + sindustries-budget-api-db-down" "1m"
+  require_production_probe_app
   require_dry_run_or_token
-  local probe_app="${APP_OVERRIDE:-sindustries-health-probe-staging}"
+  local probe_app="${APP_OVERRIDE:-}"
   if [ "${DRY_RUN}" = true ]; then
     echo "    [dry-run] flyctl secrets set --app ${probe_app} \\"
     echo "                HEALTH_PROBE_DATABASES='tasks-api=postgres://nope:nope@127.0.0.1:1/no,budget-api=postgres://nope:nope@127.0.0.1:1/no'"
@@ -396,8 +389,9 @@ NOTE
 scenario_db_up() {
   print_scenario_header "db-up (recover)" \
     "sindustries-tasks-api-db-down + sindustries-budget-api-db-down" "(should resolve)"
+  require_production_probe_app
   require_dry_run_or_token
-  local probe_app="${APP_OVERRIDE:-sindustries-health-probe-staging}"
+  local probe_app="${APP_OVERRIDE:-}"
   if [ "${DRY_RUN}" = true ]; then
     echo "    [dry-run] flyctl secrets set --app ${probe_app} HEALTH_PROBE_DATABASES=<restored-from-env>"
     return 0
@@ -415,65 +409,6 @@ scenario_db_up() {
 NOTE
 }
 
-scenario_deploy_failed() {
-  print_scenario_header "deploy-failed (trigger a broken deploy)" "sindustries-deploy-failed" "5m"
-  require_dry_run_or_token
-  local app="${APP_OVERRIDE:-sindustries-health-probe-staging}"
-  if [ "${DRY_RUN}" = true ]; then
-    echo "    [dry-run] gh workflow run deploy-staging-health-probe.yml \\"
-    echo "                -f image=registry.fly.io/sindustries-health-probe-staging:does-not-exist"
-    # The alternative workflow this drill used to offer was retired at the
-    # 2026-11-07 staging consolidation (task 219fb673): the four per-service
-    # staging Fly apps and their deploy workflows are gone. The two live
-    # staging deploy workflows (deploy-staging-platform.yml and
-    # deploy-staging-health-probe.yml) are workflow_call-only, so `gh workflow
-    # run` cannot dispatch them either. Printed guidance only — the command
-    # above is unchanged.
-    echo "    NOTE: this drill has no runnable path today. The four per-service"
-    echo "          staging deploy workflows were retired at the 2026-11-07"
-    echo "          consolidation (task 219fb673), and the two live staging"
-    echo "          deploy workflows are workflow_call-only, so \`gh workflow run\`"
-    echo "          cannot dispatch them. The sindustries-deploy-failed alert"
-    echo "          file was removed as well (task 2c782afb AC3) — see --help."
-    cat <<NOTE
-
-    Wait ~6m (alert \`for=5m\` + 60s scrape interval + buffer), then capture
-    alert-state JSON for sindustries-deploy-failed.
-    Run \`${0} deploy-restored [--app ${app}]\` to recover.
-NOTE
-    return 0
-  fi
-  command -v gh >/dev/null 2>&1 || { echo "::error::gh CLI not found" >&2; exit 1; }
-  echo "    Triggering a broken deploy of ${app} via gh workflow run..."
-  gh workflow run deploy-staging-health-probe.yml \
-    --repo "${GITHUB_REPOSITORY:-Stoffer-Industries/sindustries}" \
-    -f image=registry.fly.io/${app}:does-not-exist
-  cat <<NOTE
-
-    Wait ~6m, then capture alert-state JSON for sindustries-deploy-failed.
-    Run \`${0} deploy-restored [--app ${app}]\` to recover.
-NOTE
-}
-
-scenario_deploy_restored() {
-  print_scenario_header "deploy-restored (re-run a correct deploy)" "sindustries-deploy-failed" "(should resolve)"
-  require_dry_run_or_token
-  if [ "${DRY_RUN}" = true ]; then
-    echo "    [dry-run] gh workflow run deploy-staging-health-probe.yml (no image override)"
-    echo "    NOTE: same dispatch caveat as deploy-failed — the live staging"
-    echo "          deploy workflows are workflow_call-only, so \`gh workflow run\`"
-    echo "          cannot dispatch them."
-    return 0
-  fi
-  command -v gh >/dev/null 2>&1 || { echo "::error::gh CLI not found" >&2; exit 1; }
-  gh workflow run deploy-staging-health-probe.yml \
-    --repo "${GITHUB_REPOSITORY:-Stoffer-Industries/sindustries}"
-  cat <<NOTE
-
-    Wait ~6m for the alert to transition to Normal.
-NOTE
-}
-
 case "${SCENARIO}" in
   redis-down)         scenario_redis_down ;;
   redis-up)           scenario_redis_up ;;
@@ -483,8 +418,6 @@ case "${SCENARIO}" in
   budget-api-up)      scenario_budget_api_up ;;
   db-down)            scenario_db_down ;;
   db-up)              scenario_db_up ;;
-  deploy-failed)      scenario_deploy_failed ;;
-  deploy-restored)    scenario_deploy_restored ;;
   *)
     echo "::error::unknown scenario: ${SCENARIO}" >&2
     exit 2

@@ -156,7 +156,7 @@ case "${FORMAT}" in
 
 ## AC1 — Live hosted observability
 
-The following dashboards render live data from \`${FLY_APP:-sindustries-health-probe-staging}\` and the upstream services:
+The following dashboards render live data from \`${FLY_APP:-<explicit-production-health-probe-app>}\` and the upstream services:
 
 EOF
     while IFS=$'\t' read -r uid title; do
@@ -294,7 +294,7 @@ EOF
 {
   "generatedBy": "infra/cloud/observability/evidence-capture.sh",
   "grafanaHost": "${GRAFANA_HOST}",
-  "flyApp": "${FLY_APP:-sindustries-health-probe-staging}",
+  "flyApp": "${FLY_APP:-<explicit-production-health-probe-app>}",
   "dashboards": [
 EOF
     first=true

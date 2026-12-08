@@ -989,6 +989,12 @@ jobs:
         # otherwise be two consumers on one BullMQ queue.
         run: bash infra/cloud/scripts/tests/retired-staging-apps.test.sh
 
+      - name: Run staging on-demand production guard (task 39b79a40)
+        # The staging platform may be started only by explicit lifecycle
+        # workflows. The retired staging health-probe must not be recreated,
+        # while production probe facts and deployment paths remain present.
+        run: bash infra/cloud/scripts/tests/staging-on-demand-production-guard.test.sh
+
       - name: Run fly.toml context path AC2 test
         run: bash infra/cloud/scripts/tests/fly-toml-context.test.sh
 
