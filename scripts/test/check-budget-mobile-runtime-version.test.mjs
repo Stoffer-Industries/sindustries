@@ -51,15 +51,25 @@ test('checkAppConfig reports a readable error for a missing file', () => {
   assert.equal(result.ok, false);
 });
 
-test('the native module set covers expo, expo-* and config plugin packages', () => {
+test('the native module set covers expo, expo-*, react-native-* and config plugin packages', () => {
   const modules = collectNativeModules(
-    { expo: '~54.0.34', 'expo-crypto': '~15.0.9', '@clerk/expo': '^4.17.5', react: '19.1.0' },
+    {
+      expo: '~54.0.34',
+      'expo-crypto': '~15.0.9',
+      '@clerk/expo': '^4.17.5',
+      'react-native': '0.81.5',
+      'react-native-screens': '~4.16.0',
+      react: '19.1.0',
+      '@react-navigation/native': '^7.2.2',
+    },
     ['expo-secure-store', ['@clerk/expo', { appleSignIn: false }]],
   );
   assert.deepEqual(modules, {
     '@clerk/expo': '^4.17.5',
     expo: '~54.0.34',
     'expo-crypto': '~15.0.9',
+    'react-native': '0.81.5',
+    'react-native-screens': '~4.16.0',
   });
   assert.deepEqual(collectNativeModuleNames({ expo: '~54.0.34', react: '19.1.0' }, []), ['expo']);
 });
@@ -156,6 +166,42 @@ test('rejects a lockfile-only native version drift that leaves every declared ra
   });
   assert.equal(result.ok, false);
   assert.match(result.errors.join(' '), /changed expo-crypto \(15\.0\.9 -> 15\.0\.10\)/);
+});
+
+test('rejects a lockfile-only drift of a react-native module that leaves every declared range untouched', () => {
+  // The React Native half of the native surface has the same drift shape as
+  // the Expo half: npm moved react-native-safe-area-context from 5.6.0 to
+  // 5.6.2 inside ~5.6.0, so every declared range still satisfies the locked
+  // version while the binary's native code changed.
+  const result = evaluateNativeModuleRecord({
+    config: { expo: { runtimeVersion: 'budget-clerk-1.0.1' } },
+    record: {
+      runtimeVersion: 'budget-clerk-1.0.1',
+      nativeModules: {
+        'react-native-safe-area-context': { range: '~5.6.0', version: '5.6.0' },
+      },
+    },
+    dependencies: { 'react-native-safe-area-context': '~5.6.0' },
+    plugins: [],
+    lockedVersions: { 'react-native-safe-area-context': '5.6.2' },
+  });
+  assert.equal(result.ok, false);
+  assert.match(
+    result.errors.join(' '),
+    /changed react-native-safe-area-context \(5\.6\.0 -> 5\.6\.2\)/,
+  );
+});
+
+test('the repository native module record covers the react-native native surface', () => {
+  const result = checkAppConfig(APP_CONFIG_PATH, {
+    recordPath: NATIVE_MODULE_RECORD_PATH,
+    packagePath: APP_PACKAGE_PATH,
+    lockPath: LOCKFILE_PATH,
+  });
+  assert.equal(result.ok, true, result.errors.join('; '));
+  assert.ok(result.nativeModules['react-native'], 'the RN runtime is a native build input');
+  assert.ok(result.nativeModules['react-native-screens']);
+  assert.ok(result.lockedVersions['react-native']);
 });
 
 test('rejects a record entry that does not capture the resolved version', () => {
