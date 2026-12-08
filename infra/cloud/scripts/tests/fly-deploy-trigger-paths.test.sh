@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Regression guard for Fly deploy change filters (task 2b66ae79, moved to
 # the central CI caller by task 02c5475c).
+#
+# Task 39b79a40 (staging on-demand) removed the `platform` and
+# `health_probe` paths-filter outputs entirely: the push-to-main deploy
+# jobs that consumed them (deploy-platform-staging,
+# deploy-health-probe-staging) no longer exist, and task 39b79a40's
+# own regression required "remove unused change outputs only when no
+# test job consumes them" — so this file's historical `platform`
+# assertions are replaced with an explicit absence check, and only
+# `gymtrack_mcp` (still a real push-triggered deploy filter) keeps its
+# positive shape assertions.
 
 set -euo pipefail
 
@@ -20,8 +30,9 @@ steps = ci['jobs']['changes']['steps']
 filter_step = next(step for step in steps if step.get('id') == 'filter')
 filters = yaml.safe_load(filter_step['with']['filters'])
 
-names = ('platform', 'gymtrack_mcp')
 failures = []
+
+names = ('gymtrack_mcp',)
 for name in names:
     paths = filters.get(name)
     if not isinstance(paths, list):
@@ -43,11 +54,9 @@ def selected(changed):
     }
 
 
-expected_all = set(names)
 cases = (
-    ('package-lock.json', expected_all),
-    ('package.json', expected_all),
-    ('services/content-scheduler-api/src/server.ts', {'platform'}),
+    ('package-lock.json', {'gymtrack_mcp'}),
+    ('package.json', {'gymtrack_mcp'}),
     ('docs/specs/foo.md', set()),
     ('apps/website/src/App.jsx', set()),
 )
@@ -58,7 +67,14 @@ for changed, expected in cases:
             f'synthetic commit {changed!r}: expected {sorted(expected)}, got {sorted(actual)}'
         )
 
-for retired in ('tasks_api', 'budget_api', 'content_scheduler_api', 'auto_post_worker'):
+retired_filters = (
+    'tasks_api', 'budget_api', 'content_scheduler_api', 'auto_post_worker',
+    # Task 39b79a40: staging's platform/health-probe deploy filters were
+    # removed along with the push-to-main deploy jobs they fed — staging
+    # is on-demand only now (workflow_dispatch, not change-triggered).
+    'platform', 'health_probe',
+)
+for retired in retired_filters:
     if retired in filters:
         failures.append(f'ci.yml: retired changes filter {retired!r} is still present')
 

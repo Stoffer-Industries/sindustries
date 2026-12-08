@@ -92,14 +92,15 @@ const ARTEFACTS = {
     envFile: 'infra/cloud/.env.local',
     flyConfig: {
       shared: 'infra/cloud/fly/platform.fly.toml',
-      overlay: '',
-      rendered: 'infra/cloud/fly/platform.fly.toml',
+      overlay: 'infra/cloud/fly/platform.staging.overlay.toml',
+      rendered: 'infra/cloud/fly/platform.staging.fly.toml',
     },
-    healthProbeFlyConfig: {
-      shared: 'infra/cloud/observability/health-probe/fly.toml',
-      overlay: '',
-      rendered: 'infra/cloud/observability/health-probe/fly.toml',
-    },
+    // Task 39b79a40 (staging on-demand) retired the staging health-probe
+    // deploy path entirely — there is no staging artefact layout for it
+    // any more. `null`, not an object with empty paths: an object would
+    // imply a deployable artefact exists, which is exactly what task
+    // 39b79a40 removed.
+    healthProbeFlyConfig: null,
   },
   production: {
     envFile: 'infra/cloud/.env.production.local',
@@ -150,7 +151,14 @@ export function expectedAppForSharedConfig(environmentId, sharedPath) {
   const target = resolve(REPO_ROOT, sharedPath);
   const candidates = [
     [artefacts.flyConfig.shared, environment.platformApp],
-    [artefacts.healthProbeFlyConfig.shared, environment.healthProbeApp],
+    // The health-probe candidate is skipped entirely when this
+    // environment has no probe app (staging, since task 39b79a40): an
+    // `undefined` app name must never be returned as "the expected app"
+    // for a path match, which would silently let an overlay deploy to
+    // an unnamed app instead of failing closed.
+    ...(environment.healthProbeApp
+      ? [[artefacts.healthProbeFlyConfig?.shared, environment.healthProbeApp]]
+      : []),
   ];
   for (const [path, app] of candidates) {
     if (path && resolve(REPO_ROOT, path) === target) return app;
@@ -248,15 +256,18 @@ export function buildEnvironmentFacts(id = DEFAULT_ENVIRONMENT_ID) {
      * path. The probe deploy workflow smoke-checks `/healthz` on this
      * origin; resolving it here keeps the production hostname out of the
      * workflow file, where a second copy would drift.
+     *
+     * `null` when this environment has no probe (staging, since task
+     * 39b79a40): `new URL(undefined)` throws, and a thrown projection
+     * would break every caller of `buildEnvironmentFacts('staging')`,
+     * not just the ones that care about the probe.
      */
-    healthProbeOrigin: new URL(environment.healthProbeBaseUrl).origin,
+    healthProbeOrigin: environment.healthProbeBaseUrl
+      ? new URL(environment.healthProbeBaseUrl).origin
+      : null,
+    approvalActors: environment.approvalActors,
     /**
      * The approval-credential contract of this environment.
-     *
-     * The contract owns the actor set, the credential source names and
-     * the approval types per actor (task 3c004590). It is exported
-     * whole so a consumer — the deploy workflow, the verifier — projects
-     * from it instead of restating an actor list.
      */
     approvalCredentials: environment.approvalCredentials,
     artefacts,

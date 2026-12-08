@@ -1017,10 +1017,16 @@ test('a staging hostname moved off its staging target fails', () => {
 });
 
 test('a missing staging DNS record fails', () => {
+  // health-probe.staging.sindustries.co.nz is no longer a real staging
+  // target (task 39b79a40 retired the staging health-probe entirely, so
+  // the matrix records health-probe.staging=null) — removing a record
+  // that is not expected to exist can no longer exercise this gate.
+  // tasks-api's staging record is still live, so it stands in for the
+  // "a staging record goes missing" scenario instead.
   assertFails(
     mutate((state) => {
       state.providers.cloudflare.records = state.providers.cloudflare.records.filter(
-        (record) => record.name !== 'health-probe.staging.sindustries.co.nz',
+        (record) => record.name !== 'tasks-api.staging.sindustries.co.nz',
       );
     }),
     'cloudflare.staging-dns-unchanged',

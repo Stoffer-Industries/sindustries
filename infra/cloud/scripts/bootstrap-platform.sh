@@ -270,7 +270,23 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
 }
 
 PLATFORM_APP="$(fact platformApp)"
-HEALTH_PROBE_APP="$(fact healthProbeApp)"
+# Optional by environment since task 39b79a40: staging has no health-probe
+# app any more (production still does). `fact` is for REQUIRED facts — it
+# calls `fail` (prints to stderr and exits) on a missing value, which would
+# print spurious noise here on every staging run. `optional_fact` reads the
+# same way but is silent and empty-string on a missing/null value.
+optional_fact() {
+  node -e '
+const facts = JSON.parse(process.env.PLATFORM_ENV_FACTS);
+const value = process.argv[1].split(".").reduce((acc, key) => (acc == null ? undefined : acc[key]), facts);
+if (value === undefined || value === null) process.exit(0);
+process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
+' "$1"
+}
+HEALTH_PROBE_APP="$(optional_fact healthProbeApp)"
+if [[ -z "$HEALTH_PROBE_APP" ]]; then
+  HEALTH_PROBE_APP="(none — $ENVIRONMENT has no health probe; task 39b79a40)"
+fi
 DEPLOY_GATE_VARIABLE="$(fact deployGateVariable)"
 MIGRATIONS_GATE_VARIABLE="$(fact migrationsGateVariable)"
 FLY_ORG_VARIABLE="$(fact flyOrgVariable)"
