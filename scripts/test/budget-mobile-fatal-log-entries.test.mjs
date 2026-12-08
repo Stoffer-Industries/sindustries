@@ -3,13 +3,21 @@ import test from 'node:test';
 
 import {
   JS_RUNTIME_ERROR_CODE,
+  MAX_JS_STACK_MERGE_WINDOW_MS,
   fitForKeychain,
   formatFatalErrorForDisplay,
+  mergeJsStackIntoRecord,
   pickNewestFatalError,
   selectNewestJsRuntimeError,
   shouldBlockLaunch,
   toFatalErrorRecord
 } from '../../apps/budget-mobile/src/launch/fatalLogEntries.ts';
+import {
+  captureJsFatal,
+  describeJsError,
+  installJsFatalCapture,
+  readJsErrorStack
+} from '../../apps/budget-mobile/src/launch/jsFatalCapture.ts';
 
 const NOW = 1_700_000_000_000;
 
@@ -40,7 +48,7 @@ test('the newest fatal wins when several are logged', () => {
   assert.equal(selectNewestJsRuntimeError(entries)?.message, 'second');
 });
 
-test('a log entry becomes a fatal record with its stack', () => {
+test('a log entry becomes a fatal record with the native logger frames', () => {
   const record = toFatalErrorRecord(
     {
       timestamp: NOW,
@@ -53,15 +61,18 @@ test('a log entry becomes a fatal record with its stack', () => {
   );
 
   assert.equal(record.message, 'TypeError: undefined is not a function');
-  assert.deepEqual(record.stacktrace, ['frame one', 'frame two']);
+  // The log entry's stacktrace is expo-updates' own native frames, not the
+  // JavaScript stack, so it is recorded under an honest name.
+  assert.deepEqual(record.nativeStacktrace, ['frame one', 'frame two']);
+  assert.equal(record.jsStack, null);
   assert.equal(record.timestamp, NOW);
   assert.equal(record.updateId, 'abc-123');
   assert.equal(record.source, 'update-log');
 });
 
 test('the newest of two records is kept', () => {
-  const older = { message: 'old', stacktrace: [], timestamp: NOW - 10, updateId: null, source: 'keychain' };
-  const newer = { message: 'new', stacktrace: [], timestamp: NOW, updateId: null, source: 'update-log' };
+  const older = { message: 'old', nativeStacktrace: [], jsStack: null, timestamp: NOW - 10, updateId: null, source: 'keychain' };
+  const newer = { message: 'new', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: null, source: 'update-log' };
 
   assert.equal(pickNewestFatalError(older, newer)?.message, 'new');
   assert.equal(pickNewestFatalError(newer, older)?.message, 'new');
@@ -71,7 +82,7 @@ test('the newest of two records is kept', () => {
 });
 
 test('a fresh fatal for the running update takes over the launch', () => {
-  const record = { message: 'boom', stacktrace: [], timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
+  const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
 
   assert.equal(
     shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW }),
@@ -80,7 +91,7 @@ test('a fresh fatal for the running update takes over the launch', () => {
 });
 
 test('a fatal from a different update does not block the launch', () => {
-  const record = { message: 'boom', stacktrace: [], timestamp: NOW, updateId: 'old-update', source: 'update-log' };
+  const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'old-update', source: 'update-log' };
 
   assert.equal(
     shouldBlockLaunch(record, { currentUpdateId: 'new-update', now: NOW }),
@@ -91,7 +102,8 @@ test('a fatal from a different update does not block the launch', () => {
 test('an old fatal does not block the launch', () => {
   const record = {
     message: 'boom',
-    stacktrace: [],
+    nativeStacktrace: [],
+    jsStack: null,
     timestamp: NOW - 86_400_001,
     updateId: 'abc-123',
     source: 'update-log'
@@ -101,7 +113,7 @@ test('an old fatal does not block the launch', () => {
 });
 
 test('a fatal the user already dismissed does not block the launch again', () => {
-  const record = { message: 'boom', stacktrace: [], timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
+  const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
 
   assert.equal(
     shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW, alreadyShownTimestamp: NOW }),
@@ -116,28 +128,84 @@ test('a fatal the user already dismissed does not block the launch again', () =>
 test('an empty record never blocks', () => {
   assert.equal(shouldBlockLaunch(null, { now: NOW }), false);
   assert.equal(
-    shouldBlockLaunch({ message: '', stacktrace: [], timestamp: NOW, updateId: null, source: 'keychain' }, { now: NOW }),
+    shouldBlockLaunch({ message: '', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: null, source: 'keychain' }, { now: NOW }),
     false
   );
 });
 
-test('the diagnostic text carries the message, the stack and the origin', () => {
+test('the diagnostic text carries the message, the JavaScript stack and the origin', () => {
   const record = toFatalErrorRecord(
     {
       timestamp: NOW,
       message: 'TypeError: undefined is not a function',
       code: JS_RUNTIME_ERROR_CODE,
       updateId: 'abc-123',
-      stacktrace: ['frame one']
+      stacktrace: ['native frame one']
+    },
+    'update-log'
+  );
+
+  const withJsStack = mergeJsStackIntoRecord(record, {
+    stack: 'TypeError: undefined is not a function\n    at App (index.ts:1:1)',
+    timestamp: NOW + 10
+  });
+
+  const text = formatFatalErrorForDisplay(withJsStack);
+  assert.match(text, /TypeError: undefined is not a function/);
+  assert.match(text, /JS stack:/);
+  assert.match(text, /at App \(index\.ts:1:1\)/);
+  assert.match(text, /abc-123/);
+  // The native frames are shown, but not under the JavaScript stack heading.
+  assert.match(text, /Native stack \(expo-updates logger, not the JavaScript stack\):/);
+  assert.match(text, /native frame one/);
+  assert.doesNotMatch(text, /JS stack:\nnative frame one/);
+});
+
+test('the diagnostic says so when no JavaScript stack was captured', () => {
+  const record = toFatalErrorRecord(
+    {
+      timestamp: NOW,
+      message: 'boom',
+      code: JS_RUNTIME_ERROR_CODE,
+      updateId: null,
+      stacktrace: []
     },
     'update-log'
   );
 
   const text = formatFatalErrorForDisplay(record);
-  assert.match(text, /TypeError: undefined is not a function/);
-  assert.match(text, /JS stack:/);
-  assert.match(text, /frame one/);
-  assert.match(text, /abc-123/);
+  assert.match(text, /JS stack: not captured/);
+});
+
+test('a JavaScript stack is only merged into the failure it belongs to', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW, message: 'boom', code: JS_RUNTIME_ERROR_CODE, updateId: 'abc-123' },
+    'update-log'
+  );
+
+  const sameFailure = mergeJsStackIntoRecord(record, { stack: 'at App', timestamp: NOW + 250 });
+  assert.equal(sameFailure?.jsStack, 'at App');
+
+  const differentFailure = mergeJsStackIntoRecord(record, {
+    stack: 'at SomethingElse',
+    timestamp: NOW + MAX_JS_STACK_MERGE_WINDOW_MS + 1
+  });
+  assert.equal(differentFailure?.jsStack, null);
+
+  const noStack = mergeJsStackIntoRecord(record, { stack: null, timestamp: NOW });
+  assert.equal(noStack?.jsStack, null);
+
+  assert.equal(mergeJsStackIntoRecord(null, { stack: 'at App', timestamp: NOW }), null);
+});
+
+test('a record that already has a stack keeps it', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW, message: 'boom', code: JS_RUNTIME_ERROR_CODE, updateId: null },
+    'update-log'
+  );
+
+  const merged = mergeJsStackIntoRecord({ ...record, jsStack: 'first' }, { stack: 'second', timestamp: NOW });
+  assert.equal(merged?.jsStack, 'first');
 });
 
 test('the persisted copy stays inside the keychain size limit', () => {
@@ -147,4 +215,92 @@ test('the persisted copy stays inside the keychain size limit', () => {
   assert.ok(fitted.length < 5000);
   assert.match(fitted, /\[truncated\]$/);
   assert.equal(fitForKeychain('short'), 'short');
+});
+
+test('a JavaScript error is captured with its message and stack', () => {
+  const error = new TypeError('undefined is not a function');
+  const capture = captureJsFatal(error, NOW);
+
+  assert.equal(capture.message, 'undefined is not a function');
+  assert.match(capture.stack ?? '', /TypeError: undefined is not a function/);
+  assert.equal(capture.timestamp, NOW);
+});
+
+test('a thrown value without a stack still yields a message', () => {
+  assert.equal(describeJsError('plain string'), 'plain string');
+  assert.equal(describeJsError({ message: 'from an object' }), 'from an object');
+  assert.equal(describeJsError(null), 'Unknown JavaScript error');
+  assert.equal(readJsErrorStack('plain string'), null);
+  assert.equal(readJsErrorStack({ stack: '   ' }), null);
+});
+
+test('the global error handler captures the stack and hands the error on', () => {
+  let handler = null;
+  const scope = {
+    ErrorUtils: {
+      getGlobalHandler: () => handler,
+      setGlobalHandler: (next) => {
+        handler = next;
+      }
+    }
+  };
+
+  const installed = installJsFatalCapture(() => undefined, scope);
+  assert.equal(installed, true);
+
+  const error = new Error('boom');
+  handler(error, true);
+
+  // The previous handler is called with the original error.
+  const previousCalls = [];
+  scope.ErrorUtils.getGlobalHandler = () => (e, isFatal) => previousCalls.push([e, isFatal]);
+  const second = installJsFatalCapture(() => undefined, scope);
+  assert.equal(second, true);
+
+  handler(error, true);
+  assert.equal(previousCalls.length, 1);
+  assert.equal(previousCalls[0][0], error);
+  assert.equal(previousCalls[0][1], true);
+});
+
+test('the error is handed on only after an asynchronous capture is safe', async () => {
+  const order = [];
+  let handler = null;
+  const scope = {
+    ErrorUtils: {
+      getGlobalHandler: () => () => order.push('previous'),
+      setGlobalHandler: (next) => {
+        handler = next;
+      }
+    }
+  };
+
+  installJsFatalCapture(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    order.push('captured');
+  }, scope);
+
+  handler(new Error('boom'), true);
+  assert.deepEqual(order, []);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(order, ['captured', 'previous']);
+});
+
+test('a non-fatal error is handed on without a capture', () => {
+  const order = [];
+  let handler = null;
+  const scope = {
+    ErrorUtils: {
+      getGlobalHandler: () => () => order.push('previous'),
+      setGlobalHandler: (next) => {
+        handler = next;
+      }
+    }
+  };
+
+  installJsFatalCapture(() => order.push('captured'), scope);
+  handler(new Error('boom'), false);
+
+  assert.deepEqual(order, ['previous']);
 });

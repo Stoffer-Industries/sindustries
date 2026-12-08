@@ -1,13 +1,21 @@
 import { scrubClerkClientJwtOnce } from '../state/clerkTokenCache';
-import { pickNewestFatalError, shouldBlockLaunch, type FatalErrorRecord } from './fatalLogEntries';
+import {
+  mergeJsStackIntoRecord,
+  pickNewestFatalError,
+  shouldBlockLaunch,
+  type FatalErrorRecord
+} from './fatalLogEntries';
 import {
   clearPersistedFatalError,
   currentUpdateId,
   persistFatalError,
+  persistJsFatalCaptureWithinBudget,
   readPersistedFatalError,
+  readPersistedJsFatalCapture,
   readShownFatalTimestamp,
   readUpdateLogFatalError
 } from './fatalLogStore';
+import { installJsFatalCapture } from './jsFatalCapture';
 
 export type LaunchBootstrapOutcome =
   | { kind: 'app' }
@@ -21,14 +29,23 @@ export type LaunchBootstrapOutcome =
  * failure survives the abort. Reading it on the next launch is the only way to
  * see what actually went wrong without a new build.
  *
+ * The log store holds the MESSAGE but not the JavaScript FRAMES, so the frames
+ * are captured here, in JavaScript, by a global error handler that is installed
+ * before the app module is evaluated. The capture is persisted before the error
+ * is handed on, because the abort takes any write that is still in flight with
+ * it.
+ *
  * The bootstrap never throws: a failure here falls through to a normal launch.
  */
 export async function runLaunchBootstrap(): Promise<LaunchBootstrapOutcome> {
+  installJsFatalCapture((capture) => persistJsFatalCaptureWithinBudget(capture));
+
   const fromLog = await readUpdateLogFatalError();
   if (fromLog) await persistFatalError(fromLog);
 
   const persisted = await readPersistedFatalError();
-  const record = pickNewestFatalError(fromLog, persisted);
+  const jsCapture = await readPersistedJsFatalCapture();
+  const record = mergeJsStackIntoRecord(pickNewestFatalError(fromLog, persisted), jsCapture);
 
   // The keychain scrub has to finish before the first render, otherwise Clerk can
   // read the stale cached client JWT that an earlier build left behind.
