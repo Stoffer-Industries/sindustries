@@ -1,0 +1,14 @@
+{
+  "runtimeVersion": "budget-clerk-1.0.1",
+  "nativeModules": {
+    "@clerk/expo": "^4.17.5",
+    "expo": "~54.0.34",
+    "expo-auth-session": "~7.0.8",
+    "expo-crypto": "~15.0.9",
+    "expo-notifications": "~0.32.17",
+    "expo-secure-store": "~15.0.8",
+    "expo-status-bar": "~3.0.9",
+    "expo-updates": "~29.0.17",
+    "expo-web-browser": "~15.0.11"
+  }
+}

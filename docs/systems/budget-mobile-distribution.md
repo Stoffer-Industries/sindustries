@@ -27,6 +27,10 @@ Operational repo configuration:
   - `expo.updates.url = https://u.expo.dev/<project-id>`
   - `expo.runtimeVersion = <explicit string>` - bumped whenever a native dependency changes (see `scripts/check-budget-mobile-runtime-version.mjs`)
   - `expo.extra.eas.projectId = <project-id>`
+- `apps/budget-mobile/runtime-native-modules.json`
+  - the native module set the current `expo.runtimeVersion` was pinned for: `runtimeVersion` plus `nativeModules` (every `expo`/`expo-*` direct dependency and every config-plugin package)
+  - the guard compares the app's current native pins against this record, so a native dependency change without a runtime bump FAILS the check instead of shipping an OTA bundle built against native modules an installed binary does not have
+  - a native change therefore needs three things in the same change: a new `expo.runtimeVersion`, an updated record, and a new binary
   - `expo.ios.bundleIdentifier = nz.co.sindustries.budgetmobile`
 - `apps/budget-mobile/eas.json`
   - `build.testflight.distribution = store`
