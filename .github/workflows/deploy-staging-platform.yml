@@ -28,7 +28,7 @@
 #
 # PROVISIONING
 # -------------
-# The platform app and its nineteen app-level values are provisioned HERE,
+# The platform app and its twenty-two app-level values are provisioned HERE,
 # from the staging GitHub environment secrets, by
 # infra/cloud/platform/platform-provision-secrets.mjs. That mapping is the
 # source of record: the live staging values are not readable from a
@@ -137,10 +137,10 @@ jobs:
           STAGING_PLATFORM_DEPLOY_ENABLED: ${{ vars.STAGING_PLATFORM_DEPLOY_ENABLED }}
 
       # Provisioning — creates the app when it is absent and registers the
-      # nineteen app-level values from the staging environment. The values
+      # twenty-two app-level values from the staging environment. The values
       # are mapped in the script and handed to flyctl without being
       # printed; nothing here echoes a secret value.
-      # fifteen app-level secrets from the staging environment. Gated on
+      # eighteen app-level secrets from the staging environment. Gated on
       # the same opt-in as the deploy: a disabled dispatch must not write
       # secrets or restart Machines (see the file header).
       #
@@ -188,6 +188,9 @@ jobs:
           STAGING_TASKS_API_DATABASE_URL: ${{ secrets.STAGING_TASKS_API_DATABASE_URL }}
           STAGING_BUDGET_API_DATABASE_URL: ${{ secrets.STAGING_BUDGET_API_DATABASE_URL }}
           STAGING_BUDGET_API_CLERK_SECRET_KEY: ${{ secrets.STAGING_BUDGET_API_CLERK_SECRET_KEY }}
+          STAGING_BUDGET_API_AKAHU_CLIENT_ID: ${{ secrets.STAGING_BUDGET_API_AKAHU_CLIENT_ID }}
+          STAGING_BUDGET_API_AKAHU_CLIENT_SECRET: ${{ secrets.STAGING_BUDGET_API_AKAHU_CLIENT_SECRET }}
+          STAGING_BUDGET_API_AKAHU_REDIRECT_URI: ${{ secrets.STAGING_BUDGET_API_AKAHU_REDIRECT_URI }}
           # Optional: a dedicated content-scheduler DSN. Not registered
           # today; without it the content-scheduler schema is derived from
           # the tasks-api DSN (one database, three schemas).
