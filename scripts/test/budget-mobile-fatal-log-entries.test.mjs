@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -20,6 +21,30 @@ import {
 } from '../../apps/budget-mobile/src/launch/jsFatalCapture.ts';
 
 const NOW = 1_700_000_000_000;
+
+const INDEX_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/index.ts', import.meta.url),
+  'utf8'
+);
+const RECOVERY_ROOT_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/src/launch/RecoveryLaunchRoot.tsx', import.meta.url),
+  'utf8'
+);
+
+test('the recovery root is registered before risky launch modules are evaluated', () => {
+  assert.match(INDEX_SOURCE, /registerRootComponent\(RecoveryLaunchRoot\)/);
+  assert.doesNotMatch(INDEX_SOURCE, /^import .*launch\/bootstrap/m);
+  assert.doesNotMatch(INDEX_SOURCE, /^import .*react-native-gesture-handler/m);
+  assert.doesNotMatch(INDEX_SOURCE, /^import .*react-native-screens/m);
+  assert.doesNotMatch(INDEX_SOURCE, /^import .*\.\/App/m);
+});
+
+test('a missing fatal record fails closed to a visible recovery state', () => {
+  assert.match(RECOVERY_ROOT_SOURCE, /outcome\.kind === 'fatal'/);
+  assert.match(RECOVERY_ROOT_SOURCE, /kind: 'unavailable'/);
+  assert.match(RECOVERY_ROOT_SOURCE, /No JavaScript fatal entry was available/);
+  assert.doesNotMatch(RECOVERY_ROOT_SOURCE, /outcome\.kind === 'app'[\s\S]{0,200}loadApp\(/);
+});
 
 test('only JavaScript runtime errors are treated as fatal', () => {
   assert.equal(JS_RUNTIME_ERROR_CODE, 'JSRuntimeError');
@@ -85,17 +110,17 @@ test('a fresh fatal for the running update takes over the launch', () => {
   const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
 
   assert.equal(
-    shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW }),
+    shouldBlockLaunch(record, { now: NOW }),
     true
   );
 });
 
-test('a fatal from a different update does not block the launch', () => {
+test('a recovery update shows the fatal from the update it replaced', () => {
   const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'old-update', source: 'update-log' };
 
   assert.equal(
-    shouldBlockLaunch(record, { currentUpdateId: 'new-update', now: NOW }),
-    false
+    shouldBlockLaunch(record, { now: NOW }),
+    true
   );
 });
 
@@ -109,18 +134,18 @@ test('an old fatal does not block the launch', () => {
     source: 'update-log'
   };
 
-  assert.equal(shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW }), false);
+  assert.equal(shouldBlockLaunch(record, { now: NOW }), false);
 });
 
 test('a fatal the user already dismissed does not block the launch again', () => {
   const record = { message: 'boom', nativeStacktrace: [], jsStack: null, timestamp: NOW, updateId: 'abc-123', source: 'update-log' };
 
   assert.equal(
-    shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW, alreadyShownTimestamp: NOW }),
+    shouldBlockLaunch(record, { now: NOW, alreadyShownTimestamp: NOW }),
     false
   );
   assert.equal(
-    shouldBlockLaunch(record, { currentUpdateId: 'abc-123', now: NOW, alreadyShownTimestamp: NOW - 1 }),
+    shouldBlockLaunch(record, { now: NOW, alreadyShownTimestamp: NOW - 1 }),
     true
   );
 });

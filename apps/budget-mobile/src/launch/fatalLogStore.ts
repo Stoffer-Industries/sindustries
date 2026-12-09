@@ -39,14 +39,6 @@ const FATAL_JS_STACK_KEY = 'budget-mobile.fatal-js-stack.v1';
  */
 export const FATAL_CAPTURE_TIMEOUT_MS = 2000;
 
-export function currentUpdateId(): string | null {
-  try {
-    return Updates.updateId ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /** Reads the newest JavaScript fatal error from the expo-updates log store. */
 export async function readUpdateLogFatalError(): Promise<FatalErrorRecord | null> {
   try {

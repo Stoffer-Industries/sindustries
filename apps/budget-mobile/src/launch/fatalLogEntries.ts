@@ -157,15 +157,18 @@ export function mergeJsStackIntoRecord(
  * Decides whether a captured fatal should take over the launch.
  *
  * It must not:
- *  - block on a fatal that belongs to a different update than the one running now
- *    (that update already fixed it, so showing the old failure is just noise);
  *  - block on a fatal that is older than the lookback window;
  *  - block on a fatal the user has already been shown and dismissed.
+ *
+ * A fatal from a different update MUST still block. Error recovery downloads a
+ * new update after the old update crashes, so the recovery update is expected
+ * to have a different update ID from the log entry it needs to display. Treating
+ * that mismatch as proof of a fix skips the diagnostic, evaluates the crashing
+ * app module, and can make expo-updates reject the recovery update as failed.
  */
 export function shouldBlockLaunch(
   record: FatalErrorRecord | null | undefined,
   options: {
-    currentUpdateId?: string | null;
     now?: number;
     maxAgeMs?: number;
     alreadyShownTimestamp?: number | null;
@@ -182,9 +185,6 @@ export function shouldBlockLaunch(
   if (options.alreadyShownTimestamp != null && record.timestamp <= options.alreadyShownTimestamp) {
     return false;
   }
-
-  const currentUpdateId = options.currentUpdateId ?? null;
-  if (record.updateId && currentUpdateId && record.updateId !== currentUpdateId) return false;
 
   return true;
 }

@@ -7,7 +7,6 @@ import {
 } from './fatalLogEntries';
 import {
   clearPersistedFatalError,
-  currentUpdateId,
   persistFatalError,
   persistJsFatalCaptureWithinBudget,
   readPersistedFatalError,
@@ -57,7 +56,6 @@ export async function runLaunchBootstrap(): Promise<LaunchBootstrapOutcome> {
 
   const alreadyShownTimestamp = await readShownFatalTimestamp();
   const shouldBlock = shouldBlockLaunch(record, {
-    currentUpdateId: currentUpdateId(),
     alreadyShownTimestamp
   });
 
