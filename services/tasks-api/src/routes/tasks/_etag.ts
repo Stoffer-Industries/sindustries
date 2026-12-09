@@ -1,0 +1,175 @@
+/**
+ * Conditional-read helpers for the Tasks list endpoint
+ * (task `f597a4a3` — "Reduce Tasks/Neon egress from full-thread polling",
+ * AC3).
+ *
+ * The board polls the task list continuously. Today every poll runs the full
+ * list query and ships the full payload, even when nothing changed. The
+ * conditional path lets the server answer `304 Not Modified` after reading a
+ * single small row — the durable list revision — instead of re-querying and
+ * re-shipping the collection.
+ *
+ * Three rules the rest of the design depends on:
+ *
+ * 1. **The validator carries no task data.** It is a contract version, a
+ *    revision counter and a hash of the normalised query. It never contains a
+ *    title, a body, a user id or a credential.
+ * 2. **The revision is global; the query hash is not.** A single global
+ *    revision over-invalidates filtered representations when any
+ *    summary-visible task changes. That is a deliberate correctness
+ *    trade-off: an occasional unnecessary full response after a real write
+ *    is acceptable, serving a stale board is not.
+ * 3. **Comparison is weak, per RFC 9110.** `If-None-Match` on a `GET` uses
+ *    weak comparison, so `W/"x"` and `"x"` are the same validator. Unknown,
+ *    malformed or unrelated tags are cache misses, never false matches.
+ */
+
+import { createHash } from 'node:crypto';
+
+/**
+ * The list contract version. Bumping it invalidates every outstanding
+ * browser validator, which is what we want when the summary payload shape
+ * changes.
+ */
+export const LIST_ETAG_CONTRACT_VERSION = 'tasks-summary-v1';
+
+/** The singleton key of the durable revision row. */
+export const LIST_REVISION_KEY = 'summary';
+
+/**
+ * The query parameters that can change a list response. Every one of them
+ * has to be part of the query key: two requests that differ in any of these
+ * produce different representations and therefore different validators.
+ */
+export interface ListQueryKeyParts {
+  /** Already-validated status filter values (comma-separated form, split). */
+  status?: readonly string[];
+  priority?: string | null;
+  assignee?: string | null;
+  taskType?: string | null;
+  tag?: string | null;
+  q?: string | null;
+  dueBefore?: string | null;
+  dueAfter?: string | null;
+  blocked?: string | null;
+  includeArchived?: string | null;
+  limit: number;
+  cursor?: string | null;
+  sort: string;
+  workflowGateOwner?: string | null;
+  attentionOwner?: string | null;
+}
+
+/**
+ * Build the canonical string that identifies "the same list request".
+ *
+ * The values are the ones the route already validated, so two requests with
+ * the same key are the same query. Values are NOT case-folded: the route
+ * treats some filters case-insensitively and others case-sensitively, and
+ * folding here could merge two requests the database would answer
+ * differently. The safe direction is to produce two validators where one
+ * would do — an extra `200` costs a poll, a wrong `304` costs correctness.
+ *
+ * The status list is sorted because filter order does not change the result
+ * set.
+ */
+export function normalizeListQueryKey(parts: ListQueryKeyParts): string {
+  const status = [...(parts.status ?? [])].sort();
+  const fields: Array<[string, string]> = [
+    ['status', status.join(',')],
+    ['priority', parts.priority ?? ''],
+    ['assignee', parts.assignee ?? ''],
+    ['taskType', parts.taskType ?? ''],
+    ['tag', parts.tag ?? ''],
+    ['q', parts.q ?? ''],
+    ['dueBefore', parts.dueBefore ?? ''],
+    ['dueAfter', parts.dueAfter ?? ''],
+    ['blocked', parts.blocked ?? ''],
+    ['includeArchived', parts.includeArchived ?? ''],
+    ['limit', String(parts.limit)],
+    ['cursor', parts.cursor ?? ''],
+    ['sort', parts.sort],
+    ['workflowGateOwner', parts.workflowGateOwner ?? ''],
+    ['attentionOwner', parts.attentionOwner ?? '']
+  ];
+  return fields.map(([key, value]) => `${key}=${value}`).join('&');
+}
+
+/** Short, stable hash of a normalised query key. */
+export function listQueryKeyHash(queryKey: string): string {
+  return createHash('sha256').update(queryKey).digest('hex').slice(0, 16);
+}
+
+/**
+ * Build the weak entity tag for a list representation.
+ *
+ * Format: `W/"<contract-version>-<revision>-<query-hash>"`.
+ */
+export function buildListEtag(revision: bigint | number | string, queryKey: string): string {
+  return `W/"${LIST_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(queryKey)}"`;
+}
+
+/**
+ * Does an `If-None-Match` header match the validator this response would
+ * carry?
+ *
+ * Weak comparison, per RFC 9110 §13.1.2: the `W/` prefix is ignored on both
+ * sides. `*` matches any existing representation. Unparseable or unrelated
+ * tags are a cache miss — never a false match.
+ */
+export function ifNoneMatchMatches(header: string | undefined | null, etag: string): boolean {
+  if (!header || !etag) return false;
+  const target = opaqueTag(etag);
+  if (target === null) return false;
+  for (const candidate of parseIfNoneMatch(header)) {
+    if (candidate === '*') return true;
+    const opaque = opaqueTag(candidate);
+    if (opaque !== null && opaque === target) return true;
+  }
+  return false;
+}
+
+/**
+ * Parse the tag list of an `If-None-Match` header.
+ *
+ * A quoted tag may legally contain a comma, so the header is split on commas
+ * that are OUTSIDE quoted strings rather than with a plain `split(',')`.
+ */
+function parseIfNoneMatch(header: string): string[] {
+  const tags: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (const char of header) {
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      current += char;
+      continue;
+    }
+    if (char === ',' && !inQuotes) {
+      if (current.trim().length > 0) tags.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim().length > 0) tags.push(current.trim());
+  return tags;
+}
+
+/**
+ * Extract the opaque value of an entity tag, ignoring the weak prefix.
+ *
+ * Returns `null` for anything that is not a syntactically valid entity tag,
+ * so a malformed validator is a cache miss rather than a crash.
+ */
+function opaqueTag(tag: string): string | null {
+  const trimmed = tag.trim();
+  const match = /^(?:W\/)?"([^"]*)"$/.exec(trimmed);
+  if (match) return match[1];
+  // An unquoted token is not a valid entity tag, but browsers and proxies
+  // occasionally send one. Treat it as an opaque value so a matching
+  // unquoted token still hits, and a non-matching one still misses.
+  if (/^[!#-'*+\-.0-9A-Z^-z|~]+$/.test(trimmed)) return trimmed;
+  return null;
+}
+

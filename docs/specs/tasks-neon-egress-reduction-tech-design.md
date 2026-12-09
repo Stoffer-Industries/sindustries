@@ -11,7 +11,7 @@ shipped_date: null
 ## Links and delivery metadata
 
 - Task: `f597a4a3-027e-4146-9276-2967a8e43b59` (`💻 Reduce Tasks/Neon egress from full-thread polling`)
-- Tasks API record: `http://localhost:4001/api/v1/tasks/f597a4a3-027e-4146-9276-2967a8e43b59`
+- Tasks API record: `https://tasks-api.sindustries.co.nz/api/v1/tasks/f597a4a3-027e-4146-9276-2967a8e43b59`
 - Product spec: none; this code task's description and acceptance criteria are the product contract.
 - Repository: `Stoffer-Industries/sindustries`
 - Branch: `task-f597a4a3-neon-egress-reduction`
