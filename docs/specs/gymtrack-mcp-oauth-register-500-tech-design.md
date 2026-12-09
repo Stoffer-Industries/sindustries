@@ -206,11 +206,19 @@ M6 is what unblocks AC3: without it no consent row can be written, so no agent c
 `openclaw mcp login gymtrack` (the live symptom on 2026-12-09 was exactly this — dynamic registration succeeded, the
 authorize step then failed to persist consent). AC1, AC2 and AC4 are unaffected by M6 and stay as they are.
 
-### Deploy dependency (host-side, not in this repository)
+### Deploy dependency (the env var is host-side; the migration is not)
 
-`SUPABASE_ANON_KEY` must exist in the deployed `gymtrack-mcp` app before M6 ships. Fly env state is outside this
-repository and outside Rowan's write boundary -> routed to Quinn at `attentionOwners[0]` with the exact variable
-name and how to verify (`/health` stays `ok`, and the DCR `curl` still returns 201).
+Two deploy dependencies, and only one of them is outside this repository:
+
+1. **The migration is applied by CI, in this repository.** `apps/gymtrack/supabase/migrations/…` is pushed by
+   `gymtrack-deploy.yml` (`supabase db push --linked --yes`), which the `deploy-gymtrack-production` CI job runs on
+   merge to `main`. The `deploy-gymtrack-mcp-production` job therefore depends on it: the MCP service must not go live
+   before the migration has been applied, or the new service ships against the old database functions and every
+   refresh grant fails with 500.
+2. **`SUPABASE_ANON_KEY` is host-side state.** The env var must exist on the deployed `gymtrack-mcp` app before M6
+   ships. Fly env state is outside this repository and outside Rowan's write boundary -> routed to Quinn with the exact
+   variable name and how to verify (`/health` stays `ok`, and the DCR `curl` still returns 201). Quinn provisioned it
+   on the deployed app on 2026-12-09.
 
 ### Rollback
 
@@ -222,7 +230,7 @@ partial state to clean up — each consent / code / token row is written in one 
 - **No schema change.** `gymtrack_oauth_clients` already carries the dynamic-registration columns.
 - **No protocol change.** `/oauth/register` keeps RFC 7591 semantics: 201 with `client_id`, `client_id_issued_at` and echoed `redirect_uris`; no `client_secret` for public clients.
 - **One narrow error-contract change**, already permitted by the RFCs the endpoint implements: infrastructure failures return a stable `error`/`error_description` pair — `temporarily_unavailable` (503) for a misconfigured project URL, `server_error` (500) for a transport failure — instead of a raw `TypeError` string. RFC 6749 §4.1.2.1 and RFC 7591 §3.2.2 define both codes.
-- **One env-contract change** (server-side, MCP service only): `SUPABASE_URL` is canonical; `VITE_SUPABASE_URL` remains accepted as a fallback with a deprecation warning so no deploy breaks on the rename.
+- **One env-contract change** (server-side, MCP service only): `SUPABASE_URL` is canonical; `VITE_SUPABASE_URL` remains accepted as a fallback with a deprecation warning so no deploy breaks on the rename. **M6 adds a second one: `SUPABASE_ANON_KEY` is now REQUIRED** on the deployed `gymtrack-mcp` app — the anon (publishable) key, public by design, needed for the user-scoped caller read. The service-role key stays the only key that may write.
 
 ## Test plan — AC-by-AC verification matrix
 
@@ -247,7 +255,8 @@ partial state to clean up — each consent / code / token row is written in one 
 5. **Renaming `VITE_SUPABASE_URL` → `SUPABASE_URL` touches `apps/gymtrack/server/oauthAuth.js:43` as well.** This task stays on the MCP service — the consumer that is actually broken. The app-side rename is a follow-up unless the shared value is wrong for both, in which case it is in scope and must be stated in the implementation PR.
 6. **Risk that the same class of failure recurs for another service.** The deploy-time self-check (M3) is written for `gymtrack-mcp`; whether it should generalise to every service that talks to Supabase is a separate decision, recorded here rather than silently taken.
 7. **M6 — is a request-scoped user-scoped read the right boundary for the MCP service, or should the
-   Clerk subject come from the verified token instead?** This amendment proposes the user-scoped read (RLS-enforced,
-   no claim trusted in the service). The alternative — decoding the verified token's `sub` and resolving it with the
-   service-role client — needs no new env var but moves the identity mapping into the service. Flagged for Quinn;
-   M6 does not start until this is settled, because the choice fixes the env contract.
+   Clerk subject come from the verified token instead?** **RESOLVED 2026-12-09 — APPROVED by Quinn:** the
+   user-scoped read (RLS-enforced, no claim trusted in the service). The alternative — decoding the verified token's
+   `sub` and resolving it with the service-role client — was rejected: it needs no new env var, but it moves the
+   identity mapping into the service and drops RLS from the only layer that can enforce it. The choice fixed the env
+   contract: the MCP service now requires `SUPABASE_ANON_KEY`.

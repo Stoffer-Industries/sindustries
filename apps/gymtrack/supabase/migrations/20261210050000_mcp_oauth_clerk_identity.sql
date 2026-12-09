@@ -18,13 +18,14 @@
 -- `clerk_user_id` on all three OAuth row types. This migration closes the two
 -- database-side gaps that the service cannot close by itself:
 --
---   1. `gymtrack_consume_oauth_authorization_code` must return `clerk_user_id`
---      next to `user_id`, so the code -> token exchange can carry the Clerk
---      subject onto the token row.
---   2. `gymtrack_rotate_oauth_refresh_token` must copy `clerk_user_id` onto
---      the rotated token row. Today it inserts the pre-Clerk column set, so
---      the rotated row would violate the NOT NULL constraint (or carry a null
---      subject).
+--   1. `gymtrack_consume_oauth_authorization_code` already returned the whole
+--      row (`to_jsonb(v_code)`), so `clerk_user_id` was ALREADY present in the
+--      returned jsonb. The function is recreated only to make that contract
+--      explicit and to re-establish the grants the drop removes - the consume
+--      function was NOT the gap.
+--   2. `gymtrack_rotate_oauth_refresh_token` is the real gap: it inserts the
+--      pre-Clerk column set, so the rotated row violates the NOT NULL
+--      constraint (or carries a null subject) and every refresh grant fails.
 --
 -- No new column, no new table, no new index: the columns and the NOT NULL
 -- constraints already exist.
@@ -283,8 +284,11 @@ begin
     raise exception 'M6 regression: gymtrack_rotate_oauth_refresh_token does not carry clerk_user_id';
   end if;
 
-  -- 3c) The OAuth tables still require clerk_user_id.
-  select string_agg(t.relname, ', ' order by t.relname)
+  -- 3c) EVERY OAuth table requires clerk_user_id. The assertion names the
+  --     tables that are MISSING the NOT NULL constraint, so a partially
+  --     applied migration fails loudly instead of passing on the first table
+  --     that happens to carry the column.
+  select string_agg(expected.table_name, ', ' order by expected.table_name)
     into missing
   from (
     values
@@ -292,13 +296,17 @@ begin
       ('gymtrack_oauth_authorization_codes'),
       ('gymtrack_oauth_tokens')
   ) as expected(table_name)
-  join pg_class t on t.relname = expected.table_name
-  join pg_namespace n on n.oid = t.relnamespace
-  join pg_attribute a on a.attrelid = t.oid and a.attname = 'clerk_user_id'
- where n.nspname = 'public'
-   and a.attnotnull;
+ where not exists (
+    select 1
+      from pg_class t
+      join pg_namespace n on n.oid = t.relnamespace
+      join pg_attribute a on a.attrelid = t.oid and a.attname = 'clerk_user_id'
+     where n.nspname = 'public'
+       and t.relname = expected.table_name
+       and a.attnotnull
+ );
 
-  if missing is null then
-    raise exception 'M6 regression: no OAuth table requires clerk_user_id';
+  if missing is not null then
+    raise exception 'M6 regression: OAuth tables do not require clerk_user_id: %', missing;
   end if;
 end $$;

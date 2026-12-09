@@ -22,7 +22,7 @@ Machine-facing OAuth + MCP surface for GymTrack.
 
 Required:
 
-- `VITE_SUPABASE_URL`
+- `SUPABASE_URL` (`VITE_SUPABASE_URL` is still accepted as a fallback, with a deprecation warning)
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `SUPABASE_ANON_KEY`
 - `GYMTRACK_MCP_ISSUER`

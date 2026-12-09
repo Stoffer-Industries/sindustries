@@ -2086,12 +2086,23 @@ jobs:
 
   deploy-gymtrack-mcp-production:
     name: gymtrack-mcp production
-    needs: [changes, merge-gate]
+    # Deploy ORDER, not just parallel deploys. `gymtrack-deploy.yml` runs
+    # `supabase db push --linked --yes`, so the OAuth migration lands in the
+    # `deploy-gymtrack-production` job. The two jobs used to start together,
+    # which let the new MCP service go live against the OLD database
+    # functions - the rotate function then omits `clerk_user_id`, the rotated
+    # insert hits NOT NULL, and every refresh grant fails with 500: the exact
+    # symptom this PR exists to fix, reintroduced by the merge itself.
+    # `skipped` is allowed so a gymtrack-mcp-only push (nothing under
+    # `apps/gymtrack/**`, so no pending migration) still deploys the service.
+    needs: [changes, merge-gate, deploy-gymtrack-production]
     if: >-
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       needs.merge-gate.result == 'success' &&
+      (needs.deploy-gymtrack-production.result == 'success' ||
+       needs.deploy-gymtrack-production.result == 'skipped') &&
       needs.changes.outputs.gymtrack_mcp == 'true'
     uses: ./.github/workflows/gymtrack-mcp-deploy.yml
     secrets: inherit
