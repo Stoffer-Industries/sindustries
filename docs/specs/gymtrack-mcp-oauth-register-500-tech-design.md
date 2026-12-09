@@ -129,10 +129,11 @@ Each milestone is independently mergeable and reversible.
 
 ## Amendment 2026-12-10 — M6: the Clerk identity defect found while closing AC3
 
-**Status: PENDING Quinn approval.** M0–M5 are approved (2026-12-08) and M3/M4 are shipped on this branch. M6 is
+**Status: APPROVED (Quinn, 2026-12-09) and implemented on this branch.** M0–M5 are approved (2026-12-08) and M3/M4 are shipped on this branch. M6 is
 *new scope*, discovered after that approval while running the interactive authorize leg for AC3 (see the task's
-`[rowan-progress]` comment of 2026-12-09T11:52Z). Nothing in M6 is implemented, and no M6 code starts before Quinn
-approves this amendment.
+`[rowan-progress]` comment of 2026-12-09T11:52Z). Quinn approved open question 7 on 2026-12-09: the **user-scoped
+PostgREST read** (the proposal below) was approved and the service-role alternative was rejected, and
+`SUPABASE_ANON_KEY` was provisioned on the deployed `gymtrack-mcp` app.
 
 ### What was found
 
