@@ -148,6 +148,10 @@ export function App() {
     q: debouncedSearch
   }), [filters, debouncedSearch]);
 
+  // Ids of tasks with an unsaved draft. The change stream skips them, so a
+  // stream-triggered refresh never overwrites the user's edit.
+  const dirtyTaskIdsRef = useRef([]);
+
   const {
     tasks,
     error,
@@ -159,15 +163,25 @@ export function App() {
     refreshTask
   } = useTasks(apiFilters, {
     pauseAutoRefresh: selectedId !== null,
-    refreshIntervalMs: 3000
+    refreshIntervalMs: 3000,
+    getDirtyTaskIds: () => dirtyTaskIdsRef.current,
+    // The board opens a long-lived SSE connection in the browser. Unit tests
+    // do not open one (the change-stream hook is unit tested on its own), so
+    // the board keeps the polling path there.
+    enableStream: import.meta.env.MODE !== 'test'
   });
   const {
     getDraft,
     storeDraft,
     clearDraft,
     isTaskDirty,
+    dirtyTaskIds,
     hasUnsavedDrafts
   } = useTaskDrafts(normalizeTaskForEditor, tasks);
+
+  useEffect(() => {
+    dirtyTaskIdsRef.current = dirtyTaskIds;
+  }, [dirtyTaskIds]);
 
   // Extract unique tags from all tasks for the filter dropdown
   const allTags = useMemo(() => {

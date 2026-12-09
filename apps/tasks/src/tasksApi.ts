@@ -218,6 +218,103 @@ export async function fetchTask(id: string | number): Promise<Task> {
   return api<Task>('/tasks/' + id);
 }
 
+/** One frame delivered by the task change stream (SSE). */
+export interface TaskChangeFrame {
+  event: 'hello' | 'task-change' | 'resync' | 'heartbeat' | string;
+  /** The durable cursor. `null` when the server sent no `id:` field. */
+  id: string | null;
+  data: Record<string, unknown>;
+}
+
+/** Parse one raw SSE block (`id:` / `event:` / `data:` lines). */
+function parseTaskChangeFrame(raw: string): TaskChangeFrame | null {
+  let event = 'message';
+  let id: string | null = null;
+  const dataLines: string[] = [];
+
+  for (const line of raw.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    const separator = line.indexOf(':');
+    const field = separator === -1 ? line : line.slice(0, separator);
+    const value = separator === -1 ? '' : line.slice(separator + 1).replace(/^ /, '');
+    if (field === 'event') event = value;
+    else if (field === 'id') id = value;
+    else if (field === 'data') dataLines.push(value);
+  }
+
+  if (event === 'message' && dataLines.length === 0) return null;
+
+  let data: Record<string, unknown> = {};
+  if (dataLines.length > 0) {
+    try {
+      data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+  }
+
+  return { event, id, data };
+}
+
+/**
+ * Open the task change stream (SSE) and hand every frame to `onFrame`.
+ *
+ * `fetch` + a streamed body instead of `EventSource`: the bearer credential
+ * has to travel in the `Authorization` header, and an `EventSource` cannot
+ * send headers - a token in the query string would land in every access log.
+ *
+ * The promise resolves when the server closes the stream and rejects when the
+ * connection fails, so the caller can reconnect with the last cursor it saw.
+ */
+export async function openTaskChangeStream(options: {
+  lastEventId?: string | null;
+  signal: AbortSignal;
+  onFrame: (frame: TaskChangeFrame) => void;
+}): Promise<void> {
+  const token = await getAccessToken();
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${token}`,
+    accept: 'text/event-stream'
+  };
+  if (options.lastEventId) headers['last-event-id'] = options.lastEventId;
+
+  const response = await fetch(`${API_BASE}/tasks/stream`, { headers, signal: options.signal });
+  if (!response.ok) {
+    throw new TasksApiError(
+      'Task change stream unavailable',
+      response.status,
+      response.status === 503 ? 'SSE_OVER_CAPACITY' : undefined
+    );
+  }
+  if (!response.body) {
+    throw new Error('Task change stream unavailable');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, '\n');
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const raw = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const frame = parseTaskChangeFrame(raw);
+        if (frame) options.onFrame(frame);
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
 /**
  * Archive a task
  */
