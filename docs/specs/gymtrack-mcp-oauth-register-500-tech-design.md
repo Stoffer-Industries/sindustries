@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 task_id: ad77df27-d1d9-463c-a3df-ed5bdc8fa95e
 product_spec: n/a (reliability fix — restores a broken protocol endpoint)
 shipped_pr: null
@@ -68,7 +68,7 @@ M1 exists to produce the actual cause code from the running service. This design
 
 ## Root cause
 
-**Status: confirmed to the level of the failure class; the specific cause code is pending M1.**
+**Status: the failure class is confirmed; the specific cause code is NOT recoverable and the condition no longer reproduces — M3 was therefore promoted ahead of the fix (M1's fallback clause).**
 
 What the code and the production response together establish:
 
@@ -76,7 +76,16 @@ What the code and the production response together establish:
 - The project URL and service key are present and the URL is a syntactically valid absolute URL (the "must be set" and `Invalid supabaseUrl` paths are both excluded by the response body).
 - Therefore the cause is one of (a)–(d) above — a bad host value, a network/DNS failure, or a transient fault — and **the discriminating evidence is the `error.cause` code, which the current `catch` discards**.
 
-This section is updated with the cause code, the target host, and the M2 decision when M1 completes. The fix is not written before that line is filled in.
+### What M1 actually produced (2026-12-09)
+
+M1 could not produce a cause code, and that is itself the finding:
+
+- **The cause code is unrecoverable.** The 2026-12-07 deployment caught the failure at `services/gymtrack-mcp/src/app.js:403` and returned `redactErrorForResponse(error.message)`, which **discarded `error.cause`** — the only place undici keeps the transport code (`ENOTFOUND` / `ECONNREFUSED` / `ETIMEDOUT` / `EAI_AGAIN` / `UND_ERR_*`). The service was never re-instrumented to log the cause, so the one-off host-side cause code cannot be recovered after the fact.
+- **The condition no longer reproduces.** Fly release `v25` was created 2026-12-09T06:28:53Z (image `gymtrack-mcp:deployment-01M9CQQFCDV221D93M7A4WEB2E`); from this host at 2026-12-09 ~21:12 NZDT the exact repro body returned **HTTP 201** with a `client_id` (the same body returned `500 {"error":"server_error","error_description":"TypeError: fetch failed"}` on 2026-12-07). `GET /health` → 200.
+- **The unblocking change was not a repo commit.** `services/gymtrack-mcp/**` on `main` is unchanged since 2026-11-07 (`5e769cc8`), so the recovery was host-side (Fly secret / release state) or a deploy from outside `main` — M2a/M2b territory, outside this repository and outside Rowan's write boundary.
+- **Consequence.** M1's fallback clause applies verbatim: *"If M1 cannot produce a cause code, that itself is the finding: the error surface is inadequate and M3 is promoted ahead of the fix."* M3 (canonical `SUPABASE_URL`, validated project URL, stable RFC-shaped error contract, server-side cause logging, `/health` degradation reporting) and M4 (the tests) are therefore the fix that ships, ahead of M2.
+
+**Residual risk, stated plainly:** the specific host-side cause of the 2026-12-07 failure remains unproven, so a recurrence is possible. M3 shrinks the blast radius — the next occurrence is diagnosable from the server side instead of a bare `TypeError: fetch failed` — but it does not remove the unknown host-side cause. AC2 is therefore **partially closed**: the failure class and the fix are evidenced; the one-off cause code is not recoverable.
 
 ## Ownership boundary
 
@@ -98,6 +107,7 @@ Each milestone is independently mergeable and reversible.
 - Capture the underlying cause code from the running service: the current `catch` discards `error.cause`, so M1 needs one instrumented request (or one `flyctl` console/log inspection) to surface `error.cause.code`.
 - Deliverable: the root cause recorded as a task comment and added to this document's *Root cause* section, in the form "cause (d) — `<cause code>` against host `<host>`".
 - If M1 cannot produce a cause code, that itself is the finding: the error surface is inadequate and M3 is promoted ahead of the fix.
+- **Outcome (2026-12-09):** the fallback clause fired — no cause code was recoverable (the deployed `catch` discarded `error.cause`), and the condition stopped reproducing after Fly release `v25`. Recorded under *Root cause*; M3 + M4 shipped ahead of M2.
 
 **M2 — Fix at the identified layer.**
 - **2a (cause a — wrong host value):** correct the deployed value. This is host-side Fly secret state, outside this repo and outside Rowan's write boundary → route to Quinn at `attentionOwners[0]` with the exact value to set and the rollback. Repo-side companion: the M3 validation, so the same mistake cannot recur silently.
@@ -140,7 +150,7 @@ Each milestone is independently mergeable and reversible.
 
 ## Open questions and risks
 
-1. **Which host does the deployed `gymtrack-mcp` resolve to today?** M1 answers this. The design does not guess, and the fix is not written until M1 produces a cause code.
+1. **Which host does the deployed `gymtrack-mcp` resolve to today?** Still unanswered — M1 could not recover the cause code (see *Root cause*), so the host at the time of the failure is unknown. M3's deploy-time self-check closes this for the future, and it needs the expected production host in `infra/cloud/cutover/manifest.mjs` first (OQ2).
 2. **Is the expected production host already in the deploy manifest?** If not, M3's self-check needs the manifest updated first — a dependency, not an optional extra.
 3. **If the deployed URL is wrong, other paths in the same service are wrong too** (`/oauth/authorize` and `/oauth/token` read the same project). The fix then restores more than DCR — worth telling Quinn explicitly, because the "unblock the agents" symptom may not disappear until a real client completes an authorize round trip.
 4. **Degraded mode vs hard boot refusal.** A boot-time refusal on a bad URL would take the whole MCP endpoint down for every agent; the design instead starts, reports the misconfiguration on `/health`, and returns `503 temporarily_unavailable` on the affected paths. Deliberate trade-off — flagged for Quinn; if she prefers a hard refusal, that is a one-line change to M3.
