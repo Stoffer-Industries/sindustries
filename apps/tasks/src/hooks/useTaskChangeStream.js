@@ -77,7 +77,11 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
             }
             if (frame?.event === 'task-change') {
               const taskIds = Array.isArray(frame?.data?.taskIds) ? frame.data.taskIds : [];
-              handlersRef.current.onTaskChange?.(taskIds);
+              // The change kind travels with the ids: an ARCHIVED task has no
+              // detail row any more, so the board has to be able to remove
+              // it instead of trying to refresh a row that will 404.
+              const kinds = Array.isArray(frame?.data?.kinds) ? frame.data.kinds : [];
+              handlersRef.current.onTaskChange?.(taskIds, kinds);
             }
           }
         });

@@ -66,28 +66,55 @@ export function useTasks(filters, options = {}) {
    *
    * Tasks with an unsaved draft are skipped - the draft wins until the user
    * saves or discards it.
+   *
+   * `kinds` travels parallel to `taskIds`. An ARCHIVED task has no detail
+   * row any more (the detail endpoint filters `archivedAt: null`), so it is
+   * removed from the board instead of being refreshed - and a detail fetch
+   * that answers 404 means the same thing: the task is gone.
    */
-  const refreshTasksByIds = useCallback(async (taskIds) => {
+  const refreshTasksByIds = useCallback(async (taskIds, kinds) => {
     const dirtyIds = dirtyTaskIdsRef.current?.() ?? [];
     const dirty = new Set(dirtyIds.map(String));
     const targets = [...new Set(taskIds.map(String))].filter((id) => !dirty.has(id));
     if (targets.length === 0) return;
 
+    const archived = new Set();
+    (Array.isArray(kinds) ? kinds : []).forEach((kind, index) => {
+      if (kind === 'archived' && taskIds[index] !== undefined) {
+        archived.add(String(taskIds[index]));
+      }
+    });
+
+    const gone = new Set();
     for (let index = 0; index < targets.length; index += TARGETED_REFRESH_CONCURRENCY) {
       const batch = targets.slice(index, index + TARGETED_REFRESH_CONCURRENCY);
       const refreshed = await Promise.all(batch.map(async (id) => {
+        if (archived.has(id)) {
+          gone.add(id);
+          return null;
+        }
         try {
           return await fetchTaskRequest(id);
-        } catch {
+        } catch (e) {
+          // 404: the task is gone (archived or deleted). Drop it from the
+          // board - a swallowed error left the row on the board forever,
+          // because the board does not poll while the stream is live.
+          if (e && e.status === 404) {
+            gone.add(id);
+          }
           return null;
         }
       }));
       const updated = refreshed.filter(Boolean);
-      if (updated.length === 0) continue;
+
+      if (updated.length === 0 && gone.size === 0) continue;
 
       setTasks((current) => {
         const byId = new Map(current.map((task) => [String(task.id), task]));
         let changed = false;
+        for (const id of gone) {
+          if (byId.delete(id)) changed = true;
+        }
         for (const task of updated) {
           const key = String(task.id);
           // Only rows the board is already showing are updated here. A task
@@ -101,7 +128,7 @@ export function useTasks(filters, options = {}) {
     }
   }, []);
 
-  const handleTaskChange = useCallback((taskIds) => {
+  const handleTaskChange = useCallback((taskIds, kinds) => {
     if (!Array.isArray(taskIds) || taskIds.length === 0) return;
     // Hidden-tab suppression: no refresh while the tab is hidden.
     if (document.visibilityState === 'hidden') return;
@@ -109,7 +136,7 @@ export function useTasks(filters, options = {}) {
       reloadTasks({ suppressErrors: true }).catch(() => {});
       return;
     }
-    refreshTasksByIds(taskIds).catch(() => {});
+    refreshTasksByIds(taskIds, kinds).catch(() => {});
   }, [reloadTasks, refreshTasksByIds]);
 
   const handleResync = useCallback(() => {

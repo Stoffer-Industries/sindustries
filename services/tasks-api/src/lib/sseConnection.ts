@@ -71,16 +71,29 @@ export class SseConnection {
   /** Buffer a change. Coalesces by task id; overflow resyncs. */
   push(change: SseChange): void {
     if (this.closed) return;
+    // The catch-up replay and the live tailer can both deliver the same row.
+    // The connection keeps a high-water mark, so a row the client has
+    // already seen is never delivered twice.
+    if (change.seq <= this.lastSeq) return;
     const existing = this.pending.get(change.taskId);
     if (existing) {
-      existing.kind = change.kind;
-      existing.seq = change.seq;
-      existing.changedAt = change.changedAt ?? existing.changedAt;
+      // Only a NEWER row may replace the coalesced entry. The live tailer
+      // and the replay can deliver the same task out of order, and the
+      // older row must not overwrite the newer kind/seq.
+      if (change.seq > existing.seq) {
+        existing.kind = change.kind;
+        existing.seq = change.seq;
+        existing.changedAt = change.changedAt ?? existing.changedAt;
+      }
     } else {
       if (this.pending.size >= this.options.maxPendingIds) {
         // Bounded queue: drop everything and tell the client to reload.
         this.pending.clear();
-        this.writeFrame('resync', { reason: 'pending_overflow' });
+        this.writeFrame(
+          'resync',
+          { reason: 'pending_overflow' },
+          this.lastSeq.toString()
+        );
         return;
       }
       this.pending.set(change.taskId, {
@@ -90,6 +103,47 @@ export class SseConnection {
       });
     }
     this.scheduleFlush();
+  }
+
+  /**
+   * Deliver an ordered batch of changes immediately, bypassing the
+   * coalescing map. The catch-up replay uses this: a replay can carry more
+   * ids than the bounded pending map allows, and it must not be coalesced
+   * with live rows.
+   *
+   * Rows at or below the connection's high-water mark are skipped, so the
+   * replay and the live tailer cannot deliver the same row twice.
+   */
+  deliver(rows: SseChange[]): void {
+    if (this.closed) return;
+    const fresh = rows.filter((row) => row.seq > this.lastSeq);
+    if (fresh.length === 0) return;
+    for (let index = 0; index < fresh.length; index += this.options.maxIdsPerEvent) {
+      const slice = fresh.slice(index, index + this.options.maxIdsPerEvent);
+      const ids: string[] = [];
+      const kinds: string[] = [];
+      let frameCursor = this.lastSeq;
+      let changedAt: Date | undefined;
+      for (const row of slice) {
+        ids.push(row.taskId);
+        kinds.push(row.kind);
+        if (row.seq > frameCursor) frameCursor = row.seq;
+        if (row.changedAt && (!changedAt || row.changedAt > changedAt)) {
+          changedAt = row.changedAt;
+        }
+      }
+      this.lastSeq = frameCursor;
+      this.writeFrame(
+        'task-change',
+        {
+          cursor: frameCursor.toString(),
+          taskIds: ids,
+          kinds,
+          changedAt: (changedAt ?? new Date()).toISOString()
+        },
+        frameCursor.toString()
+      );
+    }
   }
 
   /** Emit an out-of-band frame (hello, resync, heartbeat). */
@@ -125,7 +179,7 @@ export class SseConnection {
     if (this.closed || this.laggingSince === null) return;
     const now = this.options.now ? this.options.now() : Date.now();
     if (now - this.laggingSince >= this.options.lagGraceMs) {
-      this.writeFrame('resync', { reason: 'lag_timeout' });
+      this.writeFrame('resync', { reason: 'lag_timeout' }, this.lastSeq.toString());
       this.close('lag_timeout');
     }
   }
@@ -144,15 +198,19 @@ export class SseConnection {
     if (this.closed) return;
     if (this.pending.size === 0) return;
 
-    const entries = Array.from(this.pending.entries());
+    const entries = Array.from(this.pending.entries()).filter(
+      ([, meta]) => meta.seq > this.lastSeq
+    );
     this.pending.clear();
 
     let frameCursor = this.lastSeq;
-    let changedAt: Date | undefined;
     for (let index = 0; index < entries.length; index += this.options.maxIdsPerEvent) {
       const slice = entries.slice(index, index + this.options.maxIdsPerEvent);
       const ids: string[] = [];
       const kinds: string[] = [];
+      // `changedAt` is per frame, not per flush: a split frame must not
+      // carry the previous slice's timestamp.
+      let changedAt: Date | undefined;
       for (const [taskId, meta] of slice) {
         ids.push(taskId);
         kinds.push(meta.kind);

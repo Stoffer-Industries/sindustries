@@ -68,6 +68,9 @@ function makeInstanceSource(table: ReturnType<typeof makeTable>): ChangeSource &
     async oldestCursor() {
       return table.rows.length ? table.rows[0].seq : 0n;
     },
+    async oldestChangedAt() {
+      return table.rows.length ? table.rows[0].changedAt : null;
+    },
     async readAfter(after: bigint, limit: number) {
       reads.push(after);
       return table.rows.filter((row) => row.seq > after).slice(0, limit) as CursorRow[];

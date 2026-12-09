@@ -32,6 +32,37 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
   const router = Router();
   const connections = new Set<SseConnection>();
 
+  /**
+   * Replay every row after `after`, in batches, until the durable cursor is
+   * caught up.
+   *
+   * The read used to be a SINGLE bounded read: `readAfter` is `take: limit`,
+   * so everything past the first batch was silently dropped - and because the
+   * rows are ordered ascending, the dropped rows were the NEWEST ones. A
+   * client that was offline for ten minutes while six hundred mutations
+   * committed came back "caught up" to a stale point with no `resync` and no
+   * error. The loop is the fix: the batch size is a page size, not a cutoff.
+   */
+  async function replayFrom(connection: SseConnection, after: bigint): Promise<bigint> {
+    let cursor = after;
+    for (;;) {
+      const rows = await source.readAfter(cursor, config.TASKS_API_SSE_BATCH_SIZE);
+      if (rows.length === 0) break;
+      connection.deliver(
+        rows.map((row) => ({
+          taskId: row.taskId,
+          kind: row.kind,
+          seq: row.seq,
+          changedAt: row.changedAt
+        }))
+      );
+      const last = rows[rows.length - 1].seq;
+      if (last > cursor) cursor = last;
+      if (rows.length < config.TASKS_API_SSE_BATCH_SIZE) break;
+    }
+    return cursor;
+  }
+
   router.get('/tasks/stream', async (req, res, next) => {
     // Bounded long-lived sockets: over the cap the client is told to back
     // off rather than the server accepting an unbounded number of streams.
@@ -71,20 +102,7 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
         cleanup();
       };
 
-      const unsubscribe = hub
-        ? hub.subscribe((rows) => {
-            for (const row of rows) {
-              connection.push({
-                taskId: row.taskId,
-                kind: row.kind,
-                seq: row.seq,
-                changedAt: row.changedAt
-              });
-            }
-            connection.checkLag();
-          })
-        : () => {};
-
+      let unsubscribe = () => {};
       const heartbeat = setInterval(() => {
         connection.writeFrame('heartbeat', {
           cursor: connection.cursor.toString(),
@@ -115,23 +133,67 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
       // older than the retention window cannot be replayed, so the client is
       // told to reload instead.
       const lastEventId = parseSeq(req.headers['last-event-id']);
+      let replayCursor = lastEventId;
+      let resyncSent = false;
+      const sendResync = (reason: string, cursorValue: bigint) => {
+        if (resyncSent) return;
+        resyncSent = true;
+        // The resync frame carries the server's current cursor as its SSE
+        // id, so the client can RESET its resume point instead of
+        // re-entering the same path on every reconnect.
+        connection.writeFrame(
+          'resync',
+          { reason, cursor: cursorValue.toString() },
+          cursorValue.toString()
+        );
+      };
       if (lastEventId !== null) {
         const oldest = await source.oldestCursor();
         if (oldest > 0n && lastEventId + 1n < oldest) {
-          connection.writeFrame('resync', {
-            reason: 'cursor_expired',
-            cursor: cursor.toString()
-          });
+          sendResync('cursor_expired', cursor);
+          replayCursor = cursor;
         } else {
-          const rows = await source.readAfter(lastEventId, config.TASKS_API_SSE_BATCH_SIZE);
-          for (const row of rows) {
-            connection.push({
-              taskId: row.taskId,
-              kind: row.kind,
-              seq: row.seq,
-              changedAt: row.changedAt
-            });
+          // Snapshot the target BEFORE the replay: rows committed during the
+          // replay are picked up by the gap-closing read below, while rows
+          // that DISAPPEAR during the replay (pruned by the retention sweep)
+          // are a real truncation and have to be reported.
+          const target = await source.currentCursor();
+          replayCursor = await replayFrom(connection, lastEventId);
+          if (target > replayCursor) {
+            sendResync('replay_truncated', target);
           }
+        }
+      }
+
+      // The live subscription is registered AFTER the replay. The old order
+      // (subscribe, then replay) let the two paths overlap: a row committed
+      // between the subscribe and the replay read was delivered twice, and
+      // the coalescing map let the older copy overwrite the newer kind/seq.
+      // The connection's high-water mark drops the duplicate; the
+      // gap-closing read below covers the window between the replay and this
+      // subscribe.
+      unsubscribe = hub
+        ? hub.subscribe((rows) => {
+            for (const row of rows) {
+              connection.push({
+                taskId: row.taskId,
+                kind: row.kind,
+                seq: row.seq,
+                changedAt: row.changedAt
+              });
+            }
+            connection.checkLag();
+          })
+        : () => {};
+
+      if (lastEventId !== null) {
+        // Close the gap between the replay and the live subscription: rows
+        // committed while the replay was running are read once more from the
+        // durable cursor.
+        const gapTarget = await source.currentCursor();
+        replayCursor = await replayFrom(connection, replayCursor);
+        if (gapTarget > replayCursor) {
+          sendResync('replay_truncated', gapTarget);
         }
       }
 

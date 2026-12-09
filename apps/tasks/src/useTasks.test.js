@@ -180,4 +180,45 @@ describe('useTasks targeted refresh', () => {
     expect(fetchTask).toHaveBeenCalledWith('c');
     expect(result.current.tasks.map((entry) => entry.id)).toEqual(['a', 'b']);
   });
+
+  it('removes an archived task from the board instead of refreshing it', async () => {
+    const { result } = await mountBoard();
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41258',
+        data: { taskIds: ['a'], kinds: ['archived'] }
+      });
+    });
+    await flush();
+
+    // An archived task has no detail row any more (the detail endpoint
+    // filters `archivedAt: null`), so it is removed rather than refreshed.
+    expect(fetchTask).not.toHaveBeenCalled();
+    expect(result.current.tasks.map((entry) => entry.id)).toEqual(['b']);
+  });
+
+  it('drops a task whose detail fetch answers 404', async () => {
+    const { result } = await mountBoard();
+    fetchTask.mockImplementation(async (id) => {
+      if (id === 'a') {
+        const error = new Error('Task not found');
+        error.status = 404;
+        throw error;
+      }
+      return task(id, { refreshed: true });
+    });
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41259',
+        data: { taskIds: ['a'], kinds: ['updated'] }
+      });
+    });
+    await flush();
+
+    expect(result.current.tasks.map((entry) => entry.id)).toEqual(['b']);
+  });
 });
