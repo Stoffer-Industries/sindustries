@@ -47,7 +47,7 @@ describe('useTaskChangeStream', () => {
     expect(result.current.status).toBe('live');
   });
 
-  it('passes the changed task ids to onTaskChange', async () => {
+  it('passes the changed task ids and their kinds to onTaskChange', async () => {
     let emit;
     openTaskChangeStream.mockImplementation((options) => {
       emit = options.onFrame;
@@ -61,7 +61,7 @@ describe('useTaskChangeStream', () => {
       emit(frame('task-change', '41254', { taskIds: ['a', 'b'], kinds: ['updated'] }));
     });
 
-    expect(onTaskChange).toHaveBeenCalledWith(['a', 'b']);
+    expect(onTaskChange).toHaveBeenCalledWith(['a', 'b'], ['updated']);
   });
 
   it('reports a resync frame so the caller can reload the full list', async () => {

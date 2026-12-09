@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { config } from './config/index.ts';
 import { writeFatalToStderr } from './lib/fatalStderr.ts';
 import { assertTaskApprovalSchema } from './lib/schemaPreflight.ts';
+import { changeHub } from './lib/changeCursor.ts';
 
 // `config` is parsed and frozen at module load. If any required value is
 // missing or malformed, the import throws ConfigValidationError after
@@ -74,6 +75,18 @@ async function start() {
   }
 
   const app = createApp();
+
+  // The change tailer starts on BOOT, not on the first client connection.
+  // The retention window has to be enforced even while no board is open -
+  // otherwise `TaskChangeEvent` grows without bound and the first
+  // connection of the next working day pays one unbounded DELETE before its
+  // first `hello`. Starting here also means the tailer's cursor is already
+  // live when the first client connects.
+  void changeHub.start().catch((error) => {
+    console.warn('[change-cursor] failed to start the change tailer at boot', {
+      error: error instanceof Error ? error.message : String(error)
+    });
+  });
 
   app.listen(PORT, () => {
     console.log(`tasks-api listening on http://localhost:${PORT}`);

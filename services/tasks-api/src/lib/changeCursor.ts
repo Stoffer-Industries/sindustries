@@ -29,6 +29,13 @@ export const CHANGE_KINDS = [
   'attention_owner'
 ] as const;
 
+/**
+ * How often the retention sweep runs. The window is minutes wide, so a
+ * minute between sweeps is well inside the retention budget and keeps the
+ * write path free of a DELETE per tick.
+ */
+export const DEFAULT_PRUNE_INTERVAL_MS = 60_000;
+
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
 
 export type CursorRow = {
@@ -105,6 +112,8 @@ export type ChangeSource = {
   currentCursor(): Promise<bigint>;
   /** Oldest cursor value still retained (0 when the table is empty). */
   oldestCursor(): Promise<bigint>;
+  /** Timestamp of the oldest retained row (null when the table is empty). */
+  oldestChangedAt(): Promise<Date | null>;
   /** Rows with `seq > after`, ascending, at most `limit` rows. */
   readAfter(after: bigint, limit: number): Promise<CursorRow[]>;
   /** Delete rows older than `before`, at most `limit` rows. Returns the count. */
@@ -126,6 +135,13 @@ export const prismaChangeSource: ChangeSource = {
     });
     return row?.seq ?? 0n;
   },
+  async oldestChangedAt() {
+    const row = await prisma.taskChangeEvent.findFirst({
+      orderBy: { changedAt: 'asc' },
+      select: { changedAt: true }
+    });
+    return row?.changedAt ?? null;
+  },
   async readAfter(after: bigint, limit: number) {
     const rows = await prisma.taskChangeEvent.findMany({
       where: { seq: { gt: after } },
@@ -141,8 +157,19 @@ export const prismaChangeSource: ChangeSource = {
     }));
   },
   async prune(before: Date, limit: number) {
+    // Bounded delete. `deleteMany` has no `take`, so a plain `deleteMany`
+    // removes EVERY expired row in one unbounded statement - the contract
+    // is "at most `limit` rows", so the doomed rows are selected first and
+    // then deleted by key.
+    const doomed = await prisma.taskChangeEvent.findMany({
+      where: { changedAt: { lt: before } },
+      orderBy: { seq: 'asc' },
+      take: limit,
+      select: { seq: true }
+    });
+    if (doomed.length === 0) return 0;
     const result = await prisma.taskChangeEvent.deleteMany({
-      where: { changedAt: { lt: before } }
+      where: { seq: { in: doomed.map((row) => row.seq) } }
     });
     return result.count;
   }
@@ -160,13 +187,25 @@ export type ChangeListener = (rows: CursorRow[]) => void;
 export class ChangeHub {
   private readonly listeners = new Set<ChangeListener>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private startPromise: Promise<void> | null = null;
   private lastSeen = 0n;
   private pruning = false;
+  private lastPruneAt = 0;
+  private consecutiveFailures = 0;
+  private readonly pruneIntervalMs: number;
 
   constructor(
     private readonly source: ChangeSource,
-    private readonly options: { tickMs: number; batchSize: number; retentionMs: number }
-  ) {}
+    private readonly options: {
+      tickMs: number;
+      batchSize: number;
+      retentionMs: number;
+      /** Minimum milliseconds between two prune passes. */
+      pruneIntervalMs?: number;
+    }
+  ) {
+    this.pruneIntervalMs = options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS;
+  }
 
   subscribe(listener: ChangeListener): () => void {
     this.listeners.add(listener);
@@ -189,9 +228,24 @@ export class ChangeHub {
    * freshly started instance must not replay history into clients that were
    * never connected to it. A client that wants history asks for it explicitly
    * with `Last-Event-ID`, which is answered from the table, not from memory.
+   *
+   * Concurrent calls share ONE start. The guard used to straddle an `await`,
+   * so two clients connecting in the same tick both passed it and the second
+   * assignment orphaned the first interval - unreachable, never cleared, and
+   * racing the second tailer on the shared cursor for the life of the
+   * process.
    */
   async start(): Promise<void> {
     if (this.timer) return;
+    if (!this.startPromise) {
+      this.startPromise = this.startTailer().finally(() => {
+        this.startPromise = null;
+      });
+    }
+    return this.startPromise;
+  }
+
+  private async startTailer(): Promise<void> {
     this.lastSeen = await this.source.currentCursor();
     this.timer = setInterval(() => {
       void this.tick();
@@ -212,30 +266,59 @@ export class ChangeHub {
       const rows = await this.source.readAfter(this.lastSeen, this.options.batchSize);
       if (rows.length > 0) {
         this.lastSeen = rows[rows.length - 1].seq;
+        this.consecutiveFailures = 0;
         for (const listener of this.listeners) {
           try {
             listener(rows);
-          } catch {
-            // A broken connection must not stop the fan-out for the others.
+          } catch (error) {
+            // A broken connection must not stop the fan-out for the others -
+            // but it must not be silent either.
+            console.warn('[change-cursor] change listener threw', {
+              error: error instanceof Error ? error.message : String(error),
+              cursor: this.lastSeen.toString()
+            });
           }
         }
       }
       await this.maybePrune();
-    } catch {
+    } catch (error) {
       // A transient database error must not kill the tailer: the next tick
-      // re-reads from the same cursor, so nothing is lost.
+      // re-reads from the same cursor, so nothing is lost. It must not be
+      // SILENT either - a tailer that dies permanently leaves every board
+      // quietly stale, with nothing in the logs and nothing in the incident
+      // queue.
+      this.consecutiveFailures += 1;
+      console.warn('[change-cursor] tailer tick failed', {
+        error: error instanceof Error ? error.message : String(error),
+        cursor: this.lastSeen.toString(),
+        consecutiveFailures: this.consecutiveFailures
+      });
     }
   }
 
   private async maybePrune(): Promise<void> {
     if (this.pruning) return;
+    const now = Date.now();
+    // Pruning used to run on EVERY tick - four DELETEs a second against the
+    // hottest new table in the write path. It is a background chore, not
+    // part of the tail.
+    if (now - this.lastPruneAt < this.pruneIntervalMs) return;
     this.pruning = true;
+    this.lastPruneAt = now;
     try {
-      const cutoff = new Date(Date.now() - this.options.retentionMs);
+      const cutoff = new Date(now - this.options.retentionMs);
+      const oldest = await this.source.oldestChangedAt();
+      // Nothing is expired while the oldest retained row is still inside the
+      // retention window: skip the DELETE entirely.
+      if (!oldest || oldest >= cutoff) return;
       await this.source.prune(cutoff, this.options.batchSize);
-    } catch {
+    } catch (error) {
       // Pruning is best-effort; an unbounded table is an operational problem,
-      // not a correctness one.
+      // not a correctness one - but it must be visible.
+      console.warn('[change-cursor] prune failed', {
+        error: error instanceof Error ? error.message : String(error),
+        cursor: this.lastSeen.toString()
+      });
     } finally {
       this.pruning = false;
     }
