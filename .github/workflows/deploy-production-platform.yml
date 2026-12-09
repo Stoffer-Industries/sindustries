@@ -192,7 +192,7 @@ jobs:
           PRODUCTION_FLY_ORG: ${{ vars.PRODUCTION_FLY_ORG }}
 
       # Provisioning — creates the app when it is absent and registers the
-      # nineteen app-level values from the production GitHub environment.
+      # twenty-two app-level values from the production GitHub environment.
       # The provisioner owns the mapping from source names to the
       # app-level `PLATFORM_*` names, so this workflow and the local
       # operator path can never register different secrets on the same
@@ -219,6 +219,9 @@ jobs:
           PRODUCTION_TASKS_API_DATABASE_URL: ${{ secrets.PRODUCTION_TASKS_API_DATABASE_URL }}
           PRODUCTION_BUDGET_API_DATABASE_URL: ${{ secrets.PRODUCTION_BUDGET_API_DATABASE_URL }}
           PRODUCTION_BUDGET_API_CLERK_SECRET_KEY: ${{ secrets.PRODUCTION_BUDGET_API_CLERK_SECRET_KEY }}
+          PRODUCTION_BUDGET_API_AKAHU_CLIENT_ID: ${{ secrets.PRODUCTION_BUDGET_API_AKAHU_CLIENT_ID }}
+          PRODUCTION_BUDGET_API_AKAHU_CLIENT_SECRET: ${{ secrets.PRODUCTION_BUDGET_API_AKAHU_CLIENT_SECRET }}
+          PRODUCTION_BUDGET_API_AKAHU_REDIRECT_URI: ${{ secrets.PRODUCTION_BUDGET_API_AKAHU_REDIRECT_URI }}
           PRODUCTION_CONTENT_SCHEDULER_API_DATABASE_URL: ${{ secrets.PRODUCTION_CONTENT_SCHEDULER_API_DATABASE_URL }}
           PRODUCTION_HEALTH_PROBE_REDIS: ${{ secrets.PRODUCTION_HEALTH_PROBE_REDIS }}
           PRODUCTION_TASKS_API_CLERK_SECRET_KEY: ${{ secrets.PRODUCTION_TASKS_API_CLERK_SECRET_KEY }}
