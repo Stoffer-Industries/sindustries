@@ -161,6 +161,48 @@ describe('SseConnection', () => {
       vi.useRealTimers();
     }
   });
+
+  it('emits at most one frame per throttle window (AC2 delivery limit)', () => {
+    vi.useFakeTimers();
+    try {
+      const chunks: string[] = [];
+      const connection = new SseConnection({
+        write: (chunk) => {
+          chunks.push(chunk);
+          return true;
+        },
+        minIntervalMs: 500,
+        maxIdsPerEvent: 200,
+        maxPendingIds: 500,
+        lagGraceMs: 10_000
+      });
+
+      // Two changes inside one window are coalesced into a single frame.
+      connection.push({ taskId: 'task-a', kind: 'updated', seq: 1n });
+      connection.push({ taskId: 'task-b', kind: 'updated', seq: 2n });
+
+      vi.advanceTimersByTime(499);
+      expect(parseFrames(chunks)).toHaveLength(0);
+
+      vi.advanceTimersByTime(1);
+      const first = parseFrames(chunks);
+      expect(first).toHaveLength(1);
+      expect(first[0].data.taskIds).toEqual(['task-a', 'task-b']);
+
+      // A change inside the next window is held back until that window ends:
+      // the connection never emits a second frame early.
+      connection.push({ taskId: 'task-c', kind: 'updated', seq: 3n });
+      vi.advanceTimersByTime(499);
+      expect(parseFrames(chunks)).toHaveLength(1);
+
+      vi.advanceTimersByTime(1);
+      const second = parseFrames(chunks);
+      expect(second).toHaveLength(2);
+      expect(second[1].data.taskIds).toEqual(['task-c']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('GET /api/v1/tasks/stream', () => {
