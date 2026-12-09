@@ -5,7 +5,11 @@ import { createSupabaseRepo } from './repo.js';
 import { DEFAULT_SCOPE, normalizeScope, SUPPORTED_SCOPES } from './scopes.js';
 import { MCP_TOOLS, callMcpTool } from './mcpTools.js';
 import { pkceChallengeForVerifier, randomToken, sha256Hex } from './crypto.js';
-import { supabaseAdminClient } from './supabase.js';
+import {
+  SupabaseConfigError,
+  lazySupabaseAdminClient,
+  resolveSupabaseProject
+} from './supabase.js';
 import { createRateLimit } from './middleware/rateLimit.js';
 
 function appendOAuthParams(baseUrl, params) {
@@ -231,6 +235,43 @@ function redactErrorForResponse(message) {
   return redacted.length > 80 ? `${redacted.slice(0, 80)}…` : redacted;
 }
 
+// RFC 6749 §4.1.2.1 and RFC 7591 §3.2.2 — infrastructure failures return a
+// stable error code with a stable, non-leaking description. The diagnostic
+// detail (cause chain, target host) is logged server-side only; a client must
+// never receive a raw TypeError, a URL, or a key.
+const UPSTREAM_UNAVAILABLE_DESCRIPTION =
+  'The authorization server is temporarily unavailable. Please retry.';
+const UPSTREAM_ERROR_DESCRIPTION = 'The authorization server could not complete the request.';
+
+function isSupabaseConfigError(error) {
+  return error instanceof SupabaseConfigError || error?.name === 'SupabaseConfigError';
+}
+
+// undici wraps transport failures as `TypeError: fetch failed` and keeps the
+// discriminating code (ENOTFOUND / EAI_AGAIN / ECONNREFUSED / ETIMEDOUT / ...)
+// on `error.cause`. The old handler dropped `error.cause`, which is why the
+// operator only ever saw a bare TypeError.
+function transportFailureDetails(error) {
+  const cause = error?.cause;
+  return {
+    code: cause?.code ?? error?.code ?? null,
+    host: cause?.hostname ?? cause?.host ?? null
+  };
+}
+
+function logUpstreamFailure(scope, error, requestId) {
+  const { code, host } = transportFailureDetails(error);
+  console.error(
+    `[gymtrack-mcp] ${scope} failed`,
+    JSON.stringify({
+      requestId: requestId ?? null,
+      reason: error?.reason ?? null,
+      code: code ?? null,
+      host: host ?? null
+    })
+  );
+}
+
 function jsonRpcSuccess(id, result) {
   return { jsonrpc: '2.0', id, result };
 }
@@ -296,8 +337,9 @@ async function resolveOAuthIdentity(repo, token, now = new Date()) {
 
 export function createApp({
   config = loadConfig(),
-  repo = createSupabaseRepo(),
-  gymtrackClient = supabaseAdminClient(),
+  env = process.env,
+  repo = createSupabaseRepo({ env }),
+  gymtrackClient = lazySupabaseAdminClient(env),
   now = () => new Date()
 } = {}) {
   const app = express();
@@ -308,6 +350,14 @@ export function createApp({
   // the Fly proxy and the limiter would gate the entire client population
   // together.
   app.set('trust proxy', 1);
+
+  // Correlation id for server-side failure logs. It ties a log line to the
+  // request that produced it without leaking anything into the error body.
+  app.use((req, res, next) => {
+    req.requestId = randomUUID();
+    res.setHeader('X-Request-Id', req.requestId);
+    next();
+  });
 
   // Fixed-window per-IP rate limit for the OAuth write surface
   // (/oauth/register, /oauth/token, /oauth/authorize*). Health and discovery
@@ -346,7 +396,14 @@ export function createApp({
   });
 
   app.get('/health', (_req, res) => {
-    res.status(200).json({ status: 'ok', service: 'gymtrack-mcp' });
+    // A misconfigured project URL must be visible to operators without a
+    // client request — the 500/503 surface alone is not enough to diagnose.
+    const project = resolveSupabaseProject(env);
+    res.status(200).json({
+      status: project.ok ? 'ok' : 'degraded',
+      service: 'gymtrack-mcp',
+      ...(project.ok ? {} : { degradedReason: project.reason })
+    });
   });
 
   app.get('/.well-known/oauth-authorization-server', (_req, res) => {
@@ -401,7 +458,11 @@ export function createApp({
         redirect_uris: validation.value.redirectUris
       });
     } catch (error) {
-      return oauthJsonError(res, 500, 'server_error', redactErrorForResponse(error.message));
+      logUpstreamFailure('oauth.register', error, req.requestId);
+      if (isSupabaseConfigError(error)) {
+        return oauthJsonError(res, 503, 'temporarily_unavailable', UPSTREAM_UNAVAILABLE_DESCRIPTION);
+      }
+      return oauthJsonError(res, 500, 'server_error', UPSTREAM_ERROR_DESCRIPTION);
     }
   });
 

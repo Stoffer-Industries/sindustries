@@ -173,13 +173,16 @@ SPA (`apps/gymtrack`):
 - `VITE_GYMTRACK_MCP_BASE_URL` when the MCP service is on a different origin
 
 MCP service (`services/gymtrack-mcp`):
-- `VITE_SUPABASE_URL`
+- `SUPABASE_URL` — canonical server-side project URL. Must be an absolute `https:` URL with a non-loopback host; the service validates it at startup and degrades to `503 temporarily_unavailable` on the affected OAuth paths if it is invalid.
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `GYMTRACK_MCP_ISSUER`
 - `GYMTRACK_APP_URL`
 - `GYMTRACK_WEB_ORIGIN`
+- `VITE_SUPABASE_URL` — deprecated fallback for the MCP service only, accepted when `SUPABASE_URL` is unset and logged as a deprecation warning on use. A server reading a `VITE_`-prefixed variable is a standing invitation to point the server at a browser value; do not add new consumers of it.
 
 ### Common failure modes
+
+- **Dynamic client registration returns `500 server_error` / `503 temporarily_unavailable`** — `/oauth/register` makes exactly one outbound call: the Supabase insert of the new `gymtrack_oauth_clients` row. `503 temporarily_unavailable` means the project URL is missing or invalid (misconfiguration — check `SUPABASE_URL`); `500 server_error` means the request to the Supabase project failed at the transport layer. The response body carries a stable `error_description` and never a raw `TypeError`, URL, or key; the cause chain (cause code, target host, request id) is logged server-side only, so read the service logs rather than the client response. `GET /health` reports `degraded` with a `degradedReason` while the project URL is invalid.
 
 - **`strategy_for_user_invalid` during sign-in** — the browser selected a factor that is not in Clerk's `supportedFirstFactors` for that account. Treat the factor list as the source of truth. In particular, Google-imported accounts can have `email_code` and `oauth_google` but no password; GymTrack must send the first-factor email code instead of submitting a password.
 - **Client-trust code prepared as a first factor, or vice versa** — Clerk exposes both flows as email codes, but they use different methods. Preserve GymTrack's `verificationMode`: first-factor codes use `signIn.emailCode.verifyCode()`, while `needs_client_trust` codes use `signIn.mfa.verifyEmailCode()`.
@@ -195,11 +198,13 @@ MCP service (`services/gymtrack-mcp`):
 ### Manual checks after deploy
 
 1. Hit `GET /.well-known/oauth-authorization-server` and confirm issuer + endpoints are correct.
-2. Start an OAuth flow from a registered client and confirm `/agent-consent` loads with the expected scopes.
-3. On a fresh iOS Safari session, open `/login`, tap "Continue with Google", and confirm the Google consent screen appears. If the page instead shows "Could not start Google sign-in…" or a Clerk error, the app is behaving correctly (no silent no-op) and the Clerk OAuth application / redirect allowlist is missing.
-3. Approve, exchange the code, call `tools/list`, then revoke from `/settings/agents` and verify the same token stops working.
-4. Re-run the three legacy REST curl examples from `apps/gymtrack/README.md` with an existing static key.
-5. In a fresh Safari/WebKit context, verify both a password-enabled account and an account without a password reach the correct code/session state without `strategy_for_user_invalid`.
+2. Hit `GET /health` and confirm `status` is `ok` — a `degraded` status with a `degradedReason` means the project URL is missing or invalid.
+3. POST a dynamic client registration body to `/oauth/register` and confirm `201` with a `client_id` and the echoed `redirect_uris`, and no `client_secret` for a public client.
+4. Start an OAuth flow from a registered client and confirm `/agent-consent` loads with the expected scopes.
+5. On a fresh iOS Safari session, open `/login`, tap "Continue with Google", and confirm the Google consent screen appears. If the page instead shows "Could not start Google sign-in…" or a Clerk error, the app is behaving correctly (no silent no-op) and the Clerk OAuth application / redirect allowlist is missing.
+6. Approve, exchange the code, call `tools/list`, then revoke from `/settings/agents` and verify the same token stops working.
+7. Re-run the three legacy REST curl examples from `apps/gymtrack/README.md` with an existing static key.
+8. In a fresh Safari/WebKit context, verify both a password-enabled account and an account without a password reach the correct code/session state without `strategy_for_user_invalid`.
 
 ### Lockfile-fidelity gate (CI)
 

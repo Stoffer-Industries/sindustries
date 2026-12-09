@@ -1,10 +1,13 @@
-import { supabaseAdminClient } from './supabase.js';
+import { lazySupabaseAdminClient } from './supabase.js';
 
 function iso(value) {
   return value instanceof Date ? value.toISOString() : value;
 }
 
-export function createSupabaseRepo({ client = supabaseAdminClient() } = {}) {
+// The default client is lazy: a misconfigured project URL must degrade the
+// OAuth path (503 temporarily_unavailable), not crash the process at boot.
+export function createSupabaseRepo({ client: providedClient, env = process.env } = {}) {
+  const client = providedClient ?? lazySupabaseAdminClient(env);
   return {
     async getOAuthClient(clientId) {
       const { data, error } = await client
