@@ -18,6 +18,8 @@ vi.mock('../../../apps/gymtrack/server/agentData.js', () => ({
 }));
 
 const { createApp } = await import('../src/app.js');
+const { createSupabaseRepo } = await import('../src/repo.js');
+const { resolveSupabaseProject } = await import('../src/supabase.js');
 
 class FakeRepo {
   constructor() {
@@ -275,10 +277,15 @@ function makeApp(overrides = {}) {
   const repo = overrides.repo ?? new FakeRepo();
   const gymtrackClient = overrides.gymtrackClient ?? {};
   const now = overrides.now ?? (() => new Date('2026-08-03T00:00:00.000Z'));
+  const env = overrides.env ?? {
+    SUPABASE_URL: 'https://project.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key'
+  };
   const app = createApp({
     repo,
     gymtrackClient,
     now,
+    env,
     config: {
       issuer: 'https://mcp.example',
       appUrl: 'https://gymtrack.example',
@@ -1113,5 +1120,162 @@ describe('GymTrack MCP OAuth server', () => {
 
     expect(list.status).toBe(401);
     expect(repo.consents[0].revoked_at).toBe('2026-08-03T00:00:00.000Z');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AC4 regression coverage for POST /oauth/register.
+//
+// The pre-2026-12-07 suite only exercised the stubbed FakeRepo happy path,
+// so the real Supabase insert (the request that actually failed in
+// production) had no coverage at all. These tests pin the real repo path and
+// the new error contract.
+// ---------------------------------------------------------------------------
+
+function makeFakeSupabaseClient() {
+  const inserted = [];
+  const client = {
+    from(table) {
+      return {
+        insert(row) {
+          inserted.push({ table, row });
+          return {
+            select() {
+              return {
+                async single() {
+                  return { data: { ...row }, error: null };
+                }
+              };
+            }
+          };
+        }
+      };
+    }
+  };
+  return { client, inserted };
+}
+
+describe('POST /oauth/register — repo path and error contract', () => {
+  it('registers a dynamic client through the real Supabase repo path (AC4)', async () => {
+    const { client, inserted } = makeFakeSupabaseClient();
+    const { app } = makeApp({ repo: createSupabaseRepo({ client }) });
+
+    const response = await request(app)
+      .post('/oauth/register')
+      .send({
+        redirect_uris: ['http://127.0.0.1:8789/callback'],
+        client_name: 'OpenClaw',
+        token_endpoint_auth_method: 'none',
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code']
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.client_id).toEqual(expect.any(String));
+    expect(response.body.client_id_issued_at).toEqual(expect.any(Number));
+    expect(response.body.redirect_uris).toEqual(['http://127.0.0.1:8789/callback']);
+    expect(response.body).not.toHaveProperty('client_secret');
+
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].table).toBe('gymtrack_oauth_clients');
+    expect(inserted[0].row.client_id).toBe(response.body.client_id);
+    expect(inserted[0].row.client_name).toBe('OpenClaw');
+    expect(inserted[0].row.redirect_uris).toEqual(['http://127.0.0.1:8789/callback']);
+    expect(inserted[0].row.registration_type).toBe('dynamic');
+  });
+
+  it('maps a transport failure to a stable server_error and logs the cause chain', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const cause = Object.assign(new Error('getaddrinfo ENOTFOUND project.supabase.co'), {
+      code: 'ENOTFOUND',
+      hostname: 'project.supabase.co'
+    });
+    const failure = new TypeError('fetch failed');
+    failure.cause = cause;
+    const repo = {
+      async createDynamicOAuthClient() {
+        throw failure;
+      }
+    };
+    const { app } = makeApp({ repo });
+
+    const response = await request(app)
+      .post('/oauth/register')
+      .send({
+        redirect_uris: ['http://127.0.0.1:8789/callback'],
+        client_name: 'OpenClaw'
+      });
+
+    expect(response.status).toBe(500);
+    expect(response.body.error).toBe('server_error');
+    expect(response.body.error_description).not.toContain('fetch failed');
+    expect(response.body.error_description).not.toContain('TypeError');
+    expect(response.body.error_description).not.toContain('supabase.co');
+
+    const logged = consoleError.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(logged).toContain('oauth.register');
+    expect(logged).toContain('ENOTFOUND');
+    expect(logged).toContain('project.supabase.co');
+    consoleError.mockRestore();
+  });
+
+  it('maps a misconfigured project URL to temporarily_unavailable without leaking it', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = {
+      SUPABASE_URL: 'http://127.0.0.1:54321',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key'
+    };
+    const { app } = makeApp({ env, repo: createSupabaseRepo({ env }) });
+
+    const response = await request(app)
+      .post('/oauth/register')
+      .send({
+        redirect_uris: ['http://127.0.0.1:8789/callback'],
+        client_name: 'OpenClaw'
+      });
+
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe('temporarily_unavailable');
+    expect(response.body.error_description).not.toContain('127.0.0.1');
+    expect(response.body.error_description).not.toContain('test-service-role-key');
+    consoleError.mockRestore();
+  });
+
+  it('reports degraded health when the project URL is invalid', async () => {
+    const { app } = makeApp({ env: { SUPABASE_URL: 'not-a-url' } });
+
+    const response = await request(app).get('/health');
+
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe('degraded');
+    expect(response.body.service).toBe('gymtrack-mcp');
+    expect(response.body.degradedReason).toBe('malformed_project_url');
+  });
+});
+
+describe('Supabase project URL contract', () => {
+  it('prefers SUPABASE_URL and accepts VITE_SUPABASE_URL as a documented fallback', () => {
+    const canonical = resolveSupabaseProject({
+      SUPABASE_URL: 'https://canonical.supabase.co',
+      VITE_SUPABASE_URL: 'https://fallback.supabase.co'
+    });
+    expect(canonical.ok).toBe(true);
+    expect(canonical.source).toBe('SUPABASE_URL');
+    expect(canonical.host).toBe('canonical.supabase.co');
+
+    const fallback = resolveSupabaseProject({ VITE_SUPABASE_URL: 'https://fallback.supabase.co' });
+    expect(fallback.ok).toBe(true);
+    expect(fallback.source).toBe('VITE_SUPABASE_URL');
+  });
+
+  it('rejects a missing, malformed, non-https, or loopback project URL', () => {
+    expect(resolveSupabaseProject({}).reason).toBe('missing_project_url');
+    expect(resolveSupabaseProject({ SUPABASE_URL: 'not a url' }).reason).toBe('malformed_project_url');
+    expect(resolveSupabaseProject({ SUPABASE_URL: 'http://project.supabase.co' }).reason).toBe(
+      'project_url_not_https'
+    );
+    expect(resolveSupabaseProject({ SUPABASE_URL: 'https://localhost:54321' }).reason).toBe(
+      'loopback_project_host'
+    );
   });
 });
