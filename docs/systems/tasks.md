@@ -559,6 +559,7 @@ Base path: `/api/v1`
 | `POST` | `/tasks/:id/comments` | Add comment (drift-tolerant) |
 | `GET` | `/tags` | List tags with usage counts |
 | `GET` | `/health` | Database-aware health check — `200` only when Postgres is queryable; `503` with `dependencies.database = unavailable` otherwise |
+| `GET` | `/tasks/stream` | SSE task-change stream — coalesced notifications after committed task mutations; same auth chain as `/tasks`. See [Task change stream](#task-change-stream-sse) |
 
 Both public health surfaces (`/health` and `/api/v1/health`) execute a minimal `SELECT 1` against the primary Postgres dependency, bounded to two seconds. They return `200` with `dependencies.database = ok` only when the query succeeds, and a sanitized `503` with `dependencies.database = unavailable` otherwise. Provider errors and query text stay in service logs, not the response. The consolidated Fly app's machine liveness remains the separate `/__status` supervisor check, so a database outage alerts as a red data-plane health check without restarting an otherwise healthy platform process. Deploy and rollback smoke checks do call the Tasks API `/health`; they intentionally fail while Postgres is unavailable, so an operator must restore the data plane before treating either operation as green.
 
@@ -567,6 +568,68 @@ Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`.
 **Spec drift guard:** ordinary `PATCH /tasks/:id` description changes preserve drift protection and revoke an approved spec row when ACs change. An intentional post-lock revision uses `PATCH { description, resyncSpecChecksum: true }`; only Tom or Quinn may call it, the server computes the new checksum, and description + checksum + audit comment commit in one transaction without revoking approvals. Clients never submit the replacement hash. The Comments endpoint (`POST /tasks/:id/comments`) does **not** apply the drift guard — comments are meta-discussion, not scope changes.
 
 **Cursor pagination:** `GET /tasks` returns a `nextCursor` token. Pass as `cursor=` to page. Default limit: 50.
+
+### Task change stream (SSE)
+
+`GET /api/v1/tasks/stream` (task `a3eaf271`) is the notification channel for the
+Tasks board. It is **not** a data source: HTTP mutations stay the source of
+truth, and a frame only says *which* tasks changed so the client can refresh
+those tasks instead of re-downloading the whole list.
+
+**Auth and route.** The stream sits behind the same `requireAuthenticatedUser`
+chain as the rest of `/api/v1/tasks` — no separate credential, no new auth
+path. It is mounted *before* the task router so `/tasks/stream` is not
+swallowed by `GET /tasks/:id`.
+
+**Frames.** Every frame is an SSE `id:` / `event:` / `data:` triple. The `id`
+is the cursor.
+
+| Event | Data | Meaning |
+|---|---|---|
+| `hello` | `{cursor, serverTime}` | Always the first frame. `cursor` is the current head of the durable cursor. |
+| `task-change` | `{cursor, taskIds[], kinds[], changedAt}` | One or more committed task mutations: the changed task ids, the matching change kinds, and the new head cursor. |
+| `resync` | `{reason, cursor}` | The client cannot catch up incrementally and must reload the full list. `reason` is `cursor_expired` (the cursor is older than the retention window), `pending_overflow` (the per-connection pending map hit its cap) or `lag_timeout` (the client could not keep up within the grace window). |
+| `heartbeat` | `{cursor, ts}` | Keepalive every 15 s. Carries no task ids. |
+
+**Durable cursor — the shared notification mechanism (AC4).** The fan-out
+mechanism is a durable Postgres cursor, not an in-process emitter: the
+append-only `TaskChangeEvent` table (`seq` monotonic BigInt, `taskId`, `kind`,
+`actor`, `changedAt`). Every committed task mutation writes its cursor row
+**inside the mutation's own transaction**, so the cursor can never describe an
+uncommitted change and a committed change can never be missing from it. Each
+API instance runs its own `ChangeHub` tailer over that same table, which is
+what keeps the stream correct when more than one Fly instance is live (a
+production canary deploy runs two) and across restarts.
+
+**Catch-up and reconnect.** A client reconnects with the `Last-Event-ID`
+request header set to the last cursor it saw; the server replays the rows
+after that cursor. A cursor older than the retention window cannot be
+replayed, so the server answers `resync` with reason `cursor_expired` and the
+client reloads the full list. `resync` is also the answer when a client falls
+too far behind, so a slow client degrades into a reload rather than an
+unbounded in-memory queue.
+
+**Per-connection limits (AC2).** At most one frame per
+`TASKS_API_SSE_MIN_INTERVAL_MS` (500 ms); at most
+`TASKS_API_SSE_MAX_IDS_PER_EVENT` (200) task ids per frame; at most
+`TASKS_API_SSE_MAX_PENDING_IDS` (500) distinct ids buffered per connection
+(overflow emits `resync`); a connection that cannot drain within
+`TASKS_API_SSE_LAG_GRACE_MS` (10 s) is closed with `resync`. Concurrent
+streams are capped at `TASKS_API_SSE_MAX_CONNECTIONS` (100) — over the cap the
+endpoint answers `503` with `Retry-After`.
+
+**Env knobs.** Every knob has a default, so there is no new required env var
+and no new deploy-time gate: `TASKS_API_SSE_TICK_MS` (250),
+`TASKS_API_SSE_MIN_INTERVAL_MS` (500), `TASKS_API_SSE_MAX_IDS_PER_EVENT` (200),
+`TASKS_API_SSE_MAX_PENDING_IDS` (500), `TASKS_API_SSE_LAG_GRACE_MS` (10000),
+`TASKS_API_SSE_MAX_CONNECTIONS` (100), `TASKS_API_SSE_RETENTION_MS` (1800000),
+`TASKS_API_SSE_BATCH_SIZE` (500), `TASKS_API_SSE_HEARTBEAT_MS` (15000).
+
+**Edge and proxy.** The response is a stream, so the platform nginx must not
+buffer it. `infra/cloud/platform/nginx.conf.template` routes
+`/api/v1/tasks/stream` (and the provider host's `/tasks-api/api/v1/tasks/stream`
+fallback) with `proxy_buffering off` and a long read timeout. With default
+buffering the frames are held until the buffer fills and the stream looks dead.
 
 ---
 
