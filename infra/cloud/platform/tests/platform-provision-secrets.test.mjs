@@ -400,6 +400,32 @@ describe('buildPlatformSecretPayload', () => {
     );
   });
 
+  it('allows the optional Akahu integration to remain unconfigured', () => {
+    const env = stagingEnv();
+    delete env[SOURCE_NAMES.akahuClientId];
+    delete env[SOURCE_NAMES.akahuClientSecret];
+    delete env[SOURCE_NAMES.akahuRedirectUri];
+
+    const { secrets, missing } = buildPlatformSecretPayload(env);
+    assert.deepEqual(missing, []);
+    assert.equal(
+      secrets.some((secret) => secret.name.startsWith('PLATFORM_BUDGET_API_AKAHU_')),
+      false,
+    );
+  });
+
+  it('rejects partial Akahu configuration', () => {
+    const env = stagingEnv();
+    delete env[SOURCE_NAMES.akahuClientSecret];
+    delete env[SOURCE_NAMES.akahuRedirectUri];
+
+    const { missing } = buildPlatformSecretPayload(env);
+    assert.deepEqual(missing, [
+      SOURCE_NAMES.akahuClientSecret,
+      SOURCE_NAMES.akahuRedirectUri,
+    ]);
+  });
+
   it('sets the schema on each database URL', () => {
     const { secrets } = buildPlatformSecretPayload(stagingEnv());
     const byName = Object.fromEntries(secrets.map((secret) => [secret.name, secret.value]));
