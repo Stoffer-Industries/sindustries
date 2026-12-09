@@ -43,6 +43,7 @@ const prismaMock: any = {
   tag: { findMany: vi.fn(), upsert: vi.fn() },
   taskDependency: { findFirst: vi.fn() },
   featureTaskAnalyticsEvent: { upsert: vi.fn() },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 

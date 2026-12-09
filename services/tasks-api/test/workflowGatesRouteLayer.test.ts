@@ -43,6 +43,7 @@ const prismaMock = {
     findMany: vi.fn(),
     upsert: vi.fn()
   },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 
@@ -769,6 +770,7 @@ describe('explicit workflow handoffs', () => {
     prismaMock.$transaction.mockImplementation(async (fn) => fn({
       task: { update: txTaskUpdate, findFirst: vi.fn().mockResolvedValue(updated) },
       taskApproval: prismaMock.taskApproval, taskComment: prismaMock.taskComment,
+      taskChangeEvent: prismaMock.taskChangeEvent,
       taskTag: prismaMock.taskTag, taskDependency: prismaMock.taskDependency,
       taskAttentionOwner: prismaMock.taskAttentionOwner
     }));
