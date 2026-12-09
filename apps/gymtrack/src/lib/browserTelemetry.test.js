@@ -342,3 +342,56 @@ describe('browserTelemetry — generic error path redaction', () => {
     expect(body.stack).toContain('password=[redacted]');
   });
 });
+
+/**
+ * Relay URL selection (task 6f49fd94).
+ *
+ * The browser telemetry relay moves from the Vercel serverless function to
+ * the Fly-hosted GymTrack MCP service. The target is a build-time variable,
+ * so the client must:
+ *   1. keep posting to the same-origin `/api/telemetry` when the variable is
+ *      unset (local development, preview builds, and the pre-cutover
+ *      production bundle), and
+ *   2. post to the absolute Fly relay URL once it is configured.
+ */
+describe('browserTelemetry — relay URL selection', () => {
+  beforeEach(() => {
+    _resetBrowserTelemetryForTests();
+    vi.resetModules();
+    vi.stubEnv('VITE_TELEMETRY_ENABLED', '1');
+    vi.stubEnv('VITE_TELEMETRY_TOKEN', 'relay-test-token');
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_RELEASE_TAG', 'test-release');
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+  });
+
+  afterEach(() => {
+    _resetBrowserTelemetryForTests();
+    vi.unstubAllEnvs();
+    globalThis.fetch = originalFetch;
+  });
+
+  function report() {
+    reportAuthError({
+      provider: 'clerk',
+      operation: 'signin_identify',
+      errorCode: 'identifier_not_found',
+      status: 'failed'
+    });
+  }
+
+  it('posts to the same-origin relay when VITE_TELEMETRY_RELAY_URL is unset', () => {
+    const fetchSpy = globalThis.fetch;
+    report();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe('/api/telemetry');
+  });
+
+  it('posts to the configured Fly relay when VITE_TELEMETRY_RELAY_URL is set', () => {
+    vi.stubEnv('VITE_TELEMETRY_RELAY_URL', 'https://gymtrack-mcp.fly.dev/api/telemetry');
+    const fetchSpy = globalThis.fetch;
+    report();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://gymtrack-mcp.fly.dev/api/telemetry');
+  });
+});

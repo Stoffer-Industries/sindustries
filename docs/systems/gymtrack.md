@@ -16,10 +16,11 @@
 
 ## What this is
 
-GymTrack is a Supabase-backed workout tracker SPA (`apps/gymtrack`) plus two server-side agent integration surfaces:
+GymTrack is a Supabase-backed workout tracker SPA (`apps/gymtrack`) plus the server-side agent integration surfaces:
 
 1. **OAuth-protected REST agent endpoints** under `/api/agent/*`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/agentApi.js`). The Vercel serverless handlers under `apps/gymtrack/api/agent/*` are the previous host and stay in place until the Fly cutover is evidenced (task `6f49fd94`).
 2. **A dedicated MCP OAuth server** under `services/gymtrack-mcp` that exposes tool discovery and invocation through JSON-RPC, with OAuth 2.1 Authorization Code + PKCE, hashed tokens, refresh-token rotation, and user revocation.
+3. **A browser error telemetry relay** under `POST /api/telemetry`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/telemetryApi.js`). The Vercel serverless adapter (`apps/gymtrack/api/telemetry.js`) is the previous host and stays in place until the Fly cutover is evidenced (task `6f49fd94`).
 
 The browser app remains the user-facing product. The MCP service is a separate machine-facing boundary that uses the same Supabase project and the same per-user data model.
 
@@ -33,6 +34,8 @@ The browser app remains the user-facing product. The MCP service is a separate m
 - `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes, kept in place during the Fly migration (task `6f49fd94`).
 - `services/gymtrack-mcp/src/agentApi.js` — the Fly host for the agent-data routes: bearer parsing, OAuth identity resolution, per-route scope enforcement, and per-IP plus per-identity rate limiting.
 - `apps/gymtrack/server/agentData.js` — shared data access/validation used by both the legacy REST handlers and the new MCP service so behaviour cannot drift silently.
+- `apps/gymtrack/server/telemetryRelay.js` — shared relay semantics (shared-token validation, redaction, size caps, per-token rate limit, Grafana forwarding) used by both the Vercel adapter and the Fly relay, so the browser contract cannot drift between hosts.
+- `services/gymtrack-mcp/src/telemetryApi.js` — the Fly host for `POST /api/telemetry`: per-IP rate limiting in front of the shared relay core.
 - `services/gymtrack-mcp/src/app.js` — Express app exposing OAuth metadata, `/oauth/*`, and `/mcp`.
 - `services/gymtrack-mcp/src/mcpTools.js` — MCP tool registry and per-tool scope enforcement.
 - `services/gymtrack-mcp/src/repo.js` — Supabase-backed repository for OAuth clients, consents, codes, and tokens.
@@ -123,6 +126,12 @@ Production URLs, redirect allowlists, provider steps, and remaining operator che
 
 ### Agent data endpoints on Fly
 
+### Telemetry relay on Fly
+
+The `/api/telemetry` relay is served by the Fly-hosted MCP service. The browser posts to the target named by the build-time `VITE_TELEMETRY_RELAY_URL` and falls back to the same-origin `/api/telemetry` while that variable is unset. The caller is authenticated with the per-deploy shared relay token (`VITE_TELEMETRY_TOKEN` in the bundle, `TELEMETRY_RELAY_TOKEN` server-side), and the payload is re-redacted before it is forwarded to the hosted Grafana tenant with the server-held credential. The relay semantics live in `apps/gymtrack/server/telemetryRelay.js`, which the Vercel adapter also calls, so the two hosts answer the same contract. The Fly route adds a per-IP limit in front of the relay's shared per-token limit (`GYMTRACK_MCP_TELEMETRY_RATE_LIMIT`, default `120` per `GYMTRACK_MCP_TELEMETRY_RATE_WINDOW_MS`, default `60000`).
+
+### Agent data endpoints on Fly
+
 The `/api/agent/planned-workouts`, `/api/agent/history`, and `/api/agent/exercises/:name/progression` routes are served by the Fly-hosted MCP service. Authentication is OAuth-only: the bearer token is resolved through `gymtrack_oauth_tokens` + `gymtrack_oauth_consents` (revocation and expiry checked on every request), and each route enforces its own scope (`workouts:write`, `history:read`, `progression:read`). There is no legacy static `gymtrack_agent_api_keys` path — it was decommissioned in task `1eb6e48c`. Request/response contracts are unchanged from the Vercel handlers, which preserves existing integrations from task `f520c396`. The routes are rate limited per IP before authentication and per authenticated token afterwards.
 
 ---
@@ -183,6 +192,10 @@ MCP service (`services/gymtrack-mcp`):
 - `GYMTRACK_MCP_AGENT_RATE_LIMIT` — per-IP request allowance for the `/api/agent/*` routes, applied before authentication (default `120`).
 - `GYMTRACK_MCP_AGENT_RATE_WINDOW_MS` — window for both agent limits (default `60000`).
 - `GYMTRACK_MCP_AGENT_IDENTITY_RATE_LIMIT` — per-authenticated-token allowance for the `/api/agent/*` routes (default `600`).
+- `GYMTRACK_MCP_TELEMETRY_RATE_LIMIT` — per-IP allowance for `POST /api/telemetry`, applied before the body is read (default `120`).
+- `GYMTRACK_MCP_TELEMETRY_RATE_WINDOW_MS` — window for the telemetry per-IP allowance (default `60000`).
+- `TELEMETRY_RELAY_TOKEN` — the shared relay token the browser presents as a bearer token. Provision it as a Fly secret on `gymtrack-mcp` with the same value as the Vercel project env var, so the two hosts accept the same token.
+- `GRAFANA_CLOUD_OTLP_ENDPOINT` / `GRAFANA_CLOUD_OTLP_HEADERS` — the server-held Grafana credential used to forward a relayed event. Without them the relay answers `204` (intentional no-op) rather than failing the browser.
 
 ### Common failure modes
 

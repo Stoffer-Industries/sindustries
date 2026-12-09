@@ -12,6 +12,7 @@ import {
 } from './supabase.js';
 import { createRateLimit } from './middleware/rateLimit.js';
 import { createAgentApi } from './agentApi.js';
+import { createTelemetryApi } from './telemetryApi.js';
 
 function appendOAuthParams(baseUrl, params) {
   const url = new URL(baseUrl);
@@ -426,6 +427,15 @@ export function createApp({
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
+
+  // GymTrack browser telemetry relay, served from Fly instead of the Vercel
+  // serverless function at apps/gymtrack/api/telemetry.js (task 6f49fd94).
+  // Mounted BEFORE the global JSON body parser on purpose: the relay's own
+  // raw-body cap (32 KB) and its "authenticate first, then read the body"
+  // ordering are part of the trust boundary, and the shared relay core reads
+  // the request stream itself. The CORS handler above already answers the
+  // preflight and restricts the allowed origin to the GymTrack web origin.
+  app.use('/api', createTelemetryApi({ config, env, now }));
 
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: false }));

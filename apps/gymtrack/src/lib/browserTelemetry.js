@@ -37,7 +37,14 @@
 
 const MAX_EVENTS_PER_MINUTE = 5;
 const MAX_PAYLOAD_BYTES = 8 * 1024;
-const RELAY_URL = '/api/telemetry';
+// The relay URL the browser posts to.
+//
+// `VITE_TELEMETRY_RELAY_URL` points the bundle at the Fly-hosted relay
+// (https://gymtrack-mcp.fly.dev/api/telemetry) once the cutover is
+// evidenced (task 6f49fd94). While it is unset the request stays
+// same-origin, which is the Vercel serverless relay — the fallback keeps
+// local development and preview builds working without a build variable.
+const DEFAULT_RELAY_URL = '/api/telemetry';
 const DEDUPE_WINDOW_MS = 60_000;
 
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
@@ -48,6 +55,14 @@ let installed = false;
 let dedupeCounters = new Map();
 let minuteBucketStart = Date.now();
 let minuteCount = 0;
+
+function getRelayUrl() {
+  // Read per call, not at module scope: `vi.stubEnv` patches
+  // `import.meta.env` after the module is imported, so a module-level
+  // constant would freeze the pre-stub value.
+  const configured = (import.meta.env?.VITE_TELEMETRY_RELAY_URL ?? '').trim();
+  return configured || DEFAULT_RELAY_URL;
+}
 
 function getRelayToken() {
   // import.meta.env is Vite's runtime accessor; in vitest it is replaced
@@ -207,7 +222,7 @@ async function sendPayload(payload) {
   if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && document.visibilityState === 'hidden') {
     try {
       const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-      navigator.sendBeacon(RELAY_URL, blob);
+      navigator.sendBeacon(getRelayUrl(), blob);
     } catch {
       // Swallow — the function never throws.
     }
@@ -220,7 +235,7 @@ async function sendPayload(payload) {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 2000);
   try {
-    await fetch(RELAY_URL, {
+    await fetch(getRelayUrl(), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
