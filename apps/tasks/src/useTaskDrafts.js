@@ -95,6 +95,10 @@ export function useTaskDrafts(buildBaseDraft, liveTasks) {
     return task.id in draftsByTaskId;
   }
 
+  // The ids of tasks that carry an unsaved draft. The change stream skips
+  // these: a stream-triggered refresh must never overwrite the user's edit.
+  const dirtyTaskIds = useMemo(() => Object.keys(draftsByTaskId), [draftsByTaskId]);
+
   const hasUnsavedDrafts = useMemo(() => {
     return Object.keys(draftsByTaskId).some((taskId) => {
       const liveTask = liveTaskMap.get(taskId);
@@ -108,6 +112,7 @@ export function useTaskDrafts(buildBaseDraft, liveTasks) {
     storeDraft,
     clearDraft,
     isTaskDirty,
+    dirtyTaskIds,
     hasUnsavedDrafts
   };
 }
