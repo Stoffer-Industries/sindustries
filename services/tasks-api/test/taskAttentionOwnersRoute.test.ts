@@ -57,6 +57,7 @@ const prismaMock = {
   taskComment: {
     create: vi.fn()
   },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 

@@ -23,6 +23,7 @@ const prismaMock = {
   taskDependency: { findFirst: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   taskApproval: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn(), update: vi.fn() },
   approvalSession: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 vi.mock('../src/lib/prisma.ts', () => ({ prisma: prismaMock }));

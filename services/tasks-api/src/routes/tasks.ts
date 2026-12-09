@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { Prisma, TaskPriority } from '../../generated/prisma/index.js';
 import { prisma } from '../lib/prisma.ts';
+import { recordTaskChange } from '../lib/changeCursor.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
 
 import {
@@ -618,6 +619,15 @@ tasksRouter.post('/tasks', async (req, res, next) => {
         }
       }
 
+      // Durable change cursor (task a3eaf271). Written INSIDE the task's own
+      // transaction, so the cursor row and the task commit or roll back
+      // together - a cursor row can never describe an uncommitted change.
+      await recordTaskChange(tx, {
+        taskId: task.id,
+        kind: 'created',
+        actor: req.user.actor
+      });
+
       return task;
     });
 
@@ -931,6 +941,14 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
         }
       }
 
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // update, so the cursor can never describe an uncommitted change.
+      await recordTaskChange(tx, {
+        taskId: id,
+        kind: 'updated',
+        actor: req.user.actor
+      });
+
       return tx.task.findFirst({
         where: { id },
         include: {
@@ -983,12 +1001,22 @@ tasksRouter.post('/tasks/:id/comments', async (req, res, next) => {
     const text = normalizeString(req.body?.text);
     if (!text) return badRequest(res, 'COMMENT_TEXT_REQUIRED', 'text is required');
 
-    const comment = await prisma.taskComment.create({
-      data: {
+    const comment = await prisma.$transaction(async (tx) => {
+      const created = await tx.taskComment.create({
+        data: {
+          taskId: id,
+          author: authenticatedActor,
+          body: text
+        }
+      });
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // comment, so a client can never see a comment that was rolled back.
+      await recordTaskChange(tx, {
         taskId: id,
-        author: authenticatedActor,
-        body: text
-      }
+        kind: 'comment',
+        actor: authenticatedActor
+      });
+      return created;
     });
 
     return res.status(201).json({ data: mapTaskComment(comment) });
@@ -1005,9 +1033,19 @@ tasksRouter.delete('/tasks/:id', async (req, res, next) => {
     const existing = await prisma.task.findFirst({ where: { id, archivedAt: null } });
     if (!existing) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
 
-    const archived = await prisma.task.update({
-      where: { id },
-      data: { archivedAt: new Date() }
+    const archived = await prisma.$transaction(async (tx) => {
+      const updated = await tx.task.update({
+        where: { id },
+        data: { archivedAt: new Date() }
+      });
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // archive, so the cursor can never describe an uncommitted change.
+      await recordTaskChange(tx, {
+        taskId: id,
+        kind: 'archived',
+        actor: req.user.actor
+      });
+      return updated;
     });
 
     return res.status(200).json({ data: { id: archived.id, archivedAt: archived.archivedAt } });

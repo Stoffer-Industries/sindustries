@@ -28,6 +28,7 @@ const prismaMock: any = {
   approvalSession: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
   tag: { findMany: vi.fn(), upsert: vi.fn() },
   featureTaskAnalyticsEvent: { findMany: vi.fn(), upsert: vi.fn() },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 

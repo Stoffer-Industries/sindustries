@@ -53,8 +53,12 @@ export class SseConnection {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private laggingSince: number | null = null;
   private closed = false;
+  /** Called when the connection closes, with the close reason. */
+  onClose: ((reason: string) => void) | undefined;
 
-  constructor(private readonly options: SseConnectionOptions) {}
+  constructor(private readonly options: SseConnectionOptions) {
+    this.onClose = options.onClose;
+  }
 
   get isClosed(): boolean {
     return this.closed;
@@ -110,7 +114,7 @@ export class SseConnection {
       this.flushTimer = null;
     }
     this.pending.clear();
-    this.options.onClose?.(reason);
+    this.onClose?.(reason);
   }
 
   /**

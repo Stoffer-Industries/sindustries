@@ -25,6 +25,7 @@ const prismaMock = {
     upsert: vi.fn(),
     update: vi.fn()
   },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn()
 };
 
