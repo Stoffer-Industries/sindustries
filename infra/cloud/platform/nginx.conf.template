@@ -111,6 +111,24 @@ http {
             proxy_set_header Host $host;
         }
 
+        # SSE task change stream (task a3eaf271). The upstream emits frames as
+        # they are produced, so nginx must not buffer the response body and
+        # must not time the connection out between heartbeats. Buffering is
+        # off for this path only - every other tasks-api route keeps the
+        # default buffering behaviour.
+        location = /api/v1/tasks/stream {
+            proxy_pass http://tasks_api;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Connection "";
+            proxy_buffering off;
+            proxy_cache off;
+            proxy_read_timeout 3600s;
+        }
+
         location / {
             proxy_pass http://tasks_api;
             proxy_http_version 1.1;
@@ -190,6 +208,25 @@ http {
 
         location = /tasks-api {
             return 308 /tasks-api/;
+        }
+
+        # SSE task change stream (task a3eaf271) on the provider host's
+        # path-prefix fallback. The rewrite strips the /tasks-api/ prefix so
+        # the upstream sees the same URI as the stable hostname route; an
+        # exact-match location cannot use a trailing-slash proxy_pass
+        # because nginx would replace the whole matched URI with "/".
+        location = /tasks-api/api/v1/tasks/stream {
+            rewrite ^/tasks-api/(.*)$ /$1 break;
+            proxy_pass http://tasks_api;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Connection "";
+            proxy_buffering off;
+            proxy_cache off;
+            proxy_read_timeout 3600s;
         }
 
         location /tasks-api/ {
