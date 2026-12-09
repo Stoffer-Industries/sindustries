@@ -644,11 +644,13 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     const existing = await prisma.task.findFirst({
       where: { id, archivedAt: null },
       include: {
+        tags: { include: { tag: true } },
         attentionOwners: { orderBy: { position: 'asc' } },
         // The status-transition guard reads the task's approval rows to
         // decide whether `doing → acceptance` and `acceptance → done` are
         // legal. Task `fb5c4e40` AC1.
-        approvals: true
+        approvals: true,
+        ...dependencyInclude
       }
     });
     if (!existing) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
@@ -767,9 +769,11 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
           transitionError.message
         );
       }
-      updates.status = req.body.status;
-      updates.statusChangedAt = new Date();
-      updates.completedAt = req.body.status === 'done' ? new Date() : null;
+      if (req.body.status !== existing.status) {
+        updates.status = req.body.status;
+        updates.statusChangedAt = new Date();
+        updates.completedAt = req.body.status === 'done' ? new Date() : null;
+      }
     }
 
     if (req.body?.dueAt !== undefined) {
@@ -812,7 +816,11 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     if (req.body?.tags !== undefined) {
       const tags = normalizeTags(req.body.tags);
       if (!tags) return badRequest(res, 'INVALID_TAGS', 'tags must be an array of strings');
-      tagRecords = await connectTags(tags);
+      const currentTags = (existing.tags ?? []).map(({ tag }) => tag.name).sort();
+      const nextTags = [...tags].sort();
+      if (JSON.stringify(currentTags) !== JSON.stringify(nextTags)) {
+        tagRecords = await connectTags(tags);
+      }
     }
 
     // Attention-owner replacement. `attentionOwners` is a full-replacement
@@ -852,13 +860,40 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
       attentionOwnersUpdate = existing.attentionOwners.slice(1).map((row) => row.owner);
     }
 
-    const shouldPersistAttentionOwners = attentionOwnersUpdate !== null;
+    const currentAttentionOwners = (existing.attentionOwners ?? []).map(({ owner }) => owner);
+    const shouldPersistAttentionOwners = attentionOwnersUpdate !== null
+      && (
+        attentionOwnersUpdate.length !== currentAttentionOwners.length
+        || attentionOwnersUpdate.some((owner, index) => owner !== currentAttentionOwners[index])
+      );
+    const currentDependsOnIds = (existing.dependencies ?? []).map(({ dependsOn }) => dependsOn.id).sort();
+    const nextDependsOnIds = hasDependencyUpdate ? [...dependsOnIds].sort() : [];
+    const shouldPersistDependencies = hasDependencyUpdate
+      && JSON.stringify(currentDependsOnIds) !== JSON.stringify(nextDependsOnIds);
+    const shouldPersistTags = hasTagUpdate && tagRecords !== null;
+    const scalarValueChanged = (key, value) => {
+      const current = existing[key];
+      if (current instanceof Date && value instanceof Date) {
+        return current.getTime() !== value.getTime();
+      }
+      return current !== value;
+    };
+    const shouldUpdateTask = Object.entries(updates).some(([key, value]) => scalarValueChanged(key, value));
+    const shouldRecordTaskChange = shouldUpdateTask
+      || shouldPersistTags
+      || shouldPersistDependencies
+      || shouldPersistAttentionOwners
+      || specApprovalRevocationRequired
+      || resyncSpecChecksum
+      || attentionOwnersCollapsed.length > 0;
 
     const task = await prisma.$transaction(async (tx) => {
-      await tx.task.update({
-        where: { id },
-        data: updates
-      });
+      if (shouldUpdateTask) {
+        await tx.task.update({
+          where: { id },
+          data: updates
+        });
+      }
 
       if (specApprovalRevocationRequired) {
         const specApproval = await tx.taskApproval.findUnique({
@@ -889,7 +924,7 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
         });
       }
 
-      if (hasTagUpdate) {
+      if (shouldPersistTags) {
         await tx.taskTag.deleteMany({ where: { taskId: id } });
         if (tagRecords.length > 0) {
           await tx.taskTag.createMany({
@@ -899,7 +934,7 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
         }
       }
 
-      if (hasDependencyUpdate) {
+      if (shouldPersistDependencies) {
         await tx.taskDependency.deleteMany({ where: { taskId: id } });
         if (dependsOnIds.length > 0) {
           await tx.taskDependency.createMany({
@@ -943,11 +978,13 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
 
       // Durable change cursor (task a3eaf271) - same transaction as the
       // update, so the cursor can never describe an uncommitted change.
-      await recordTaskChange(tx, {
-        taskId: id,
-        kind: 'updated',
-        actor: req.user.actor
-      });
+      if (shouldRecordTaskChange) {
+        await recordTaskChange(tx, {
+          taskId: id,
+          kind: 'updated',
+          actor: req.user.actor
+        });
+      }
 
       return tx.task.findFirst({
         where: { id },
