@@ -144,7 +144,7 @@ Tasks is hosted on Fly at `https://tasks-api.sindustries.co.nz/api/v1`. The loca
 
 **Action boundary:** run the incident skill’s bounded queue read and lifecycle procedure. This unit alone owns incident queue output and Tom escalation; infrastructure findings remain Lox-owned. Preserve UNVERIFIED/exit-3 results and stop the unit on read failure.
 
-**Output contract:** routine empty/no-op is silent. Active findings always emit Incident queue: <actionable> actionable, <monitored> monitored.; actionable findings also emit waiting count and severity-marked top unblock. UNVERIFIED includes its banner/path and is never clean. This unit alone owns incident queue output and Tom escalation.
+**Output contract:** routine empty/no-op is silent. Active findings always emit Incident queue: <actionable> actionable, <monitored> monitored. Report a separate count and severity-marked top unblock only for entries with `needsTom: true`; high/critical entries can remain actionable for the owning agent without implying that Tom has an action. If actionable entries have `needsTom: false`, report them as agent-owned and use a Top agent unblock line only when there is no Tom unblock. UNVERIFIED includes its banner/path and is never clean. This unit alone owns incident queue output and Tom escalation.
 
 **Stop condition:** one bounded queue read and at most one validated state mutation/escalation; no incident loop.
 

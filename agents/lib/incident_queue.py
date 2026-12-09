@@ -14,8 +14,9 @@ Usage::
 The text output is exactly what workspace ``HEARTBEAT.md`` asks for:
 
     Incident queue: 16 actionable, 12 monitored.
-    16 incident(s) waiting on you.
-    🔴 Top unblock: <what it is and what Tom has to do>
+    15 incident(s) require Tom action.
+    🔴 Top Tom unblock: <what it is and what Tom has to do>
+    1 agent-owned incident(s) remain actionable.
 
 If a state file exists but cannot be read or parsed, the queue is not a verified
 snapshot. A registry that fails to load yields no records exactly as a registry
@@ -25,8 +26,8 @@ UNVERIFIED, while still reporting the counts it did compute and the top
 unblock it did find:
 
     Incident queue: 1 actionable, 0 monitored — UNVERIFIED.
-    1 incident(s) waiting on you.
-    🔴 Top unblock: disk-critical (lox) — Disk usage 97 percent
+    1 incident(s) require Tom action.
+    🔴 Top Tom unblock: disk-critical (lox) — Disk usage 97 percent
     ⚠️ 1 state file(s) could not be read, so these counts exclude whatever is in them:
        brain/state/quinn-ops-state.json — OSError: [Errno 11] Resource deadlock avoided
        Materialise the file and re-run (macOS/iCloud): brctl download <path>
@@ -219,11 +220,10 @@ def render_text(queue: dict[str, Any], *, verbose: bool = False) -> str:
     """Render the heartbeat queue summary lines.
 
     An unverified registry is an *addition* to the summary, not a replacement
-    for it: the records that did load still get their counts, their
-    "waiting on you" line and their top unblock. Dropping those lines when one
-    file failed to read would hide the very incident the queue exists to
-    surface — a partially-readable registry must never silently swallow the
-    top unblock.
+    for it: the records that did load still get their counts, any Tom-action
+    line, and their relevant top unblock. Dropping those lines when one file
+    failed to read would hide the very incident the queue exists to surface —
+    a partially-readable registry must never silently swallow the top unblock.
     """
     counts = queue["counts"]
     actionable = counts["actionable"]
@@ -241,11 +241,19 @@ def render_text(queue: dict[str, Any], *, verbose: bool = False) -> str:
     else:
         lines = [f"Incident queue: {actionable} actionable, {monitored} monitored."]
 
-    if actionable:
-        lines.append(f"{actionable} incident(s) waiting on you.")
-        top = queue["actionable"][0]
+    tom_actionable = [entry for entry in queue["actionable"] if entry.get("needsTom")]
+    agent_actionable = [entry for entry in queue["actionable"] if not entry.get("needsTom")]
+    if tom_actionable:
+        lines.append(f"{len(tom_actionable)} incident(s) require Tom action.")
+        top = tom_actionable[0]
         emoji = SEVERITY_EMOJI.get(top.get("severity"), "🔵")
-        lines.append(f"{emoji} Top unblock: {top['summary']}")
+        lines.append(f"{emoji} Top Tom unblock: {top['summary']}")
+    if agent_actionable:
+        lines.append(f"{len(agent_actionable)} agent-owned incident(s) remain actionable.")
+        if not tom_actionable:
+            top = agent_actionable[0]
+            emoji = SEVERITY_EMOJI.get(top.get("severity"), "🔵")
+            lines.append(f"{emoji} Top agent unblock: {top['summary']}")
     if verbose:
         for entry in queue["actionable"]:
             lines.append(
