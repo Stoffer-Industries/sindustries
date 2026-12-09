@@ -60,5 +60,45 @@ export const TELEMETRY_E2E_COMMIT_SHA = resolveTelemetryE2eCommitSha(
  */
 export const TELEMETRY_E2E_RELAY_TOKEN = 'e2e-relay-token';
 
+/**
+ * The relay URL the browser build under test must target.
+ *
+ * `VITE_TELEMETRY_RELAY_URL` is the production cutover variable: once the
+ * browser telemetry relay moves to Fly, the browser posts to the Fly origin
+ * instead of the same-origin `/api/telemetry`. This suite points that
+ * variable at a **path on the local dev server**, so the assertion in
+ * `telemetry-real-app.spec.ts` can prove the browser honours the variable
+ * (and does not fall back to a hard-coded same-origin path) while every
+ * request is still intercepted by Playwright and never leaves the machine.
+ *
+ * The value is interpolated into the dev-server command in
+ * `playwright.real-app.config.ts`, so it is validated against a strict
+ * allow-list shape rather than sanitised: only an http URL on the local
+ * dev-server host with a shell-safe path is accepted. A typo or an
+ * injection attempt is a configuration error and fails the suite before the
+ * server starts.
+ */
+const LOCAL_RELAY_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost):5179\//;
+const SHELL_SAFE_PATH = /^[A-Za-z0-9._:\/-]+$/;
+
+const DEFAULT_E2E_RELAY_URL = 'http://127.0.0.1:5179/fly-relay/api/telemetry';
+
+export function resolveTelemetryE2eRelayUrl(raw: string | undefined): string {
+  const value = (raw ?? '').trim();
+  if (value === '') return DEFAULT_E2E_RELAY_URL;
+  if (!LOCAL_RELAY_ORIGIN.test(value) || !SHELL_SAFE_PATH.test(value)) {
+    throw new Error(
+      'GT_TELEMETRY_E2E_RELAY_URL must be an http URL on the local dev server ' +
+        '(127.0.0.1:5179 or localhost:5179) with a shell-safe path; got ' +
+        JSON.stringify(value.slice(0, 80)),
+    );
+  }
+  return value;
+}
+
+export const TELEMETRY_E2E_RELAY_URL = resolveTelemetryE2eRelayUrl(
+  process.env.GT_TELEMETRY_E2E_RELAY_URL
+);
+
 /** Opt-in gate for the whole suite. */
 export const TELEMETRY_E2E_ENABLED = process.env.GT_TELEMETRY_E2E === '1';

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { TELEMETRY_E2E_COMMIT_SHA } from './telemetry-env';
+import { TELEMETRY_E2E_COMMIT_SHA, TELEMETRY_E2E_RELAY_URL } from './telemetry-env';
 
 /**
  * Real-application telemetry resilience (task `8c3aa401`).
@@ -75,6 +75,8 @@ type RelayEvent = {
 type BoundaryState = {
   /** Every payload the browser sent to the relay, captured before the abort. */
   relayPayloads: RelayEvent[];
+  /** Every URL the browser addressed for the relay, captured before the abort. */
+  relayUrls: string[];
   /** How many relay requests were aborted (the relay was unreachable). */
   relayAborted: number;
   /** Requests that reached the provider host without a matching stub. */
@@ -207,6 +209,7 @@ async function installBoundary(
 ): Promise<BoundaryState> {
   const state: BoundaryState = {
     relayPayloads: [],
+    relayUrls: [],
     relayAborted: 0,
     unstubbed: [],
     hosts: new Set<string>(),
@@ -238,6 +241,7 @@ async function installBoundary(
   // abort so the assertions can prove the browser sent the safe event.
   await page.route(RELAY_GLOB, async (route) => {
     const request = route.request();
+    state.relayUrls.push(request.url());
     try {
       state.relayPayloads.push(request.postDataJSON() as RelayEvent);
     } catch {
@@ -474,5 +478,54 @@ test('AC3: a real routed navigation and page render completes normally in the ap
   // No uncaught exception anywhere in the run.
   expect(state.pageErrors, 'the page raised an uncaught exception').toEqual([]);
 
+  expectNoEscapedNetwork(state);
+});
+
+/* ------------------------------------------------------------------ *
+ * AC4 — the browser targets the configured relay URL
+ * ------------------------------------------------------------------ */
+
+test('AC4: the browser sends telemetry to the configured relay URL, not the same-origin default', async ({
+  page
+}) => {
+  // The Fly cutover changes exactly one thing on the client: the browser
+  // must post to `VITE_TELEMETRY_RELAY_URL` (the Fly origin in production)
+  // instead of the same-origin `/api/telemetry` it falls back to while the
+  // variable is unset.
+  //
+  // This case is what proves that. The dev server was started with
+  // `VITE_TELEMETRY_RELAY_URL` pointing at a **non-default path** on the
+  // local dev server, so a client that ignored the variable and fell back
+  // to the same-origin default would be visible here: it would address
+  // `/api/telemetry` instead of the configured path.
+  const state = await installBoundary(page);
+
+  await page.goto('/login');
+  await expect(page.getByTestId('login-form')).toBeVisible();
+
+  await page.getByTestId('login-email').fill(SYNTHETIC_EMAIL);
+  await page.getByTestId('login-password').fill(WRONG_PASSWORD);
+  await page.getByTestId('login-submit').click();
+
+  await expect(page.getByTestId('login-error')).toBeVisible();
+
+  // The relay was reached — so the URL below was actually used.
+  await expect.poll(() => state.relayAborted, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(state.relayUrls.length).toBeGreaterThan(0);
+
+  // Every relay request went to the configured URL.
+  for (const url of state.relayUrls) {
+    expect(
+      url.startsWith(TELEMETRY_E2E_RELAY_URL),
+      `the browser addressed ${url}, not the configured relay URL ${TELEMETRY_E2E_RELAY_URL}`
+    ).toBe(true);
+  }
+
+  // And it did NOT fall back to the same-origin default. This is the
+  // assertion that distinguishes "honours the build variable" from "still
+  // posts to /api/telemetry on whatever host it happens to be served from".
+  expect(state.relayUrls.some((url) => url.endsWith(':5179/api/telemetry'))).toBe(false);
+
+  expect(state.pageErrors, 'the page raised an uncaught exception').toEqual([]);
   expectNoEscapedNetwork(state);
 });
