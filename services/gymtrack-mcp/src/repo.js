@@ -1,4 +1,4 @@
-import { lazySupabaseAdminClient } from './supabase.js';
+import { createSupabaseUserClient, lazySupabaseAdminClient } from './supabase.js';
 
 function iso(value) {
   return value instanceof Date ? value.toISOString() : value;
@@ -6,9 +6,41 @@ function iso(value) {
 
 // The default client is lazy: a misconfigured project URL must degrade the
 // OAuth path (503 temporarily_unavailable), not crash the process at boot.
-export function createSupabaseRepo({ client: providedClient, env = process.env } = {}) {
+export function createSupabaseRepo({
+  client: providedClient,
+  env = process.env,
+  userClientFactory
+} = {}) {
   const client = providedClient ?? lazySupabaseAdminClient(env);
+  // The user client is request-scoped: one client per caller, carrying that
+  // caller's own bearer token. Never the service-role client — that bypasses
+  // RLS and would resolve no row.
+  const createUserClient = userClientFactory ?? ((accessToken) => createSupabaseUserClient(accessToken, env));
   return {
+    /**
+     * Resolve the caller to their `public.profiles` row.
+     *
+     * The read is USER-scoped: it runs with the caller's own bearer token, so
+     * `profiles_self_select` (`auth.jwt() ->> 'sub' = clerk_user_id`) returns
+     * exactly the caller's row. No JWT is decoded here and no `sub` claim is
+     * trusted in this service — Postgres owns the identity mapping.
+     *
+     * Returns `{ userId, clerkUserId }` or `null` when the caller has no
+     * profile row. A caller whose profile has no Clerk subject yet resolves to
+     * `{ userId, clerkUserId: null }` — the OAuth rows require both columns.
+     */
+    async resolveCallerProfile(accessToken) {
+      const userClient = createUserClient(accessToken);
+      const { data, error } = await userClient
+        .from('profiles')
+        .select('id, clerk_user_id')
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return { userId: data.id ?? null, clerkUserId: data.clerk_user_id ?? null };
+    },
+
     async getOAuthClient(clientId) {
       const { data, error } = await client
         .from('gymtrack_oauth_clients')
@@ -52,7 +84,7 @@ export function createSupabaseRepo({ client: providedClient, env = process.env }
       return data;
     },
 
-    async upsertConsent({ userId, clientId, scope, grantedAt }) {
+    async upsertConsent({ userId, clerkUserId, clientId, scope, grantedAt }) {
       const { data: existing, error: existingError } = await client
         .from('gymtrack_oauth_consents')
         .select('*')
@@ -63,12 +95,19 @@ export function createSupabaseRepo({ client: providedClient, env = process.env }
       if (existingError) throw existingError;
 
       if (existing) {
+        // A consent written before the Clerk repair has no clerk_user_id.
+        // Backfill it here so the row is repaired on the next consent.
+        const patch = {
+          scope,
+          granted_at: iso(grantedAt)
+        };
+        if (!existing.clerk_user_id && clerkUserId) {
+          patch.clerk_user_id = clerkUserId;
+        }
+
         const { data, error } = await client
           .from('gymtrack_oauth_consents')
-          .update({
-            scope,
-            granted_at: iso(grantedAt)
-          })
+          .update(patch)
           .eq('id', existing.id)
           .select()
           .single();
@@ -80,6 +119,7 @@ export function createSupabaseRepo({ client: providedClient, env = process.env }
         .from('gymtrack_oauth_consents')
         .insert({
           user_id: userId,
+          clerk_user_id: clerkUserId ?? null,
           client_id: clientId,
           scope,
           granted_at: iso(grantedAt)
@@ -96,6 +136,7 @@ export function createSupabaseRepo({ client: providedClient, env = process.env }
         .insert({
           consent_id: record.consentId,
           user_id: record.userId,
+          clerk_user_id: record.clerkUserId ?? null,
           client_id: record.clientId,
           code_hash: record.codeHash,
           redirect_uri: record.redirectUri,
@@ -127,6 +168,7 @@ export function createSupabaseRepo({ client: providedClient, env = process.env }
         .insert({
           consent_id: record.consentId,
           user_id: record.userId,
+          clerk_user_id: record.clerkUserId ?? null,
           client_id: record.clientId,
           scope: record.scope,
           family_id: record.familyId,

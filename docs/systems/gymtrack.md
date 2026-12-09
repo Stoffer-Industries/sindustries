@@ -175,6 +175,7 @@ SPA (`apps/gymtrack`):
 MCP service (`services/gymtrack-mcp`):
 - `SUPABASE_URL` — canonical server-side project URL. Must be an absolute `https:` URL with a non-loopback host; the service validates it at startup and degrades to `503 temporarily_unavailable` on the affected OAuth paths if it is invalid.
 - `SUPABASE_SERVICE_ROLE_KEY`
+- `SUPABASE_ANON_KEY` — the project's publishable/anon key. Used only for the user-scoped read that resolves the caller to their `public.profiles` row; RLS is the gate, so the anon key is safe in a server process. The service-role key stays the only key that may write. Without it, `/oauth/authorize/decision` degrades to `503 temporarily_unavailable`.
 - `GYMTRACK_MCP_ISSUER`
 - `GYMTRACK_APP_URL`
 - `GYMTRACK_WEB_ORIGIN`
@@ -188,6 +189,7 @@ MCP service (`services/gymtrack-mcp`):
 - **Client-trust code prepared as a first factor, or vice versa** — Clerk exposes both flows as email codes, but they use different methods. Preserve GymTrack's `verificationMode`: first-factor codes use `signIn.emailCode.verifyCode()`, while `needs_client_trust` codes use `signIn.mfa.verifyEmailCode()`.
 - **Legacy `*.vercel.app` login errors on Safari** — production auth must begin at `https://gymtrack.sindustries.co.nz`. The legacy hostname redirects there before Clerk loads so Clerk uses its direct first-party Frontend API rather than deriving an unavailable `/__clerk` proxy.
 - **MCP client redirect URI mismatch** — `/oauth/authorize` returns `invalid_client` / `redirect_uri is not registered`. Fix the row in `gymtrack_oauth_clients` (or add the right client metadata before rollout).
+- **`/oauth/authorize/decision` returns `400 invalid_request` with "This session is not linked to a GymTrack profile."** — the caller's session is valid, but the user-scoped read of `public.profiles` returned no row, so the service cannot write the OAuth consent row (both `user_id` and `clerk_user_id` are NOT NULL). The caller's GymTrack profile must exist and carry a Clerk subject. The same response with "This session has no linked GymTrack identity." means the profile row exists but its `clerk_user_id` is still null (a pre-cutover account that has not signed in since the Clerk migration).
 - **Consent appears revoked but a client still holds a token** — expected: the client may still possess the old plaintext token, but MCP requests fail because the service checks `consent.revoked_at` at request time.
 - **Refresh-token replay** — the family is revoked. The user must reconnect the client through the browser flow.
 - **Missing service-role key** — both legacy REST and MCP OAuth server fail closed; they do not fall back to browser anon auth for server-side routes.

@@ -260,9 +260,17 @@ function redactForServerLog(message, max = LOG_ERROR_MAX) {
 const UPSTREAM_UNAVAILABLE_DESCRIPTION =
   'The authorization server is temporarily unavailable. Please retry.';
 const UPSTREAM_ERROR_DESCRIPTION = 'The authorization server could not complete the request.';
+// Stable, non-identifying descriptions for a caller that cannot be resolved
+// to a GymTrack identity. They never carry a subject, a row, or a key.
+const NO_PROFILE_DESCRIPTION = 'This session is not linked to a GymTrack profile.';
+const NO_CLERK_IDENTITY_DESCRIPTION = 'This session has no linked GymTrack identity.';
 
 function isSupabaseConfigError(error) {
   return error instanceof SupabaseConfigError || error?.name === 'SupabaseConfigError';
+}
+
+function isSupabaseUserClientError(error) {
+  return error?.name === 'SupabaseUserClientError';
 }
 
 // undici wraps transport failures as `TypeError: fetch failed` and keeps the
@@ -557,6 +565,18 @@ export function createApp({
         return oauthJsonError(res, 401, 'access_denied', 'User session is not valid.');
       }
 
+      // Resolve the caller to their GymTrack profile row with a USER-scoped
+      // read (the caller's own bearer token, RLS enforced). The service never
+      // decodes the token and never trusts a `sub` claim — Postgres owns the
+      // `profiles.id` <-> `clerk_user_id` mapping.
+      const profile = await repo.resolveCallerProfile(bearer);
+      if (!profile?.userId) {
+        return oauthJsonError(res, 400, 'invalid_request', NO_PROFILE_DESCRIPTION);
+      }
+      if (!profile.clerkUserId) {
+        return oauthJsonError(res, 400, 'invalid_request', NO_CLERK_IDENTITY_DESCRIPTION);
+      }
+
       const requestError = validateAuthorizeRequest({
         ...req.body,
         response_type: 'code'
@@ -581,7 +601,8 @@ export function createApp({
       }
 
       const consent = await repo.upsertConsent({
-        userId: user.id,
+        userId: profile.userId,
+        clerkUserId: profile.clerkUserId,
         clientId: req.body.client_id,
         scope: normalizedScope.scope,
         grantedAt: now()
@@ -590,7 +611,8 @@ export function createApp({
       const code = randomToken(24);
       await repo.createAuthorizationCode({
         consentId: consent.id,
-        userId: user.id,
+        userId: profile.userId,
+        clerkUserId: profile.clerkUserId,
         clientId: req.body.client_id,
         codeHash: sha256Hex(code),
         redirectUri: req.body.redirect_uri,
@@ -607,6 +629,10 @@ export function createApp({
         })
       });
     } catch (error) {
+      logUpstreamFailure('oauth.authorize.decision', error, req.requestId);
+      if (isSupabaseConfigError(error) || isSupabaseUserClientError(error)) {
+        return oauthJsonError(res, 503, 'temporarily_unavailable', UPSTREAM_UNAVAILABLE_DESCRIPTION);
+      }
       return oauthJsonError(res, 500, 'server_error', redactErrorForResponse(error.message));
     }
   });
@@ -659,9 +685,21 @@ export function createApp({
 
         const accessToken = randomToken(32);
         const refreshToken = randomToken(32);
+        // The consumed authorization-code row carries the Clerk subject; the
+        // consent row is the fallback for a code written before the repair.
+        const clerkUserId = codeRow.clerk_user_id ?? consent.clerk_user_id ?? null;
+        if (!clerkUserId) {
+          return oauthJsonError(
+            res,
+            400,
+            'invalid_grant',
+            'The authorization code is not linked to a GymTrack identity.'
+          );
+        }
         await repo.createToken({
           consentId: consent.id,
-          userId: consent.user_id,
+          userId: codeRow.user_id ?? consent.user_id,
+          clerkUserId,
           clientId: consent.client_id,
           scope: consent.scope,
           familyId: randomUUID(),

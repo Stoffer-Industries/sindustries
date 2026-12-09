@@ -76,6 +76,79 @@ export function resolveSupabaseProject(env = process.env) {
   return { ok: true, reason: null, source, url: parsed.toString(), host: parsed.hostname };
 }
 
+/**
+ * The anon (publishable) key is public by design. It is safe in a server
+ * process precisely because RLS is in force: a request made with the anon key
+ * only ever sees the rows the caller's own JWT is entitled to.
+ *
+ * The MCP service needs it for USER-scoped reads (see
+ * `createSupabaseUserClient`). The service-role key stays the only key that
+ * may write.
+ */
+export const SUPABASE_ANON_KEY_ENV = 'SUPABASE_ANON_KEY';
+
+/**
+ * Raised when a USER-scoped client cannot be built: the anon key is missing,
+ * the caller did not present a token, or the project URL is invalid. The
+ * `reason` is a stable, non-sensitive code — never a URL, never a key.
+ */
+export class SupabaseUserClientError extends Error {
+  constructor(reason) {
+    super('GymTrack MCP: the user-scoped Supabase client could not be created.');
+    this.name = 'SupabaseUserClientError';
+    this.code = 'supabase_user_client_invalid';
+    this.reason = reason;
+  }
+}
+
+/**
+ * Resolve the project anon key.
+ *
+ * Returns `{ ok: true, key }` or `{ ok: false, reason }` where `reason` is
+ * `missing_anon_key`.
+ */
+export function resolveSupabaseAnonKey(env = process.env) {
+  const raw = env?.[SUPABASE_ANON_KEY_ENV];
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { ok: false, reason: 'missing_anon_key', key: null };
+  }
+  return { ok: true, reason: null, key: raw.trim() };
+}
+
+/**
+ * A request-scoped, USER-scoped Supabase client: the anon key plus the
+ * caller's own bearer token.
+ *
+ * The client carries the caller's `Authorization` header on every request, so
+ * PostgREST evaluates RLS as the caller. `profiles_self_select` is
+ * `using ((select auth.jwt() ->> 'sub') = clerk_user_id)`, so the read returns
+ * exactly the caller's own profile row and nothing else — Postgres enforces
+ * the identity mapping, not this service.
+ *
+ * The service-role client must never be used for this read: it bypasses RLS,
+ * so `auth.jwt()` is null and no row resolves.
+ */
+export function createSupabaseUserClient(accessToken, env = process.env) {
+  const project = resolveSupabaseProject(env);
+  if (!project.ok) {
+    throw new SupabaseConfigError(project.reason);
+  }
+
+  const anon = resolveSupabaseAnonKey(env);
+  if (!anon.ok) {
+    throw new SupabaseUserClientError(anon.reason);
+  }
+
+  if (typeof accessToken !== 'string' || accessToken.trim() === '') {
+    throw new SupabaseUserClientError('missing_access_token');
+  }
+
+  return createClient(project.url, anon.key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    accessToken: async () => accessToken
+  });
+}
+
 export function createSupabaseAdminClient(env = process.env) {
   const project = resolveSupabaseProject(env);
   if (!project.ok) {

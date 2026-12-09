@@ -35,7 +35,14 @@ class FakeRepo {
         redirect_uris: ['http://127.0.0.1:8789/callback']
       }
     ];
-    this.users = new Map([['supabase-user-token', { id: 'user-1', email: 'rowan@example.com' }]]);
+    this.users = new Map([
+      ['supabase-user-token', { id: 'user-1', email: 'rowan@example.com' }],
+      ['token-without-profile', { id: 'user-2', email: 'legacy@example.com' }]
+    ]);
+    // The caller's GymTrack profile row, resolved by a user-scoped read.
+    this.profiles = new Map([
+      ['supabase-user-token', { userId: 'user-1', clerkUserId: 'user_2clerkSubject' }]
+    ]);
     this.consents = [];
     this.codes = [];
     this.tokens = [];
@@ -68,7 +75,7 @@ class FakeRepo {
     return this.consents.find((consent) => consent.id === consentId) ?? null;
   }
 
-  async upsertConsent({ userId, clientId, scope, grantedAt }) {
+  async upsertConsent({ userId, clerkUserId, clientId, scope, grantedAt }) {
     let consent = this.consents.find(
       (row) => row.user_id === userId && row.client_id === clientId && row.revoked_at == null
     );
@@ -76,6 +83,7 @@ class FakeRepo {
       consent = {
         id: `consent-${this.consents.length + 1}`,
         user_id: userId,
+        clerk_user_id: clerkUserId ?? null,
         client_id: clientId,
         scope,
         granted_at: grantedAt.toISOString(),
@@ -86,8 +94,14 @@ class FakeRepo {
     } else {
       consent.scope = scope;
       consent.granted_at = grantedAt.toISOString();
+      // A consent written before the Clerk repair is repaired on the next consent.
+      if (!consent.clerk_user_id && clerkUserId) consent.clerk_user_id = clerkUserId;
     }
     return structuredClone(consent);
+  }
+
+  async resolveCallerProfile(accessToken) {
+    return this.profiles.get(accessToken) ?? null;
   }
 
   async createAuthorizationCode(record) {
@@ -95,6 +109,7 @@ class FakeRepo {
       id: `code-${this.codes.length + 1}`,
       consent_id: record.consentId,
       user_id: record.userId,
+      clerk_user_id: record.clerkUserId ?? null,
       client_id: record.clientId,
       code_hash: record.codeHash,
       redirect_uri: record.redirectUri,
@@ -130,6 +145,7 @@ class FakeRepo {
       id: `token-${this.tokens.length + 1}`,
       consent_id: record.consentId,
       user_id: record.userId,
+      clerk_user_id: record.clerkUserId ?? null,
       client_id: record.clientId,
       scope: record.scope,
       family_id: record.familyId,
@@ -208,6 +224,7 @@ class FakeRepo {
     const nextRow = await this.createToken({
       consentId: consent.id,
       userId: consent.user_id,
+      clerkUserId: source.clerk_user_id ?? consent.clerk_user_id ?? null,
       clientId: consent.client_id,
       scope: consent.scope,
       familyId: source.family_id,
@@ -1293,6 +1310,114 @@ describe('POST /oauth/register — repo path and error contract', () => {
     expect(response.body.status).toBe('degraded');
     expect(response.body.service).toBe('gymtrack-mcp');
     expect(response.body.degradedReason).toBe('malformed_project_url');
+  });
+});
+
+describe('GymTrack MCP OAuth — Clerk identity', () => {
+  it('carries the Clerk identity on the consent, the code and the token', async () => {
+    const fixedNow = new Date('2026-12-10T00:00:00.000Z');
+    const { app, repo } = makeApp({ now: () => fixedNow });
+
+    const decision = await request(app)
+      .post('/oauth/authorize/decision')
+      .set('Authorization', 'Bearer supabase-user-token')
+      .send({
+        approve: true,
+        client_id: 'claude-desktop',
+        redirect_uri: 'https://claude.example/callback',
+        scope: 'history:read progression:read workouts:write',
+        state: 'opaque-state',
+        code_challenge: 'dmVyLWNoYWxsZW5nZQ',
+        code_challenge_method: 'S256'
+      });
+
+    expect(decision.status).toBe(200);
+    expect(repo.consents[0].user_id).toBe('user-1');
+    expect(repo.consents[0].clerk_user_id).toBe('user_2clerkSubject');
+    expect(repo.codes[0].user_id).toBe('user-1');
+    expect(repo.codes[0].clerk_user_id).toBe('user_2clerkSubject');
+
+    const verifier = 'verifier-clerk-identity';
+    repo.codes[0].code_challenge = pkceChallengeForVerifier(verifier);
+    const code = new URL(decision.body.redirectTo).searchParams.get('code');
+
+    const exchange = await request(app)
+      .post('/oauth/token')
+      .type('form')
+      .send({
+        grant_type: 'authorization_code',
+        client_id: 'claude-desktop',
+        redirect_uri: 'https://claude.example/callback',
+        code,
+        code_verifier: verifier
+      });
+
+    expect(exchange.status).toBe(200);
+    expect(repo.tokens).toHaveLength(1);
+    expect(repo.tokens[0].user_id).toBe('user-1');
+    expect(repo.tokens[0].clerk_user_id).toBe('user_2clerkSubject');
+
+    const refresh = await request(app)
+      .post('/oauth/token')
+      .type('form')
+      .send({
+        grant_type: 'refresh_token',
+        client_id: 'claude-desktop',
+        refresh_token: exchange.body.refresh_token
+      });
+
+    expect(refresh.status).toBe(200);
+    expect(repo.tokens).toHaveLength(2);
+    // The rotated token row carries the same Clerk subject.
+    expect(repo.tokens[1].clerk_user_id).toBe('user_2clerkSubject');
+  });
+
+  it('rejects a caller with no GymTrack profile and writes nothing', async () => {
+    const { app, repo } = makeApp();
+
+    const response = await request(app)
+      .post('/oauth/authorize/decision')
+      .set('Authorization', 'Bearer token-without-profile')
+      .send({
+        approve: true,
+        client_id: 'claude-desktop',
+        redirect_uri: 'https://claude.example/callback',
+        scope: 'history:read',
+        state: 'opaque-state',
+        code_challenge: 'dmVyLWNoYWxsZW5nZQ',
+        code_challenge_method: 'S256'
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('invalid_request');
+    expect(response.body.error_description).toMatch(/not linked to a GymTrack profile/i);
+    expect(repo.consents).toHaveLength(0);
+    expect(repo.codes).toHaveLength(0);
+  });
+
+  it('rejects a caller whose profile has no Clerk identity and writes nothing', async () => {
+    const repo = new FakeRepo();
+    repo.profiles.set('supabase-user-token', { userId: 'user-1', clerkUserId: null });
+    const { app } = makeApp({ repo });
+
+    const response = await request(app)
+      .post('/oauth/authorize/decision')
+      .set('Authorization', 'Bearer supabase-user-token')
+      .send({
+        approve: true,
+        client_id: 'claude-desktop',
+        redirect_uri: 'https://claude.example/callback',
+        scope: 'history:read',
+        state: 'opaque-state',
+        code_challenge: 'dmVyLWNoYWxsZW5nZQ',
+        code_challenge_method: 'S256'
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('invalid_request');
+    expect(response.body.error_description).toMatch(/no linked GymTrack identity/i);
+    expect(repo.consents).toHaveLength(0);
+    expect(repo.codes).toHaveLength(0);
   });
 });
 
