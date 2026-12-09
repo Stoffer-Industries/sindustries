@@ -138,6 +138,19 @@ const schema = z.object({
   CONTENT_SCHEDULER_REDIS_URL: z.string().url().optional(),
   REDIS_URL: z.string().url().optional(),
 
+  // SSE task change stream (task a3eaf271). Every knob has a default, so no
+  // new required env var and no new deploy-time gate. See
+  // docs/specs/tasks-sse-change-stream-tech-design.md.
+  TASKS_API_SSE_TICK_MS: z.coerce.number().int().positive().default(250),
+  TASKS_API_SSE_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(500),
+  TASKS_API_SSE_MAX_IDS_PER_EVENT: z.coerce.number().int().positive().default(200),
+  TASKS_API_SSE_MAX_PENDING_IDS: z.coerce.number().int().positive().default(500),
+  TASKS_API_SSE_LAG_GRACE_MS: z.coerce.number().int().positive().default(10_000),
+  TASKS_API_SSE_MAX_CONNECTIONS: z.coerce.number().int().positive().default(100),
+  TASKS_API_SSE_RETENTION_MS: z.coerce.number().int().positive().default(1_800_000),
+  TASKS_API_SSE_BATCH_SIZE: z.coerce.number().int().positive().default(500),
+  TASKS_API_SSE_HEARTBEAT_MS: z.coerce.number().int().positive().default(15_000),
+
   // HTTP hardening.
   TASKS_API_JSON_LIMIT: z.string().default('100kb'),
   TASKS_API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),

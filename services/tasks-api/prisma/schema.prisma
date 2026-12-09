@@ -245,3 +245,24 @@ model ApprovalSession {
   @@index([actor, expiresAt])
   @@index([expiresAt, revokedAt])
 }
+
+/// Durable task-change cursor for the SSE change stream (task a3eaf271).
+///
+/// Append-only: one row per committed task mutation, written INSIDE the same
+/// transaction as the mutation. `seq` is the SSE event id and the
+/// `Last-Event-ID` resume cursor. Every API instance tails this table, which
+/// is what makes the stream correct when more than one instance is running
+/// (a production canary deploy runs two at once).
+///
+/// Not a foreign key to `Task` on purpose: the cursor is an append-only log
+/// with a bounded retention window, and pruning it must not depend on task
+/// lifecycle.
+model TaskChangeEvent {
+  seq       BigInt   @id @default(autoincrement())
+  taskId    String   @db.Uuid
+  kind      String
+  actor     String?
+  changedAt DateTime @default(now())
+
+  @@index([changedAt])
+}

@@ -11,6 +11,7 @@ import { authSessionRouter } from './routes/authSession.ts';
 import { requiredApprovalsRouter } from './routes/requiredApprovals';
 import { tagsRouter } from './routes/tags';
 import { featureTaskAnalyticsRouter } from './routes/featureTaskAnalytics.ts';
+import { createTaskStreamRouter } from './routes/taskStream.ts';
 import { sendError } from './lib/http.ts';
 import { checkDatabaseHealth } from './lib/databaseHealth.ts';
 import { isDatabaseUnavailableError } from './lib/databaseErrors.ts';
@@ -130,6 +131,9 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use('/api/v1', createHealthRouter(checkDatabase));
+  // The SSE stream route is registered BEFORE tasksRouter: `tasksRouter` owns
+  // `GET /tasks/:id`, which would otherwise swallow `GET /tasks/stream`.
+  app.use('/api/v1', createTaskStreamRouter());
   app.use('/api/v1', tasksRouter);
   app.use('/api/v1', taskApprovalsRouter);
   app.use('/api/v1', taskAttentionOwnersRouter);
