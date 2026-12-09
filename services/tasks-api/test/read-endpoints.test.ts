@@ -901,6 +901,23 @@ describe('tasks api endpoints', () => {
     expect(prismaMock.task.update).toHaveBeenCalledTimes(1);
   });
 
+  it('PATCH /api/v1/tasks/:id does not restamp or emit a cursor row for a no-op', async () => {
+    const unchanged = task({
+      attentionOwners: [],
+      approvals: []
+    });
+    prismaMock.task.findFirst.mockResolvedValue(unchanged);
+
+    const response = await authedRequest(createApp())
+      .patch('/api/v1/tasks/11111111-1111-1111-1111-111111111111')
+      .send({ title: unchanged.title, status: unchanged.status });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.statusChangedAt).toBe(unchanged.statusChangedAt.toISOString());
+    expect(prismaMock.task.update).not.toHaveBeenCalled();
+    expect(prismaMock.taskChangeEvent.create).not.toHaveBeenCalled();
+  });
+
   it('PATCH /api/v1/tasks/:id replaces dependencies', async () => {
     const dependencyId = '22222222-2222-2222-2222-222222222222';
     prismaMock.task.findFirst
@@ -940,7 +957,16 @@ describe('tasks api endpoints', () => {
 
   it('PATCH /api/v1/tasks/:id clears dependencies', async () => {
     prismaMock.task.findFirst
-      .mockResolvedValueOnce(task())
+      .mockResolvedValueOnce(task({
+        dependencies: [{
+          dependsOn: {
+            id: '22222222-2222-2222-2222-222222222222',
+            title: 'Dependency',
+            status: 'ready',
+            completedAt: null
+          }
+        }]
+      }))
       .mockResolvedValueOnce(task());
     prismaMock.task.update.mockResolvedValue(task());
 

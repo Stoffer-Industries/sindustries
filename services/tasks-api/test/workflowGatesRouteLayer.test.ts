@@ -301,7 +301,12 @@ describe('PATCH /api/v1/tasks/:id — attentionOwners', () => {
 
   it('clears all attention owners when given an empty array', async () => {
     prismaMock.task.findFirst
-      .mockResolvedValueOnce({ id: TASK_ID, taskType: 'feature', archivedAt: null })
+      .mockResolvedValueOnce({
+        id: TASK_ID,
+        taskType: 'feature',
+        archivedAt: null,
+        attentionOwners: [{ owner: 'Tom', position: 0 }]
+      })
       .mockResolvedValueOnce(baseTaskFixture({ attentionOwners: [] }));
 
     const app = createApp();
