@@ -51,6 +51,9 @@ export const MAX_PERSISTED_JS_STACK_CHARS = 1200;
  */
 export const MAX_JS_STACK_MERGE_WINDOW_MS = 300_000;
 
+/** A recovery aftershock must be close enough to belong to the causal fatal. */
+export const MAX_RECOVERY_CAUSE_WINDOW_MS = 300_000;
+
 /** The shape of an expo-updates log entry, narrowed to the fields we use. */
 export type UpdatesLogEntryLike = {
   timestamp: number;
@@ -88,7 +91,21 @@ export function isJsRuntimeError(entry: UpdatesLogEntryLike | null | undefined):
 }
 
 /**
- * Picks the most recent JavaScript fatal from a set of expo-updates log entries.
+ * expo-updates logs the application error first, then may log another
+ * JSRuntimeError while its recovery pipeline fails to find a cached update.
+ * The latter is an aftermath of the first failure, not its root cause.
+ */
+export function isRecoveryAftermathError(entry: UpdatesLogEntryLike): boolean {
+  return entry.message.includes('No launchable updates found in database');
+}
+
+/**
+ * Picks the most recent causal JavaScript fatal from expo-updates' log entries.
+ *
+ * When error recovery itself later fails, expo-updates records another
+ * JSRuntimeError saying that no launchable update exists. Prefer the newest
+ * non-recovery entry so the diagnostic shows the error that started the
+ * pipeline. Keep the recovery entry as a fallback when it is the only evidence.
  * Other log entries (update checks, asset failures) are ignored on purpose.
  */
 export function selectNewestJsRuntimeError(
@@ -97,11 +114,23 @@ export function selectNewestJsRuntimeError(
   if (!Array.isArray(entries)) return null;
 
   let newest: UpdatesLogEntryLike | null = null;
+  let newestCausal: UpdatesLogEntryLike | null = null;
   for (const entry of entries) {
     if (!isJsRuntimeError(entry)) continue;
     if (!newest || (entry.timestamp ?? 0) > (newest.timestamp ?? 0)) newest = entry;
+    if (
+      !isRecoveryAftermathError(entry) &&
+      (!newestCausal || (entry.timestamp ?? 0) > (newestCausal.timestamp ?? 0))
+    ) {
+      newestCausal = entry;
+    }
   }
-  return newest;
+  if (!newestCausal || !newest) return newest;
+  if (!isRecoveryAftermathError(newest)) return newestCausal;
+
+  return newest.timestamp - newestCausal.timestamp <= MAX_RECOVERY_CAUSE_WINDOW_MS
+    ? newestCausal
+    : newest;
 }
 
 export function toFatalErrorRecord(
