@@ -52,6 +52,14 @@ const BOOTSTRAP_SOURCE = readFileSync(
   new URL('../../apps/budget-mobile/src/launch/bootstrap.ts', import.meta.url),
   'utf8'
 );
+const METRO_CONFIG_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/metro.config.js', import.meta.url),
+  'utf8'
+);
+const BUDGET_PACKAGE = JSON.parse(
+  readFileSync(new URL('../../apps/budget-mobile/package.json', import.meta.url), 'utf8')
+);
+const ROOT_LOCK = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8'));
 
 const FATAL_RECORD = {
   message: 'boom',
@@ -61,6 +69,15 @@ const FATAL_RECORD = {
   updateId: 'abc-123',
   source: 'update-log'
 };
+
+test('the native bundle pins React and React DOM to the same app-local version', () => {
+  assert.equal(BUDGET_PACKAGE.dependencies.react, '19.1.0');
+  assert.equal(BUDGET_PACKAGE.dependencies['react-dom'], BUDGET_PACKAGE.dependencies.react);
+  assert.equal(ROOT_LOCK.packages['apps/budget-mobile/node_modules/react']?.version, '19.1.0');
+  assert.equal(ROOT_LOCK.packages['apps/budget-mobile/node_modules/react-dom']?.version, '19.1.0');
+  assert.match(METRO_CONFIG_SOURCE, /moduleName === 'react-dom'/);
+  assert.match(METRO_CONFIG_SOURCE, /moduleName\.startsWith\('react-dom\/'\)/);
+});
 
 test('the recovery root is registered before risky launch modules are evaluated', () => {
   assert.match(INDEX_SOURCE, /registerRootComponent\(RecoveryLaunchRoot\)/);

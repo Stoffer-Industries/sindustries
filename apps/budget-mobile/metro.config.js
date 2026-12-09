@@ -15,15 +15,20 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, 'node_modules'),
 ];
 
-// The workspace root hoists React 18 (required by the web packages), but
-// react-native 0.81 expects React 19 and otherwise resolves the root copy,
-// crashing with `Cannot read property 'S' of undefined` (ReactSharedInternals
-// is a React 19 internal). Force every `react` import to the app's React 19 so
-// react-native's renderer and app code share a single, compatible React.
+// The workspace root hoists React and React DOM 18 for the web packages, but
+// react-native 0.81 and this app use React 19. Clerk imports React DOM even in
+// its native module graph, so forcing only `react` makes React DOM 18 consume
+// React 19 internals and crash at launch (`ReactCurrentBatchConfig` is absent).
+// Keep both packages on the app-local React 19 line for every import.
 const appNodeModules = path.resolve(projectRoot, 'node_modules');
 const defaultResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (moduleName === 'react' || moduleName.startsWith('react/')) {
+  const isAppReactPackage =
+    moduleName === 'react' ||
+    moduleName.startsWith('react/') ||
+    moduleName === 'react-dom' ||
+    moduleName.startsWith('react-dom/');
+  if (isAppReactPackage) {
     return {
       type: 'sourceFile',
       filePath: require.resolve(moduleName, { paths: [appNodeModules] }),
