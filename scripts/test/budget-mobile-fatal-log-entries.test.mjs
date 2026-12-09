@@ -298,6 +298,73 @@ test('a JavaScript stack is only merged into the failure it belongs to', () => {
   assert.equal(mergeJsStackIntoRecord(null, { stack: 'at App', timestamp: NOW }), null);
 });
 
+test('a JavaScript capture newer than the log record becomes the record itself', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW - 60 * 60 * 1000, message: 'No launchable updates found in database', code: JS_RUNTIME_ERROR_CODE, updateId: 'abc-123' },
+    'update-log'
+  );
+  const capture = {
+    message: 'TypeError: undefined is not a function',
+    stack: 'TypeError: undefined is not a function\n    at App (index.ts:1:1)',
+    timestamp: NOW
+  };
+
+  const merged = mergeJsStackIntoRecord(record, capture);
+  assert.equal(merged?.message, capture.message);
+  assert.equal(merged?.jsStack, capture.stack);
+  assert.equal(merged?.timestamp, NOW);
+  assert.equal(merged?.source, 'js-capture');
+});
+
+test('a JavaScript capture is not dropped when the log store has no entry', () => {
+  const capture = {
+    message: 'TypeError: undefined is not a function',
+    stack: 'at App (index.ts:1:1)',
+    timestamp: NOW
+  };
+
+  const merged = mergeJsStackIntoRecord(null, capture);
+  assert.equal(merged?.message, capture.message);
+  assert.equal(merged?.jsStack, capture.stack);
+  assert.equal(merged?.timestamp, NOW);
+  assert.equal(merged?.source, 'js-capture');
+});
+
+test('an older JavaScript capture does not replace a newer log record', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW, message: 'boom', code: JS_RUNTIME_ERROR_CODE, updateId: 'abc-123' },
+    'update-log'
+  );
+  const capture = {
+    message: 'an older failure',
+    stack: 'at SomethingElse',
+    timestamp: NOW - 60 * 60 * 1000
+  };
+
+  const merged = mergeJsStackIntoRecord(record, capture);
+  assert.equal(merged?.message, record.message);
+  assert.equal(merged?.jsStack, null);
+  assert.equal(merged?.source, 'update-log');
+});
+
+test('a capture taken after a dismissal is newer than the shown fatal and blocks the launch', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW - 60 * 60 * 1000, message: 'No launchable updates found in database', code: JS_RUNTIME_ERROR_CODE, updateId: null },
+    'update-log'
+  );
+  const capture = {
+    message: 'TypeError: undefined is not a function',
+    stack: 'at App (index.ts:1:1)',
+    timestamp: NOW
+  };
+
+  const merged = mergeJsStackIntoRecord(record, capture);
+  assert.equal(merged?.timestamp, NOW);
+  // The dismissal marked the OLDER fatal as shown; the newer capture is a
+  // different failure and must still take over the launch.
+  assert.equal(shouldBlockLaunch(merged, { now: NOW, alreadyShownTimestamp: NOW - 60 * 60 * 1000 }), true);
+});
+
 test('a record that already has a stack keeps it', () => {
   const record = toFatalErrorRecord(
     { timestamp: NOW, message: 'boom', code: JS_RUNTIME_ERROR_CODE, updateId: null },
