@@ -83,7 +83,7 @@ export type FatalErrorRecord = {
   /** The update that was running when it happened, when known. */
   updateId: string | null;
   /** Where the record came from. */
-  source: 'update-log' | 'keychain';
+  source: 'update-log' | 'keychain' | 'js-capture';
 };
 
 export function isJsRuntimeError(entry: UpdatesLogEntryLike | null | undefined): boolean {
@@ -151,6 +151,34 @@ export function toFatalErrorRecord(
   };
 }
 
+/**
+ * Turns a JavaScript capture into a fatal record of its own.
+ *
+ * The capture is the app's own evidence of a JavaScript fatal: the global
+ * error handler wrote it (message, stack and timestamp) before the process
+ * was aborted. It therefore stands on its own, without a matching
+ * expo-updates log entry.
+ *
+ * That case is real: expo-updates writes its log entry from an asynchronous
+ * queue, so its write can lose the race with the abort, while the app's own
+ * capture is written before the error is handed on. The capture is then the
+ * only evidence of the failure, and dropping it loses the causal error.
+ */
+export function toFatalErrorRecordFromJsCapture(capture: {
+  message: string;
+  stack: string | null;
+  timestamp: number;
+}): FatalErrorRecord {
+  return {
+    message: capture.message,
+    nativeStacktrace: [],
+    jsStack: capture.stack,
+    timestamp: Number.isFinite(capture.timestamp) ? capture.timestamp : 0,
+    updateId: null,
+    source: 'js-capture'
+  };
+}
+
 export function pickNewestFatalError(
   a: FatalErrorRecord | null,
   b: FatalErrorRecord | null
@@ -169,17 +197,37 @@ export function pickNewestFatalError(
  */
 export function mergeJsStackIntoRecord(
   record: FatalErrorRecord | null,
-  capture: { stack: string | null; timestamp: number } | null | undefined,
+  capture: { message?: string; stack: string | null; timestamp: number } | null | undefined,
   options: { maxDeltaMs?: number } = {}
 ): FatalErrorRecord | null {
-  if (!record) return null;
-  if (!capture || !capture.stack) return record;
-  if (record.jsStack) return record;
+  if (!capture) return record;
 
   const maxDeltaMs = options.maxDeltaMs ?? MAX_JS_STACK_MERGE_WINDOW_MS;
-  if (Math.abs(capture.timestamp - record.timestamp) > maxDeltaMs) return record;
+  // A capture without a message carries no evidence of its own: it can only
+  // enrich a record that already exists.
+  const captureRecord = capture.message
+    ? toFatalErrorRecordFromJsCapture({
+        message: capture.message,
+        stack: capture.stack,
+        timestamp: capture.timestamp
+      })
+    : null;
 
-  return { ...record, jsStack: capture.stack };
+  if (!record) return captureRecord;
+  if (record.jsStack) return record;
+
+  if (Math.abs(capture.timestamp - record.timestamp) <= maxDeltaMs) {
+    if (!capture.stack) return record;
+    return { ...record, jsStack: capture.stack };
+  }
+
+  // The capture is from a LATER failure than the record, so it is a different
+  // error and must not be merged into the record. It is also the more recent
+  // failure, so it is the one the diagnostic has to show: dropping it would
+  // hide the causal error behind an older, already dismissed one.
+  if (capture.timestamp > record.timestamp && captureRecord) return captureRecord;
+
+  return record;
 }
 
 /**
