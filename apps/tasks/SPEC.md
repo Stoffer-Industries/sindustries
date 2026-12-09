@@ -237,6 +237,51 @@ new planes is scoped separately.
    `task.assignee` is set but the other layers are empty — those are
    the cases the WS3 change is deliberately a no-op for.
 
+### 12. Live task updates (SSE with polling fallback)
+
+The board receives task-change notifications over a Server-Sent Events
+connection to the Tasks API and refreshes only the affected tasks. The stream
+is a **notification channel** only: the server's HTTP responses remain the
+source of truth for task content, and a notification says *which* task ids
+changed.
+
+1. The client opens one authenticated connection to `GET /api/v1/tasks/stream`
+   using the same bearer credential as the rest of the Tasks API. The
+   connection is made with `fetch` and a streamed body, not `EventSource`, so
+   the `Authorization` header survives and no token lands in a URL or an
+   access log.
+2. The first frame is always `hello`. It carries the server's current cursor
+   and is the client's proof that the stream is live.
+3. A `task-change` frame carries the changed task ids. The client refreshes
+   **only** those tasks — the full list is not re-downloaded. Changes to tasks
+   the client is not currently showing are still delivered, so a filtered
+   board still converges.
+4. A `resync` frame means the client cannot catch up incrementally (the
+   cursor expired, the client overflowed its pending buffer, or the client
+   fell behind the grace window). The client reloads the full task list once
+   and continues from the new cursor.
+5. Reconnect: when the connection drops, the client reconnects with backoff
+   and sends the last cursor it saw as `Last-Event-ID`, so the server replays
+   what it missed. The backoff grows to a cap and the client never
+   reconnects in a tight loop.
+6. Fallback: when the stream is unavailable (the endpoint errors, the
+   connection cannot be established, or the server answers `503`), the client
+   falls back to **slower conditional polling** — an interval slower than the
+   pre-stream 3-second poll, so a degraded API is not hammered. The client
+   keeps trying to establish the stream in the background and returns to live
+   updates once the stream is healthy again.
+7. Hidden-tab suppression is preserved: while the tab is hidden the client
+   does not refresh, whether the update arrived on the stream or through the
+   fallback poll. When the tab becomes visible again the client catches up (a
+   targeted refresh for the ids it saw, or a full reload after a `resync`).
+8. Unsaved edits are never overwritten: a task the user is editing (it has an
+   unsaved draft) keeps the user's edit. A stream-triggered refresh never
+   replaces in-progress draft content, and the board keeps showing the user's
+   unsaved values for that task until the draft is saved or cleared.
+9. The connection is closed when the board unmounts. The client holds at most
+   one stream connection at a time; a reconnect never leaves a second
+   connection open.
+
 ## E2e coverage
 
 | Flow | Spec file |
