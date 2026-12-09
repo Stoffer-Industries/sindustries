@@ -9,6 +9,7 @@ import {
 } from './tasks/_validation.ts';
 import { mapTask } from './tasks/_mapper.ts';
 import { mapTaskOptionsFor } from './tasks/_deps.ts';
+import { recordTaskChange } from '../lib/changeCursor.ts';
 
 /**
  * Per-row write endpoints for the attention-owner stack.
@@ -222,9 +223,11 @@ taskAttentionOwnersRouter.post('/tasks/:id/attention-owners/reconcile', async (r
 
       const created = [];
       const repaired = [];
+      let reordered = false;
       for (const { owner, position, row } of desiredRows) {
         if (row) {
           const data: Record<string, string | number> = { owner, position };
+          if (row.position !== position) reordered = true;
           if (!row.note || !row.addedBy) {
             data.note = row.note || note;
             data.addedBy = row.addedBy || authenticatedActor;
@@ -249,6 +252,16 @@ taskAttentionOwnersRouter.post('/tasks/:id/attention-owners/reconcile', async (r
             body: `Attention owner "${owner}" ${kind} at position ${position} by ${authenticatedActor}: ${note}`
           }
         });
+      }
+
+      // Durable change cursor (task a3eaf271) - the attention-owner stack is
+      // part of the task's board-visible state, so a change to it gets a
+      // cursor row inside the same transaction as the rows it describes.
+      // Nothing is written when the reconcile was a no-op (same owners in
+      // the same positions): the cursor must not announce a change that
+      // did not happen.
+      if (created.length > 0 || repaired.length > 0 || removedRows.length > 0 || reordered) {
+        await recordTaskChange(tx, { taskId: id, kind: 'attention_owner', actor: authenticatedActor });
       }
 
       return { created, repaired, removed: removedRows.map((row) => row.owner) };
@@ -344,6 +357,11 @@ taskAttentionOwnersRouter.post('/tasks/:id/attention-owners', async (req, res, n
           body: `Attention owner "${owner}" added at position ${insertIndex} by ${authenticatedActor}: ${note}`
         }
       });
+
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // insert, so a client is told about the new owner exactly when the
+      // row is committed.
+      await recordTaskChange(tx, { taskId: id, kind: 'attention_owner', actor: authenticatedActor });
 
       return { kind: 'created', row: newRow } as const;
     });
@@ -554,6 +572,10 @@ taskAttentionOwnersRouter.patch('/tasks/:id/attention-owners/:rowId', async (req
             body: `Attention owner "${target.owner}" updated by ${authenticatedActor}: ${changes.join('; ')}`
           }
         });
+        // Durable change cursor (task a3eaf271) - only when the row
+        // actually changed; a patch that renames to the same owner, keeps
+        // the same note and stays in the same slot is not a change.
+        await recordTaskChange(tx, { taskId: id, kind: 'attention_owner', actor: authenticatedActor });
       }
 
       return { kind: 'updated', row: patch } as const;
@@ -633,6 +655,9 @@ taskAttentionOwnersRouter.delete('/tasks/:id/attention-owners/:rowId', async (re
           body: `Attention owner "${target.owner}" removed by ${authenticatedActor}${reason ? `: ${reason}` : ''}`
         }
       });
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // removal and the renumbering.
+      await recordTaskChange(tx, { taskId: id, kind: 'attention_owner', actor: authenticatedActor });
       return { kind: 'removed', row: target } as const;
     });
 
@@ -714,6 +739,9 @@ taskAttentionOwnersRouter.post('/tasks/:id/attention-owners/self-resolve', async
           body: `Attention blocker for ${authenticatedActor} resolved${note ? `: ${note}` : ''}. New top: ${nextTop ?? '(empty)'}`
         }
       });
+      // Durable change cursor (task a3eaf271) - the top of the stack
+      // changed, which is the single most board-visible attention event.
+      await recordTaskChange(tx, { taskId: id, kind: 'attention_owner', actor: authenticatedActor });
       return { kind: 'resolved', nextTop } as const;
     });
 

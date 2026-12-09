@@ -338,6 +338,53 @@ describe('task approval boundary', () => {
     expect(res.status).toBe(200); expect(prismaMock.taskApproval.update).not.toHaveBeenCalled(); expect(prismaMock.taskComment.create).not.toHaveBeenCalled();
   });
 
+  // Task a3eaf271: an approval change is board-visible, so the approval
+  // write paths must write a durable change-cursor row inside the same
+  // transaction as the approval itself. A cursor row can therefore never
+  // describe an approval that was rolled back, and a committed approval can
+  // never be missing from the cursor.
+  describe('durable change cursor on the approval write paths (task a3eaf271)', () => {
+    it('writes an approval cursor row in the same transaction as the grant', async () => {
+      prismaMock.task.findUnique.mockResolvedValue(activeTask);
+      prismaMock.taskApproval.findUnique.mockResolvedValue(null);
+      prismaMock.taskApproval.upsert.mockResolvedValue(approval());
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth()).send({ type: 'spec' });
+
+      expect(res.status).toBe(200);
+      expect(prismaMock.taskChangeEvent.create).toHaveBeenCalledWith({
+        data: { taskId: TASK_ID, kind: 'approval', actor: 'Tom' }
+      });
+    });
+
+    it('writes an approval cursor row in the same transaction as the revocation', async () => {
+      prismaMock.task.findUnique.mockResolvedValue(activeTask);
+      prismaMock.taskApproval.findUnique.mockResolvedValue(approval());
+      prismaMock.taskApproval.update.mockResolvedValue(approval({ state: 'revoked', revokedAt: new Date() }));
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).delete(`/api/v1/tasks/${TASK_ID}/approvals/spec`).set(auth());
+
+      expect(res.status).toBe(200);
+      expect(prismaMock.taskChangeEvent.create).toHaveBeenCalledWith({
+        data: { taskId: TASK_ID, kind: 'approval', actor: 'Tom' }
+      });
+    });
+
+    it('does not announce a change when the approval state is unchanged', async () => {
+      // An idempotent re-POST of an identical approved row commits no
+      // approval change, so it must not wake every connected client.
+      prismaMock.task.findUnique.mockResolvedValue(activeTask);
+      prismaMock.taskApproval.findUnique.mockResolvedValue(approval());
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth()).send({ type: 'spec' });
+
+      expect(res.status).toBe(200);
+      expect(prismaMock.taskChangeEvent.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('lists the canonical approval-type vocabulary in the 400 error message', async () => {
     const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth()).send({ type: 'bogus' });
     expect(res.status).toBe(400);
