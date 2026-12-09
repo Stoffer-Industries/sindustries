@@ -704,9 +704,26 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
     );
   }
   if (missing.length === 0) {
-    const expectedNames = PLATFORM_SECRET_NAMES.filter((name) =>
-      environment.id === 'production' || name !== 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY',
-    );
+    const expectedNames = PLATFORM_SECRET_NAMES.filter((name) => {
+      if (environment.id !== 'production' && name === 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY') {
+        return false;
+      }
+      // Akahu is an optional integration. Once either credential is supplied,
+      // partial configuration is rejected above and a complete configuration
+      // must emit all three names. With no credentials, the platform should
+      // remain bootable without inventing empty Fly secrets.
+      if (
+        akahuConfiguredCount === 0 &&
+        [
+          'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
+          'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
+          'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
+        ].includes(name)
+      ) {
+        return false;
+      }
+      return true;
+    });
     const absent = expectedNames.filter((name) => !emitted.has(name));
     if (absent.length > 0) {
       throw new Error(
