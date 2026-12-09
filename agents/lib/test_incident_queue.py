@@ -101,7 +101,9 @@ class BuildQueueCountsTests(unittest.TestCase):
         queue = iq.build_queue([minimal], now=NOW)
         self.assertEqual(queue["counts"]["actionable"], 1)
         rendered = iq.render_text(queue)
-        self.assertIn("1 incident(s) waiting on you.", rendered)
+        self.assertNotIn("require Tom action", rendered)
+        self.assertIn("1 agent-owned incident(s) remain actionable.", rendered)
+        self.assertIn("Top agent unblock:", rendered)
         self.assertIn("untitled incident", rendered)
 
     def test_blank_and_empty_text_fields_render_without_raising(self):
@@ -113,7 +115,7 @@ class BuildQueueCountsTests(unittest.TestCase):
         queue = iq.build_queue(records, now=NOW)
         self.assertEqual(queue["counts"]["reportable"], 3)
         self.assertEqual(queue["counts"]["actionable"], 1)
-        self.assertIn("Top unblock:", iq.render_text(queue))
+        self.assertIn("Top Tom unblock:", iq.render_text(queue))
 
     def test_empty_registry_reports_zero_not_an_error(self):
         queue = iq.build_queue([], now=NOW)
@@ -169,14 +171,15 @@ class RenderTextTests(unittest.TestCase):
         text = iq.render_text(iq.build_queue(records, now=NOW))
         lines = text.splitlines()
         self.assertEqual(lines[0], "Incident queue: 2 actionable, 2 monitored.")
-        self.assertEqual(lines[1], "2 incident(s) waiting on you.")
-        self.assertTrue(lines[2].startswith("🔴 Top unblock: a (quinn)"))
+        self.assertEqual(lines[1], "1 incident(s) require Tom action.")
+        self.assertTrue(lines[2].startswith("🔴 Top Tom unblock: a (quinn)"))
+        self.assertEqual(lines[3], "1 agent-owned incident(s) remain actionable.")
 
     def test_zero_actionable_omits_escalation_lines(self):
         records = [_incident("a", severity="low"), _incident("b", severity="medium")]
         text = iq.render_text(iq.build_queue(records, now=NOW))
-        self.assertNotIn("waiting on you", text)
-        self.assertNotIn("Top unblock", text)
+        self.assertNotIn("require Tom action", text)
+        self.assertNotIn("Top Tom unblock", text)
         self.assertIn("Incident queue: 0 actionable, 2 monitored.", text)
 
     def test_verbose_lists_every_actionable_entry(self):
@@ -241,14 +244,14 @@ class ReadFailureTests(unittest.TestCase):
         ]
         queue = iq.build_queue(records, now=NOW, read_failures=[self._failure()])
         text = iq.render_text(queue)
-        self.assertIn("1 incident(s) waiting on you.", text)
-        self.assertIn("Top unblock:", text)
+        self.assertIn("1 incident(s) require Tom action.", text)
+        self.assertIn("Top Tom unblock:", text)
         self.assertIn("disk-critical (lox)", text)
         self.assertIn("Disk usage 97 percent", text)
         self.assertIn("UNVERIFIED", text)
         # The banner must not swallow the escalation lines.
         self.assertLess(
-            text.index("waiting on you"),
+            text.index("require Tom action"),
             text.index("could not be read"),
         )
 
@@ -257,8 +260,8 @@ class ReadFailureTests(unittest.TestCase):
         records = [_incident("a", severity="low")]
         queue = iq.build_queue(records, now=NOW, read_failures=[self._failure()])
         text = iq.render_text(queue)
-        self.assertNotIn("waiting on you", text)
-        self.assertNotIn("Top unblock", text)
+        self.assertNotIn("require Tom action", text)
+        self.assertNotIn("Top Tom unblock", text)
         self.assertIn("UNVERIFIED", text)
 
     def test_unreadable_registry_never_renders_as_no_active_findings(self):
@@ -372,8 +375,8 @@ class MalformedShapeTests(unittest.TestCase):
             self.assertFalse(queue["verified"])
             self.assertEqual(queue["counts"]["actionable"], 1)
             text = iq.render_text(queue)
-            self.assertIn("1 incident(s) waiting on you.", text)
-            self.assertIn("Top unblock:", text)
+            self.assertIn("1 incident(s) require Tom action.", text)
+            self.assertIn("Top Tom unblock:", text)
             self.assertIn("lox-critical (lox)", text)
             self.assertIn("UNVERIFIED", text)
 
@@ -464,8 +467,8 @@ class MalformedEntryTests(unittest.TestCase):
             self.assertFalse(queue["verified"])
             self.assertEqual(queue["counts"]["actionable"], 1)
             text = iq.render_text(queue)
-            self.assertIn("1 incident(s) waiting on you.", text)
-            self.assertIn("Top unblock:", text)
+            self.assertIn("1 incident(s) require Tom action.", text)
+            self.assertIn("Top Tom unblock:", text)
             self.assertIn("lox-critical (lox)", text)
             self.assertIn("UNVERIFIED", text)
 
@@ -509,7 +512,7 @@ class MalformedEntryTests(unittest.TestCase):
             self.assertEqual(queue["actionable"][0]["identity"], "quinn-critical")
             text = iq.render_text(queue)
             self.assertIn("UNVERIFIED", text)
-            self.assertIn("1 incident(s) waiting on you.", text)
+            self.assertIn("1 incident(s) require Tom action.", text)
             self.assertIn("quinn-critical (quinn)", text)
 
 
