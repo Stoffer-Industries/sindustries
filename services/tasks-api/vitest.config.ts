@@ -11,7 +11,8 @@ export default defineConfig({
       'test/dedupeAttentionOwnersScript.test.ts',
       'test/featureTaskAnalyticsBudget.integration.test.ts',
       'test/schemaPreflight.integration.test.ts',
-      'test/startupPreflight.integration.test.ts'
+      'test/startupPreflight.integration.test.ts',
+      'test/task-list-revision.integration.test.ts'
     ],
     setupFiles: ['./test/setup.ts']
   }
