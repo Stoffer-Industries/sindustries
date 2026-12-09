@@ -11,6 +11,7 @@ import {
   resolveSupabaseProject
 } from './supabase.js';
 import { createRateLimit } from './middleware/rateLimit.js';
+import { createAgentApi } from './agentApi.js';
 
 function appendOAuthParams(baseUrl, params) {
   const url = new URL(baseUrl);
@@ -794,6 +795,20 @@ export function createApp({
       return oauthJsonError(res, 500, 'server_error', redactErrorForResponse(error.message));
     }
   });
+
+  // GymTrack agent-data endpoints, served from Fly instead of the Vercel
+  // serverless functions under apps/gymtrack/api/agent/* (task 6f49fd94).
+  // Same routes, same status codes, same JSON shapes — only the host moves.
+  app.use(
+    '/api/agent',
+    createAgentApi({
+      config,
+      repo,
+      gymtrackClient,
+      now,
+      resolveIdentity: (req) => resolveOAuthIdentity(repo, parseBearerToken(req), now())
+    })
+  );
 
   app.post('/mcp', async (req, res) => {
     const rpc = req.body;
