@@ -18,7 +18,7 @@
 
 GymTrack is a Supabase-backed workout tracker SPA (`apps/gymtrack`) plus two server-side agent integration surfaces:
 
-1. **Legacy REST endpoints** under `apps/gymtrack/api/agent/*` that authenticate a static bearer key from `public.gymtrack_agent_api_keys`.
+1. **OAuth-protected REST agent endpoints** under `/api/agent/*`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/agentApi.js`). The Vercel serverless handlers under `apps/gymtrack/api/agent/*` are the previous host and stay in place until the Fly cutover is evidenced (task `6f49fd94`).
 2. **A dedicated MCP OAuth server** under `services/gymtrack-mcp` that exposes tool discovery and invocation through JSON-RPC, with OAuth 2.1 Authorization Code + PKCE, hashed tokens, refresh-token rotation, and user revocation.
 
 The browser app remains the user-facing product. The MCP service is a separate machine-facing boundary that uses the same Supabase project and the same per-user data model.
@@ -30,8 +30,8 @@ The browser app remains the user-facing product. The MCP service is a separate m
 ### Code
 
 - `apps/gymtrack/` — Vite + React SPA, Clerk browser identity, Supabase data client, public sign-up/sign-in, workout logging/history/planned-workout UI, and the `AgentConsentPage` + `ConnectedAgentsPage`.
-- `apps/gymtrack/api/agent/*` — legacy REST handlers kept stable for task `f520c396` compatibility.
-- `apps/gymtrack/server/agentAuth.js` — static-key auth lookup for the legacy REST surface.
+- `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes, kept in place during the Fly migration (task `6f49fd94`).
+- `services/gymtrack-mcp/src/agentApi.js` — the Fly host for the agent-data routes: bearer parsing, OAuth identity resolution, per-route scope enforcement, and per-IP plus per-identity rate limiting.
 - `apps/gymtrack/server/agentData.js` — shared data access/validation used by both the legacy REST handlers and the new MCP service so behaviour cannot drift silently.
 - `services/gymtrack-mcp/src/app.js` — Express app exposing OAuth metadata, `/oauth/*`, and `/mcp`.
 - `services/gymtrack-mcp/src/mcpTools.js` — MCP tool registry and per-tool scope enforcement.
@@ -121,9 +121,9 @@ Production URLs, redirect allowlists, provider steps, and remaining operator che
 4. `tools/call` dispatches into `apps/gymtrack/server/agentData.js`, which reuses the same validation and Supabase query logic the legacy REST handlers use.
 5. The acting user is always the token's `user_id`; tool arguments never supply the owner id, which is how the service enforces per-user isolation.
 
-### Legacy REST compatibility
+### Agent data endpoints on Fly
 
-The existing `/api/agent/planned-workouts`, `/api/agent/history`, and `/api/agent/exercises/:name/progression` routes still authenticate only against `public.gymtrack_agent_api_keys`. Their request/response contracts are unchanged, which preserves existing integrations from task `f520c396`.
+The `/api/agent/planned-workouts`, `/api/agent/history`, and `/api/agent/exercises/:name/progression` routes are served by the Fly-hosted MCP service. Authentication is OAuth-only: the bearer token is resolved through `gymtrack_oauth_tokens` + `gymtrack_oauth_consents` (revocation and expiry checked on every request), and each route enforces its own scope (`workouts:write`, `history:read`, `progression:read`). There is no legacy static `gymtrack_agent_api_keys` path — it was decommissioned in task `1eb6e48c`. Request/response contracts are unchanged from the Vercel handlers, which preserves existing integrations from task `f520c396`. The routes are rate limited per IP before authentication and per authenticated token afterwards.
 
 ---
 
@@ -180,6 +180,9 @@ MCP service (`services/gymtrack-mcp`):
 - `GYMTRACK_APP_URL`
 - `GYMTRACK_WEB_ORIGIN`
 - `VITE_SUPABASE_URL` — deprecated fallback for the MCP service only, accepted when `SUPABASE_URL` is unset and logged as a deprecation warning on use. A server reading a `VITE_`-prefixed variable is a standing invitation to point the server at a browser value; do not add new consumers of it.
+- `GYMTRACK_MCP_AGENT_RATE_LIMIT` — per-IP request allowance for the `/api/agent/*` routes, applied before authentication (default `120`).
+- `GYMTRACK_MCP_AGENT_RATE_WINDOW_MS` — window for both agent limits (default `60000`).
+- `GYMTRACK_MCP_AGENT_IDENTITY_RATE_LIMIT` — per-authenticated-token allowance for the `/api/agent/*` routes (default `600`).
 
 ### Common failure modes
 

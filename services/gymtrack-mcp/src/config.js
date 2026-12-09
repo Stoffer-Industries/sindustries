@@ -13,6 +13,13 @@ export function loadConfig(env = process.env) {
     authorizationCodeTtlSeconds: Number(env.GYMTRACK_MCP_AUTH_CODE_TTL_SECONDS ?? 600),
     oauthRateLimitMax: Number(env.GYMTRACK_MCP_OAUTH_RATE_LIMIT ?? 10),
     oauthRateLimitWindowMs: Number(env.GYMTRACK_MCP_OAUTH_RATE_WINDOW_MS ?? 60_000),
+    // Agent-data endpoints relocated from Vercel to this service (task
+    // 6f49fd94). `agentRateLimitMax` bounds a single caller per IP before
+    // authentication; `agentIdentityRateLimitMax` bounds one authenticated
+    // OAuth token so one noisy agent cannot spend the population's budget.
+    agentRateLimitMax: Number(env.GYMTRACK_MCP_AGENT_RATE_LIMIT ?? 120),
+    agentRateLimitWindowMs: Number(env.GYMTRACK_MCP_AGENT_RATE_WINDOW_MS ?? 60_000),
+    agentIdentityRateLimitMax: Number(env.GYMTRACK_MCP_AGENT_IDENTITY_RATE_LIMIT ?? 600),
     protectedResourceMetadataUrl: `${issuer}/.well-known/oauth-protected-resource`
   };
 }

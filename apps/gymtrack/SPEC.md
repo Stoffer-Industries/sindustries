@@ -220,13 +220,15 @@ The Playwright suite intercepts the relay endpoint, so no event leaves the machi
 
 ### OAuth-protected REST endpoints
 
-Server-side endpoints under `apps/gymtrack/api/agent/`, implemented in `apps/gymtrack/server/oauthAuth.js` plus per-route handlers.
+Server-side endpoints served by the Fly-hosted GymTrack MCP service (`services/gymtrack-mcp/src/agentApi.js`), using the shared data access in `apps/gymtrack/server/agentData.js`. The Vercel serverless handlers under `apps/gymtrack/api/agent/` remain in place until the cutover is evidenced and accepted, so both hosts answer the same contract during the migration.
 
 - `POST /api/agent/planned-workouts` (scope: `workouts:write`)
 - `GET /api/agent/history?limit=1..50` (scope: `history:read`)
 - `GET /api/agent/exercises/:exerciseName/progression?limit=1..200` (scope: `progression:read`)
 
 Every route authenticates with `Authorization: Bearer <oauth access token>` and resolves the caller through `gymtrack_oauth_tokens` + `gymtrack_oauth_consents` (both checked for `revoked_at` and active expiry on every request). The resolved identity is `{ user_id, consent_id, client_id, scope }`. Scope enforcement is per-route and per-method — `plan_workout` requires `workouts:write`, `read_history` requires `history:read`, `read_exercise_progression` requires `progression:read`. The legacy static-key credential system was decommissioned in task `1eb6e48c`; OAuth is the only credential path for agent access to workout data.
+
+Agent-data routes are rate limited on the Fly host: a fixed-window per-IP limit runs before authentication, and a second fixed-window limit keyed on the authenticated OAuth token bounds a single noisy agent. Exceeding either limit answers `429` with `{ "error": "rate_limited" }`; the limits are configurable through `GYMTRACK_MCP_AGENT_RATE_LIMIT`, `GYMTRACK_MCP_AGENT_RATE_WINDOW_MS`, and `GYMTRACK_MCP_AGENT_IDENTITY_RATE_LIMIT`. The status codes and JSON bodies of the successful and error paths are unchanged from the Vercel handlers, so existing agent clients keep working against either host.
 
 ### MCP server
 
