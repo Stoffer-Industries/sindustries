@@ -20,6 +20,11 @@ export function loadConfig(env = process.env) {
     agentRateLimitMax: Number(env.GYMTRACK_MCP_AGENT_RATE_LIMIT ?? 120),
     agentRateLimitWindowMs: Number(env.GYMTRACK_MCP_AGENT_RATE_WINDOW_MS ?? 60_000),
     agentIdentityRateLimitMax: Number(env.GYMTRACK_MCP_AGENT_IDENTITY_RATE_LIMIT ?? 600),
+    // Browser telemetry relay (task 6f49fd94). The per-IP limit sits in
+    // front of the relay's shared per-token limit so an unauthenticated
+    // flood from one address is bounded before any body is read.
+    telemetryRateLimitMax: Number(env.GYMTRACK_MCP_TELEMETRY_RATE_LIMIT ?? 120),
+    telemetryRateLimitWindowMs: Number(env.GYMTRACK_MCP_TELEMETRY_RATE_WINDOW_MS ?? 60_000),
     protectedResourceMetadataUrl: `${issuer}/.well-known/oauth-protected-resource`
   };
 }
