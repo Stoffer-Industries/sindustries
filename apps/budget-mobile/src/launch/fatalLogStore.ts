@@ -29,7 +29,10 @@ import type { JsFatalCapture } from './jsFatalCapture';
 const SECURE_STORE_OPTIONS = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK };
 
 const FATAL_ERROR_KEY = 'budget-mobile.fatal-js-error.v1';
-const FATAL_SHOWN_KEY = 'budget-mobile.fatal-js-error-shown.v1';
+// v2 intentionally gives the causal-error selector one fresh display. v1 may
+// contain the later recovery-aftershock timestamp that the first diagnostic
+// showed, which would otherwise suppress the earlier root-cause entry.
+export const FATAL_SHOWN_KEY = 'budget-mobile.fatal-js-error-shown.v2';
 const FATAL_JS_STACK_KEY = 'budget-mobile.fatal-js-stack.v1';
 
 /**

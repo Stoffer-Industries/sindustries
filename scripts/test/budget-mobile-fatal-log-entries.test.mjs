@@ -5,8 +5,10 @@ import test from 'node:test';
 import {
   JS_RUNTIME_ERROR_CODE,
   MAX_JS_STACK_MERGE_WINDOW_MS,
+  MAX_RECOVERY_CAUSE_WINDOW_MS,
   fitForKeychain,
   formatFatalErrorForDisplay,
+  isRecoveryAftermathError,
   mergeJsStackIntoRecord,
   pickNewestFatalError,
   selectNewestJsRuntimeError,
@@ -36,6 +38,10 @@ const RECOVERY_ROOT_SOURCE = readFileSync(
 );
 const FATAL_ERROR_ROOT_SOURCE = readFileSync(
   new URL('../../apps/budget-mobile/src/launch/fatalErrorRoot.tsx', import.meta.url),
+  'utf8'
+);
+const FATAL_LOG_STORE_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/src/launch/fatalLogStore.ts', import.meta.url),
   'utf8'
 );
 
@@ -88,6 +94,58 @@ test('the newest fatal wins when several are logged', () => {
   ];
 
   assert.equal(selectNewestJsRuntimeError(entries)?.message, 'second');
+});
+
+test('a later no-launchable recovery error does not hide the causal JavaScript fatal', () => {
+  const entries = [
+    {
+      timestamp: NOW - 100,
+      message: 'Unhandled JS Exception: TypeError: undefined is not a function',
+      code: JS_RUNTIME_ERROR_CODE
+    },
+    {
+      timestamp: NOW,
+      message:
+        'ErrorRecovery fatal exception: Description: No launchable updates found in database: Unknown error',
+      code: JS_RUNTIME_ERROR_CODE
+    }
+  ];
+
+  assert.equal(isRecoveryAftermathError(entries[1]), true);
+  assert.equal(selectNewestJsRuntimeError(entries)?.message, entries[0].message);
+});
+
+test('a no-launchable recovery error remains usable when it is the only fatal evidence', () => {
+  const recoveryOnly = {
+    timestamp: NOW,
+    message: 'No launchable updates found in database: Unknown error',
+    code: JS_RUNTIME_ERROR_CODE
+  };
+
+  assert.equal(selectNewestJsRuntimeError([recoveryOnly]), recoveryOnly);
+});
+
+test('an unrelated old JavaScript fatal is not paired with a newer recovery error', () => {
+  const oldFatal = {
+    timestamp: NOW - MAX_RECOVERY_CAUSE_WINDOW_MS - 1,
+    message: 'old unrelated failure',
+    code: JS_RUNTIME_ERROR_CODE
+  };
+  const recovery = {
+    timestamp: NOW,
+    message: 'No launchable updates found in database: Unknown error',
+    code: JS_RUNTIME_ERROR_CODE
+  };
+
+  assert.equal(selectNewestJsRuntimeError([oldFatal, recovery]), recovery);
+});
+
+test('the revised causal diagnostic gets a fresh one-time shown marker', () => {
+  assert.match(FATAL_LOG_STORE_SOURCE, /fatal-js-error-shown\.v2/);
+  assert.doesNotMatch(
+    FATAL_LOG_STORE_SOURCE,
+    /FATAL_SHOWN_KEY = 'budget-mobile\.fatal-js-error-shown\.v1'/
+  );
 });
 
 test('a log entry becomes a fatal record with the native logger frames', () => {
