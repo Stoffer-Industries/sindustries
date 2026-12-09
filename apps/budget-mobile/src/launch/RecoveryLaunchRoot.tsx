@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { FatalErrorScreen } from './FatalErrorScreen';
+import { dismissFatalDiagnostic } from './fatalDismissal';
 import type { FatalErrorRecord } from './fatalLogEntries';
 
 type LaunchState =
@@ -60,6 +61,25 @@ export function RecoveryLaunchRoot() {
     };
   }, []);
 
+  /**
+   * Dismisses the diagnostic: the same cleanup the fatal-error root does.
+   *
+   * Without it the persisted fatal is never marked as shown and never cleared,
+   * so the next launch reads the same keychain record and presents the same
+   * fatal again: the diagnostic would not be dismissible at all.
+   */
+  const dismissFatal = async (record: FatalErrorRecord) => {
+    try {
+      // SecureStore is required lazily: it has to stay out of the module graph
+      // that renders the recovery screen.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const store = require('./fatalLogStore') as typeof import('./fatalLogStore');
+      await dismissFatalDiagnostic(record, store);
+    } catch (error) {
+      console.warn('[budget-mobile] could not clear the persisted fatal error', error);
+    }
+  };
+
   const loadApp = () => {
     try {
       // These modules are part of the app path, not the recovery screen path.
@@ -82,7 +102,16 @@ export function RecoveryLaunchRoot() {
   }
 
   if (state.kind === 'fatal') {
-    return <FatalErrorScreen record={state.record} onDismiss={loadApp} />;
+    return (
+      <FatalErrorScreen
+        record={state.record}
+        onDismiss={() => {
+          // The cleanup finishes before the app is loaded, so the fatal it
+          // dismisses cannot take over the next launch.
+          void dismissFatal(state.record).then(loadApp);
+        }}
+      />
+    );
   }
 
   return (

@@ -19,6 +19,10 @@ import {
   installJsFatalCapture,
   readJsErrorStack
 } from '../../apps/budget-mobile/src/launch/jsFatalCapture.ts';
+import {
+  dismissFatalDiagnostic,
+  FATAL_DISMISSAL_TIMEOUT_MS
+} from '../../apps/budget-mobile/src/launch/fatalDismissal.ts';
 
 const NOW = 1_700_000_000_000;
 
@@ -30,6 +34,19 @@ const RECOVERY_ROOT_SOURCE = readFileSync(
   new URL('../../apps/budget-mobile/src/launch/RecoveryLaunchRoot.tsx', import.meta.url),
   'utf8'
 );
+const FATAL_ERROR_ROOT_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/src/launch/fatalErrorRoot.tsx', import.meta.url),
+  'utf8'
+);
+
+const FATAL_RECORD = {
+  message: 'boom',
+  nativeStacktrace: [],
+  jsStack: null,
+  timestamp: NOW,
+  updateId: 'abc-123',
+  source: 'update-log'
+};
 
 test('the recovery root is registered before risky launch modules are evaluated', () => {
   assert.match(INDEX_SOURCE, /registerRootComponent\(RecoveryLaunchRoot\)/);
@@ -366,4 +383,78 @@ test('a non-fatal error is handed on without a capture', () => {
   handler(new Error('boom'), false);
 
   assert.deepEqual(order, ['previous']);
+});
+
+test('dismissing the diagnostic marks the fatal shown and clears the persisted copies', async () => {
+  const calls = [];
+  const storage = {
+    markFatalShown: async (timestamp) => {
+      calls.push(['markFatalShown', timestamp]);
+    },
+    clearPersistedFatalError: async () => {
+      calls.push(['clearPersistedFatalError']);
+    },
+    clearPersistedJsFatalCapture: async () => {
+      calls.push(['clearPersistedJsFatalCapture']);
+    }
+  };
+
+  await dismissFatalDiagnostic(FATAL_RECORD, storage);
+
+  // The shown timestamp is written first: it is what stops the same fatal from
+  // taking over the next launch.
+  assert.deepEqual(calls, [
+    ['markFatalShown', NOW],
+    ['clearPersistedFatalError'],
+    ['clearPersistedJsFatalCapture']
+  ]);
+});
+
+test('a cleanup that hangs does not keep the user on the diagnostic screen', async () => {
+  let cleared = false;
+  const storage = {
+    markFatalShown: () => new Promise(() => {}),
+    clearPersistedFatalError: async () => {
+      cleared = true;
+    },
+    clearPersistedJsFatalCapture: async () => {}
+  };
+
+  const started = Date.now();
+  await dismissFatalDiagnostic(FATAL_RECORD, storage, { timeoutMs: 20 });
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 2000, `the dismissal must not block the app load (took ${elapsed}ms)`);
+  assert.equal(cleared, false, 'the cleanup was cut off by the timeout');
+  assert.equal(FATAL_DISMISSAL_TIMEOUT_MS, 2000);
+});
+
+test('a failing cleanup never throws', async () => {
+  const storage = {
+    markFatalShown: async () => {
+      throw new Error('the keychain is unhappy');
+    },
+    clearPersistedFatalError: async () => {},
+    clearPersistedJsFatalCapture: async () => {}
+  };
+
+  await dismissFatalDiagnostic(FATAL_RECORD, storage);
+});
+
+test('the recovery root clears the persisted fatal before it loads the app', () => {
+  const dismissCall = RECOVERY_ROOT_SOURCE.indexOf('dismissFatal(state.record)');
+  const loadCall = RECOVERY_ROOT_SOURCE.indexOf('.then(loadApp)');
+
+  assert.ok(dismissCall > -1, 'the recovery root must dismiss the fatal before loading the app');
+  assert.ok(loadCall > dismissCall, 'the cleanup must finish before the app is loaded');
+
+  // The broken wiring loaded the app straight from the diagnostic screen, so
+  // the persisted fatal was never cleared and the same fatal came back on the
+  // next launch.
+  assert.doesNotMatch(RECOVERY_ROOT_SOURCE, /onDismiss=\{loadApp\}/);
+});
+
+test('both launch roots dismiss the fatal through the same cleanup', () => {
+  assert.match(FATAL_ERROR_ROOT_SOURCE, /dismissFatalDiagnostic\(record/);
+  assert.match(RECOVERY_ROOT_SOURCE, /dismissFatalDiagnostic/);
 });

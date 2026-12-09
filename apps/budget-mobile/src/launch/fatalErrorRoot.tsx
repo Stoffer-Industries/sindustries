@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 import { FatalErrorScreen } from './FatalErrorScreen';
+import { dismissFatalDiagnostic } from './fatalDismissal';
 import { clearPersistedFatalError, clearPersistedJsFatalCapture, markFatalShown } from './fatalLogStore';
 import type { FatalErrorRecord } from './fatalLogEntries';
 
@@ -36,11 +37,13 @@ export function createFatalErrorRootComponent(record: FatalErrorRecord) {
         record={record}
         onDismiss={() => {
           void (async () => {
-            await markFatalShown(record.timestamp);
-            await clearPersistedFatalError();
-            await clearPersistedJsFatalCapture();
+            await dismissFatalDiagnostic(record, {
+              markFatalShown,
+              clearPersistedFatalError,
+              clearPersistedJsFatalCapture
+            });
+            setDismissed(true);
           })();
-          setDismissed(true);
         }}
       />
     );
