@@ -4,13 +4,17 @@ import test from 'node:test';
 
 import {
   JS_RUNTIME_ERROR_CODE,
+  MAX_FATAL_AGE_MS,
   MAX_JS_STACK_MERGE_WINDOW_MS,
   MAX_RECOVERY_CAUSE_WINDOW_MS,
+  classifyNoShow,
   fitForKeychain,
   formatFatalErrorForDisplay,
+  formatFatalSelectionEvidence,
   isRecoveryAftermathError,
   mergeJsStackIntoRecord,
   pickNewestFatalError,
+  selectJsRuntimeError,
   selectNewestJsRuntimeError,
   shouldBlockLaunch,
   toFatalErrorRecord
@@ -42,6 +46,10 @@ const FATAL_ERROR_ROOT_SOURCE = readFileSync(
 );
 const FATAL_LOG_STORE_SOURCE = readFileSync(
   new URL('../../apps/budget-mobile/src/launch/fatalLogStore.ts', import.meta.url),
+  'utf8'
+);
+const BOOTSTRAP_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/src/launch/bootstrap.ts', import.meta.url),
   'utf8'
 );
 
@@ -125,10 +133,10 @@ test('a no-launchable recovery error remains usable when it is the only fatal ev
   assert.equal(selectNewestJsRuntimeError([recoveryOnly]), recoveryOnly);
 });
 
-test('an unrelated old JavaScript fatal is not paired with a newer recovery error', () => {
-  const oldFatal = {
-    timestamp: NOW - MAX_RECOVERY_CAUSE_WINDOW_MS - 1,
-    message: 'old unrelated failure',
+test('a causal fatal wins over a newer recovery aftermath however far apart they are', () => {
+  const causal = {
+    timestamp: NOW - 68 * 60 * 1000,
+    message: 'the causal failure',
     code: JS_RUNTIME_ERROR_CODE
   };
   const recovery = {
@@ -137,7 +145,116 @@ test('an unrelated old JavaScript fatal is not paired with a newer recovery erro
     code: JS_RUNTIME_ERROR_CODE
   };
 
-  assert.equal(selectNewestJsRuntimeError([oldFatal, recovery]), recovery);
+  // The five-minute window was wrong for the device this diagnostic was built
+  // for: the real causal -> aftermath gap was about 68 minutes, so the window
+  // made the selector return the aftermath and the publish rendered the
+  // screen that had already been pasted back.
+  assert.equal(MAX_RECOVERY_CAUSE_WINDOW_MS, MAX_FATAL_AGE_MS);
+  assert.equal(selectNewestJsRuntimeError([causal, recovery]), causal);
+  assert.equal(selectJsRuntimeError([causal, recovery]).pick, 'causal');
+});
+
+test('the selection reports the evidence it used', () => {
+  const causal = {
+    timestamp: NOW - 68 * 60 * 1000,
+    message: 'the causal failure',
+    code: JS_RUNTIME_ERROR_CODE
+  };
+  const recovery = {
+    timestamp: NOW,
+    message: 'No launchable updates found in database: Unknown error',
+    code: JS_RUNTIME_ERROR_CODE
+  };
+  const noise = {
+    timestamp: NOW - 1,
+    message: 'update check failed',
+    code: 'UpdateServerUnreachable'
+  };
+
+  const withCausal = selectJsRuntimeError([noise, causal, recovery]);
+  assert.equal(withCausal.entry, causal);
+  assert.equal(withCausal.entriesRead, 3);
+  assert.equal(withCausal.jsRuntimeErrorCount, 2);
+  assert.equal(withCausal.pick, 'causal');
+
+  const aftermathOnly = selectJsRuntimeError([noise, recovery]);
+  assert.equal(aftermathOnly.entry, recovery);
+  assert.equal(aftermathOnly.entriesRead, 2);
+  assert.equal(aftermathOnly.jsRuntimeErrorCount, 1);
+  assert.equal(aftermathOnly.pick, 'aftermath-fallback');
+
+  const nothing = selectJsRuntimeError([noise]);
+  assert.equal(nothing.entry, null);
+  assert.equal(nothing.entriesRead, 1);
+  assert.equal(nothing.jsRuntimeErrorCount, 0);
+  assert.equal(nothing.pick, 'none');
+
+  assert.deepEqual(selectJsRuntimeError(null), {
+    entry: null,
+    entriesRead: 0,
+    jsRuntimeErrorCount: 0,
+    pick: 'none'
+  });
+});
+
+test('the evidence block says what was read, what was picked and where it came from', () => {
+  const text = formatFatalSelectionEvidence({
+    entriesRead: 42,
+    jsRuntimeErrorCount: 3,
+    logPick: 'causal',
+    source: 'update-log',
+    selectedTimestamp: NOW
+  });
+
+  assert.match(text, /Evidence:/);
+  assert.match(text, /Log entries read: 42 \(JavaScript fatal entries: 3\)/);
+  assert.match(text, /the causal JavaScript fatal/);
+  assert.match(text, /the expo-updates log store/);
+  assert.match(text, new RegExp(new Date(NOW).toISOString()));
+
+  const fallback = formatFatalSelectionEvidence({
+    entriesRead: 7,
+    jsRuntimeErrorCount: 1,
+    logPick: 'aftermath-fallback',
+    source: 'js-capture',
+    selectedTimestamp: NOW
+  });
+  assert.match(fallback, /the recovery aftermath/);
+  assert.match(fallback, /the app's own JavaScript capture/);
+});
+
+test('a record that was not shown says why it was not shown', () => {
+  const record = toFatalErrorRecord(
+    { timestamp: NOW, message: 'boom', code: JS_RUNTIME_ERROR_CODE, updateId: null },
+    'update-log'
+  );
+
+  assert.equal(classifyNoShow(null, { now: NOW }), 'no-entry');
+  assert.equal(classifyNoShow(record, { now: NOW }), 'present-not-shown');
+  // The entry WAS available, it had already been shown: that is not the same
+  // fact as "no entry was available".
+  assert.equal(
+    classifyNoShow(record, { now: NOW, alreadyShownTimestamp: NOW }),
+    'already-shown'
+  );
+  assert.equal(
+    classifyNoShow(record, { now: NOW + MAX_FATAL_AGE_MS + 1 }),
+    'stale'
+  );
+  assert.equal(
+    classifyNoShow({ ...record, message: '' }, { now: NOW }),
+    'no-message'
+  );
+});
+
+test('the bootstrap and the recovery root carry the reason and the evidence', () => {
+  assert.match(BOOTSTRAP_SOURCE, /classifyNoShow\(record/);
+  assert.match(BOOTSTRAP_SOURCE, /kind: 'app', reason, evidence/);
+  assert.match(BOOTSTRAP_SOURCE, /kind: 'fatal', record, evidence/);
+  assert.match(RECOVERY_ROOT_SOURCE, /formatFatalSelectionEvidence/);
+  // The "already shown" case must not read as "no entry was available".
+  assert.match(RECOVERY_ROOT_SOURCE, /already shown and dismissed/);
+  assert.match(RECOVERY_ROOT_SOURCE, /No JavaScript fatal entry was available/);
 });
 
 test('the revised causal diagnostic gets a fresh one-time shown marker', () => {

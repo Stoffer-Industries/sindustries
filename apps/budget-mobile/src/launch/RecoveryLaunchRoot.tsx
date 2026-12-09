@@ -3,17 +3,46 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 
 import { FatalErrorScreen } from './FatalErrorScreen';
 import { dismissFatalDiagnostic } from './fatalDismissal';
-import type { FatalErrorRecord } from './fatalLogEntries';
+import {
+  formatFatalSelectionEvidence,
+  type FatalErrorRecord,
+  type FatalNoShowReason,
+  type FatalSelectionEvidence
+} from './fatalLogEntries';
 
 type LaunchState =
   | { kind: 'checking' }
-  | { kind: 'fatal'; record: FatalErrorRecord }
-  | { kind: 'unavailable'; detail: string }
+  | { kind: 'fatal'; record: FatalErrorRecord; evidence: FatalSelectionEvidence }
+  | { kind: 'unavailable'; detail: string; evidence: FatalSelectionEvidence | null }
   | { kind: 'app'; component: React.ComponentType };
 
 function describeFailure(error: unknown): string {
   if (error instanceof Error) return error.stack || error.message;
   return String(error);
+}
+
+/**
+ * The text for the case where a fatal record exists but is not shown.
+ *
+ * "No JavaScript fatal entry was available" used to be the message for every
+ * outcome without a record, including the case where the entry WAS available
+ * and was suppressed as already-shown. The next paste-back has to say which
+ * one it is, so each reason gets its own sentence.
+ */
+function describeUnavailable(reason: FatalNoShowReason): string {
+  if (reason === 'already-shown') {
+    return 'A JavaScript fatal entry was available in the expo-updates log store, but it was already shown and dismissed, so it does not take over the launch again.';
+  }
+  if (reason === 'stale') {
+    return 'A JavaScript fatal entry was available in the expo-updates log store, but it is older than the 24-hour window, so it is not shown again.';
+  }
+  if (reason === 'no-message') {
+    return 'A fatal entry was available in the expo-updates log store, but it carried no message, so there is nothing to show.';
+  }
+  if (reason === 'present-not-shown') {
+    return 'A JavaScript fatal entry was available, but it was not shown.';
+  }
+  return 'No JavaScript fatal entry was available in the expo-updates log store, the persisted keychain copy, or the app\u2019s own JavaScript capture.';
 }
 
 /**
@@ -42,17 +71,22 @@ export function RecoveryLaunchRoot() {
         if (cancelled) return;
 
         if (outcome.kind === 'fatal') {
-          setState({ kind: 'fatal', record: outcome.record });
+          setState({ kind: 'fatal', record: outcome.record, evidence: outcome.evidence });
           return;
         }
 
         setState({
           kind: 'unavailable',
-          detail: 'No JavaScript fatal entry was available in the expo-updates log store.'
+          detail: describeUnavailable(outcome.reason),
+          evidence: outcome.evidence
         });
       } catch (error) {
         if (cancelled) return;
-        setState({ kind: 'unavailable', detail: `Launch bootstrap failed: ${describeFailure(error)}` });
+        setState({
+          kind: 'unavailable',
+          detail: `Launch bootstrap failed: ${describeFailure(error)}`,
+          evidence: null
+        });
       }
     })();
 
@@ -92,7 +126,11 @@ export function RecoveryLaunchRoot() {
       const { default: App } = require('../../App') as typeof import('../../App');
       setState({ kind: 'app', component: App });
     } catch (error) {
-      setState({ kind: 'unavailable', detail: `App module failed to load: ${describeFailure(error)}` });
+      setState({
+        kind: 'unavailable',
+        detail: `App module failed to load: ${describeFailure(error)}`,
+        evidence: null
+      });
     }
   };
 
@@ -105,6 +143,7 @@ export function RecoveryLaunchRoot() {
     return (
       <FatalErrorScreen
         record={state.record}
+        evidence={state.evidence}
         onDismiss={() => {
           // The cleanup finishes before the app is loaded, so the fatal it
           // dismisses cannot take over the next launch.
@@ -126,6 +165,11 @@ export function RecoveryLaunchRoot() {
         {state.kind === 'unavailable' ? (
           <Text selectable style={styles.code}>
             {state.detail}
+          </Text>
+        ) : null}
+        {state.kind === 'unavailable' && state.evidence ? (
+          <Text selectable style={styles.code}>
+            {formatFatalSelectionEvidence(state.evidence)}
           </Text>
         ) : null}
       </ScrollView>
