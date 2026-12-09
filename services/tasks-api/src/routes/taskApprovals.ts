@@ -8,6 +8,7 @@ import { validApprovalTypes } from './tasks/_constants.ts';
 import { loadRequiredApprovalsConfig, requiredApprovalsFor } from '../config/requiredApprovals.ts';
 import { workflowHandoffForApproval } from '../config/workflowHandoffs.ts';
 import { evaluateQaAttestation, QA_EVIDENCE_GATE_BLOCKED } from '../lib/qaEvidenceAttestation.ts';
+import { recordTaskChange } from '../lib/changeCursor.ts';
 
 export const taskApprovalsRouter = Router();
 
@@ -151,7 +152,13 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
       const existing = await tx.taskApproval.findUnique({ where: { taskId_type: { taskId: id, type } } });
       if (existing?.state === 'approved' && existing.owner === actor && existing.note === note) {
         const handoffUpdate = approvalHandoffUpdate(task, type, 'approved');
-        if (handoffUpdate) await tx.task.update({ where: { id }, data: handoffUpdate });
+        if (handoffUpdate) {
+          await tx.task.update({ where: { id }, data: handoffUpdate });
+          // Durable change cursor (task a3eaf271) - clearing the handoff is
+          // a committed, board-visible task change, so it gets its own
+          // cursor row inside the same transaction.
+          await recordTaskChange(tx, { taskId: id, kind: 'approval', actor });
+        }
         return { kind: 'approval', approval: existing } as const;
       }
       const now = new Date();
@@ -184,6 +191,12 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
       const handoffUpdate = approvalHandoffUpdate(task, type, 'approved');
       if (handoffUpdate) await tx.task.update({ where: { id }, data: handoffUpdate });
       await tx.taskComment.create({ data: { taskId: id, author: actor, body: approvalAuditBody(type, 'approved', actor) } });
+      // Durable change cursor (task a3eaf271) - written INSIDE the approval's
+      // own transaction, so a cursor row can never describe an approval that
+      // was rolled back, and a committed approval can never be missing
+      // from the cursor. An approval change is board-visible: the board
+      // shows the approval badge, so a client must be told to refresh it.
+      await recordTaskChange(tx, { taskId: id, kind: 'approval', actor });
       return { kind: 'approval', approval } as const;
     });
     if (result.kind === 'missing') return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
@@ -224,7 +237,12 @@ taskApprovalsRouter.delete('/tasks/:id/approvals/:type', requireApprovalPrincipa
       if (!existing || existing.state === 'revoked') {
         if (existing?.state === 'revoked') {
           const handoffUpdate = approvalHandoffUpdate(task, type, 'revoked');
-          if (handoffUpdate) await tx.task.update({ where: { id }, data: handoffUpdate });
+          if (handoffUpdate) {
+            await tx.task.update({ where: { id }, data: handoffUpdate });
+            // Durable change cursor (task a3eaf271) - restoring the
+            // handoff gate is a committed, board-visible task change.
+            await recordTaskChange(tx, { taskId: id, kind: 'approval', actor });
+          }
         }
         return { kind: 'approval', approval: existing ?? null } as const;
       }
@@ -235,6 +253,9 @@ taskApprovalsRouter.delete('/tasks/:id/approvals/:type', requireApprovalPrincipa
       const handoffUpdate = approvalHandoffUpdate(task, type, 'revoked');
       if (handoffUpdate) await tx.task.update({ where: { id }, data: handoffUpdate });
       await tx.taskComment.create({ data: { taskId: id, author: actor, body: approvalAuditBody(type, 'revoked', actor) } });
+      // Durable change cursor (task a3eaf271) - same transaction as the
+      // revocation, for the same reason as the approval path.
+      await recordTaskChange(tx, { taskId: id, kind: 'approval', actor });
       return { kind: 'approval', approval } as const;
     });
     if (result.kind === 'missing') return notFound(res, 'TASK_NOT_FOUND', 'Task not found');

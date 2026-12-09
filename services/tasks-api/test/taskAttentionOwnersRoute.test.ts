@@ -633,3 +633,100 @@ describe('PATCH /tasks/:id/attention-owners/:rowId (task 91864257 AC6)', () => {
     expect(finalWrite).toBeDefined();
   });
 });
+
+// Task a3eaf271: the attention-owner stack is part of the task's
+// board-visible state, so every attention-owner write path must write a
+// durable change-cursor row inside the same transaction as the rows it
+// describes. A write that leaves the stack exactly as it was must NOT
+// announce a change.
+describe('durable change cursor on the attention-owner write paths (task a3eaf271)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation(async (fn) => fn(prismaMock));
+  });
+
+  it('writes an attention-owner cursor row when the reconcile adds an owner', async () => {
+    prismaMock.task.findFirst
+      .mockResolvedValueOnce({ id: TASK_ID, attentionOwners: [] })
+      .mockResolvedValueOnce(taskFixture({
+        attentionOwners: [attentionRowFixture({ owner: 'Quinn', addedBy: 'Rowan', note: 'QA is deferred' })]
+      }));
+    prismaMock.taskAttentionOwner.findMany.mockResolvedValueOnce([]);
+    prismaMock.taskAttentionOwner.create.mockResolvedValueOnce(attentionRowFixture({
+      owner: 'Quinn',
+      addedBy: 'Rowan',
+      note: 'QA is deferred'
+    }));
+
+    const response = await request(createApp())
+      .post(`/api/v1/tasks/${TASK_ID}/attention-owners/reconcile`)
+      .set(auth(ROWAN_TOKEN))
+      .send({ attentionOwners: ['Quinn'], note: 'QA is deferred' });
+
+    expect(response.status).toBe(200);
+    expect(prismaMock.taskChangeEvent.create).toHaveBeenCalledWith({
+      data: { taskId: TASK_ID, kind: 'attention_owner', actor: 'Rowan' }
+    });
+  });
+
+  it('does not announce a change when the reconcile leaves the stack as it was', async () => {
+    const row = attentionRowFixture({ owner: 'Quinn', addedBy: 'Rowan', note: 'QA is deferred' });
+    prismaMock.task.findFirst
+      .mockResolvedValueOnce({ id: TASK_ID, attentionOwners: [row] })
+      .mockResolvedValueOnce(taskFixture({ attentionOwners: [row] }));
+    prismaMock.taskAttentionOwner.findMany.mockResolvedValueOnce([row]);
+
+    const response = await request(createApp())
+      .post(`/api/v1/tasks/${TASK_ID}/attention-owners/reconcile`)
+      .set(auth(ROWAN_TOKEN))
+      .send({ attentionOwners: ['Quinn'], note: 'QA is deferred' });
+
+    expect(response.status).toBe(200);
+    expect(prismaMock.taskChangeEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('writes an attention-owner cursor row when the top slot is resolved', async () => {
+    const top = attentionRowFixture({ id: 'ao-top', owner: 'Quinn', position: 0 });
+    const second = attentionRowFixture({ id: 'ao-2', owner: 'Rowan', position: 1 });
+    prismaMock.task.findFirst
+      .mockResolvedValueOnce(taskFixture({ attentionOwners: [top, second] }))
+      .mockResolvedValueOnce(taskFixture({ attentionOwners: [second] }));
+    prismaMock.taskAttentionOwner.findMany.mockResolvedValue([second]);
+    prismaMock.taskAttentionOwner.delete.mockResolvedValue(top);
+    prismaMock.taskComment.create.mockResolvedValue({});
+
+    const response = await request(createApp())
+      .post(`/api/v1/tasks/${TASK_ID}/attention-owners/self-resolve`)
+      .set(auth(QUINN_TOKEN))
+      .send({ note: 'unblocked' });
+
+    expect(response.status).toBe(200);
+    expect(prismaMock.taskChangeEvent.create).toHaveBeenCalledWith({
+      data: { taskId: TASK_ID, kind: 'attention_owner', actor: 'Quinn' }
+    });
+  });
+
+  it('writes an attention-owner cursor row when a row is removed', async () => {
+    const rows = [
+      attentionRowFixture({ id: 'ao-1', owner: 'Quinn', position: 0 }),
+      attentionRowFixture({ id: 'ao-2', owner: 'Rowan', position: 1 })
+    ];
+    prismaMock.task.findFirst
+      .mockResolvedValueOnce(taskFixture({ attentionOwners: rows }))
+      .mockResolvedValueOnce(taskFixture({ attentionOwners: [rows[0]] }));
+    prismaMock.taskAttentionOwner.findUnique.mockResolvedValue(rows[1]);
+    prismaMock.taskAttentionOwner.findMany.mockResolvedValue([rows[0]]);
+    prismaMock.taskAttentionOwner.delete.mockResolvedValue(rows[1]);
+    prismaMock.taskComment.create.mockResolvedValue({});
+
+    const response = await request(createApp())
+      .delete(`/api/v1/tasks/${TASK_ID}/attention-owners/ao-2`)
+      .set(auth(QUINN_TOKEN))
+      .send({ reason: 'no longer relevant' });
+
+    expect(response.status).toBe(200);
+    expect(prismaMock.taskChangeEvent.create).toHaveBeenCalledWith({
+      data: { taskId: TASK_ID, kind: 'attention_owner', actor: 'Quinn' }
+    });
+  });
+});
