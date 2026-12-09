@@ -1,0 +1,183 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import { useTasks } from './useTasks';
+import { fetchTask, fetchTasks, openTaskChangeStream } from './tasksApi';
+
+vi.mock('./tasksApi', () => ({
+  fetchTasks: vi.fn(),
+  fetchTask: vi.fn(),
+  openTaskChangeStream: vi.fn(),
+  createTask: vi.fn(),
+  updateTask: vi.fn(),
+  archiveTask: vi.fn(),
+  createTaskComment: vi.fn()
+}));
+
+// A stable filters object: a fresh object on every render would change
+// `reloadTasks`' identity and re-trigger the mount effect forever.
+const FILTERS = { status: 'open' };
+
+function task(id, extra = {}) {
+  return { id, title: `task ${id}`, status: 'open', ...extra };
+}
+
+// jsdom exposes visibilityState as a getter-only property.
+function setVisibility(value) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('useTasks targeted refresh', () => {
+  let emitFrame;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchTasks.mockReset();
+    fetchTask.mockReset();
+    openTaskChangeStream.mockReset();
+    emitFrame = null;
+    setVisibility('visible');
+
+    fetchTasks.mockResolvedValue([task('a'), task('b')]);
+    fetchTask.mockImplementation(async (id) => task(id, { refreshed: true }));
+    openTaskChangeStream.mockImplementation((options) => {
+      emitFrame = options.onFrame;
+      // The stream stays open for the life of the test.
+      return new Promise(() => {});
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Mount the board and let the stream come up. Once the `hello` frame has
+   * landed the stream is the fast path and the poll interval is off, so a
+   * full-list call in a test can only come from an explicit list reload.
+   */
+  async function mountBoard(options = {}) {
+    const view = renderHook(() => useTasks(FILTERS, options));
+    await flush();
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitFrame({ event: 'hello', id: '41253', data: { cursor: '41253' } });
+    });
+
+    return view;
+  }
+
+  it('refreshes only the changed tasks and does not call the full-list endpoint', async () => {
+    const { result } = await mountBoard();
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41254',
+        data: { taskIds: ['a', 'b'], kinds: ['updated'] }
+      });
+    });
+    await flush();
+
+    expect(fetchTask).toHaveBeenCalledTimes(2);
+    expect(fetchTask).toHaveBeenCalledWith('a');
+    expect(fetchTask).toHaveBeenCalledWith('b');
+    // The full list was fetched once, for the initial load, and never again.
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+    // The targeted result reached local state.
+    expect(result.current.tasks.every((entry) => entry.refreshed === true)).toBe(true);
+  });
+
+  it('does not refresh a task that has an unsaved draft', async () => {
+    const { result } = await mountBoard({ getDirtyTaskIds: () => ['b'] });
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41254',
+        data: { taskIds: ['a', 'b'], kinds: ['updated'] }
+      });
+    });
+    await flush();
+
+    expect(fetchTask).toHaveBeenCalledTimes(1);
+    expect(fetchTask).toHaveBeenCalledWith('a');
+    expect(fetchTask).not.toHaveBeenCalledWith('b');
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    const dirty = result.current.tasks.find((entry) => entry.id === 'b');
+    const clean = result.current.tasks.find((entry) => entry.id === 'a');
+    expect(dirty.refreshed).toBeUndefined();
+    expect(clean.refreshed).toBe(true);
+  });
+
+  it('reloads the full list on a resync frame', async () => {
+    await mountBoard();
+
+    await act(async () => {
+      emitFrame({ event: 'resync', id: '41500', data: { reason: 'cursor_expired' } });
+    });
+    await flush();
+
+    expect(fetchTasks).toHaveBeenCalledTimes(2);
+    expect(fetchTask).not.toHaveBeenCalled();
+  });
+
+  it('reloads the full list instead of many detail calls once the id count is too large', async () => {
+    await mountBoard();
+
+    const ids = Array.from({ length: 51 }, (_, index) => `t${index}`);
+    await act(async () => {
+      emitFrame({ event: 'task-change', id: '41255', data: { taskIds: ids, kinds: ['updated'] } });
+    });
+    await flush();
+
+    expect(fetchTasks).toHaveBeenCalledTimes(2);
+    expect(fetchTask).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh anything while the tab is hidden', async () => {
+    await mountBoard();
+
+    await act(async () => {
+      setVisibility('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41256',
+        data: { taskIds: ['a', 'b'], kinds: ['updated'] }
+      });
+    });
+    await flush();
+
+    expect(fetchTask).not.toHaveBeenCalled();
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not add a task that is not on the board to the visible list', async () => {
+    const { result } = await mountBoard();
+
+    await act(async () => {
+      emitFrame({
+        event: 'task-change',
+        id: '41257',
+        data: { taskIds: ['c'], kinds: ['created'] }
+      });
+    });
+    await flush();
+
+    expect(fetchTask).toHaveBeenCalledWith('c');
+    expect(result.current.tasks.map((entry) => entry.id)).toEqual(['a', 'b']);
+  });
+});
