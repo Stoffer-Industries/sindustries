@@ -51,8 +51,22 @@ export const MAX_PERSISTED_JS_STACK_CHARS = 1200;
  */
 export const MAX_JS_STACK_MERGE_WINDOW_MS = 300_000;
 
-/** A recovery aftershock must be close enough to belong to the causal fatal. */
-export const MAX_RECOVERY_CAUSE_WINDOW_MS = 300_000;
+/**
+ * How far apart a causal fatal and its recovery aftermath may be.
+ *
+ * This used to be five minutes, and that was wrong for the device the
+ * diagnostic was built for: the real causal -> aftermath gap there was about
+ * 68 minutes, so the selector fell back to the aftermath and the publish
+ * rendered the screen that had already been pasted back.
+ *
+ * The bound is the same one the rest of the module already uses: a fatal the
+ * launch gate would still be willing to show (MAX_FATAL_AGE_MS) and an entry
+ * the log store still holds (MAX_LOG_LOOKBACK_MS) are inside those bounds by
+ * definition. The rule is therefore: the newest non-aftermath entry whenever
+ * the store holds one, the aftermath only when it is the sole JavaScript
+ * fatal in the store.
+ */
+export const MAX_RECOVERY_CAUSE_WINDOW_MS = MAX_FATAL_AGE_MS;
 
 /** The shape of an expo-updates log entry, narrowed to the fields we use. */
 export type UpdatesLogEntryLike = {
@@ -99,24 +113,50 @@ export function isRecoveryAftermathError(entry: UpdatesLogEntryLike): boolean {
   return entry.message.includes('No launchable updates found in database');
 }
 
+/** Which JavaScript fatal the selector picked, and what it had to work with. */
+export type LogSelection = {
+  /** The selected entry, when the store held a JavaScript fatal. */
+  entry: UpdatesLogEntryLike | null;
+  /** How many entries the log store returned. */
+  entriesRead: number;
+  /** How many of them were JavaScript runtime errors. */
+  jsRuntimeErrorCount: number;
+  /**
+   * Which kind of JavaScript fatal was selected: the causal one, the recovery
+   * aftermath (taken because the store held no causal fatal), or none.
+   */
+  pick: 'causal' | 'aftermath-fallback' | 'none';
+};
+
 /**
- * Picks the most recent causal JavaScript fatal from expo-updates' log entries.
+ * Picks the causal JavaScript fatal from expo-updates' log entries and reports
+ * the evidence it used.
  *
  * When error recovery itself later fails, expo-updates records another
  * JSRuntimeError saying that no launchable update exists. Prefer the newest
  * non-recovery entry so the diagnostic shows the error that started the
  * pipeline. Keep the recovery entry as a fallback when it is the only evidence.
  * Other log entries (update checks, asset failures) are ignored on purpose.
+ *
+ * The evidence is part of the result on purpose: a screen that comes back
+ * unchanged has to be legible as "there was no causal entry to select", and
+ * that is only possible if the diagnostic says what it read and what it
+ * picked.
  */
-export function selectNewestJsRuntimeError(
+export function selectJsRuntimeError(
   entries: readonly UpdatesLogEntryLike[] | null | undefined
-): UpdatesLogEntryLike | null {
-  if (!Array.isArray(entries)) return null;
+): LogSelection {
+  if (!Array.isArray(entries)) {
+    return { entry: null, entriesRead: 0, jsRuntimeErrorCount: 0, pick: 'none' };
+  }
 
   let newest: UpdatesLogEntryLike | null = null;
   let newestCausal: UpdatesLogEntryLike | null = null;
+  let jsRuntimeErrorCount = 0;
+
   for (const entry of entries) {
     if (!isJsRuntimeError(entry)) continue;
+    jsRuntimeErrorCount += 1;
     if (!newest || (entry.timestamp ?? 0) > (newest.timestamp ?? 0)) newest = entry;
     if (
       !isRecoveryAftermathError(entry) &&
@@ -125,12 +165,44 @@ export function selectNewestJsRuntimeError(
       newestCausal = entry;
     }
   }
-  if (!newestCausal || !newest) return newest;
-  if (!isRecoveryAftermathError(newest)) return newestCausal;
 
-  return newest.timestamp - newestCausal.timestamp <= MAX_RECOVERY_CAUSE_WINDOW_MS
-    ? newestCausal
-    : newest;
+  if (!newestCausal) {
+    // No causal fatal in the store: the aftermath is the fallback, and only
+    // when it is the only JavaScript fatal there is.
+    return {
+      entry: newest,
+      entriesRead: entries.length,
+      jsRuntimeErrorCount,
+      pick: newest ? 'aftermath-fallback' : 'none'
+    };
+  }
+
+  if (!newest || !isRecoveryAftermathError(newest)) {
+    return {
+      entry: newestCausal,
+      entriesRead: entries.length,
+      jsRuntimeErrorCount,
+      pick: 'causal'
+    };
+  }
+
+  // The newest entry is the recovery aftermath. The causal fatal is the one
+  // that started the pipeline, so it wins unless the two are further apart
+  // than the age gate would ever show anyway.
+  const gapMs = (newest.timestamp ?? 0) - (newestCausal.timestamp ?? 0);
+  return {
+    entry: gapMs <= MAX_RECOVERY_CAUSE_WINDOW_MS ? newestCausal : newest,
+    entriesRead: entries.length,
+    jsRuntimeErrorCount,
+    pick: gapMs <= MAX_RECOVERY_CAUSE_WINDOW_MS ? 'causal' : 'aftermath-fallback'
+  };
+}
+
+/** Picks the most recent causal JavaScript fatal from expo-updates' log entries. */
+export function selectNewestJsRuntimeError(
+  entries: readonly UpdatesLogEntryLike[] | null | undefined
+): UpdatesLogEntryLike | null {
+  return selectJsRuntimeError(entries).entry;
 }
 
 export function toFatalErrorRecord(
@@ -264,6 +336,109 @@ export function shouldBlockLaunch(
   }
 
   return true;
+}
+
+/** Why a fatal record was found but not shown. */
+export type FatalNoShowReason =
+  /** Nothing was found in any source. */
+  | 'no-entry'
+  /** A record was found, but it carries no message. */
+  | 'no-message'
+  /** A record was found, but the user has already been shown it. */
+  | 'already-shown'
+  /** A record was found, but it is older than the age gate. */
+  | 'stale'
+  /** A record was found and is fresh, but it was not shown anyway. */
+  | 'present-not-shown';
+
+/**
+ * Classifies why a fatal record did not take over the launch.
+ *
+ * The distinction matters: "there was no entry" and "there was an entry and
+ * it was already shown" are different facts, and a single message for both
+ * makes the diagnostic unreadable. The second device result said "No
+ * JavaScript fatal entry was available" while the entry WAS available and had
+ * been suppressed as already-shown.
+ */
+export function classifyNoShow(
+  record: FatalErrorRecord | null | undefined,
+  options: { now?: number; alreadyShownTimestamp?: number | null } = {}
+): FatalNoShowReason {
+  if (!record) return 'no-entry';
+  if (!record.message) return 'no-message';
+
+  const now = options.now ?? Date.now();
+  const alreadyShownTimestamp = options.alreadyShownTimestamp ?? null;
+
+  if (alreadyShownTimestamp != null && record.timestamp <= alreadyShownTimestamp) {
+    return 'already-shown';
+  }
+  if (now - record.timestamp > MAX_FATAL_AGE_MS) return 'stale';
+
+  return 'present-not-shown';
+}
+
+/**
+ * What the diagnostic had to work with, so a paste-back can be read.
+ *
+ * Without this, a screen that comes back unchanged is indistinguishable from
+ * a screen that did the right thing.
+ */
+export type FatalSelectionEvidence = {
+  /** How many entries the expo-updates log store returned. */
+  entriesRead: number;
+  /** How many of them were JavaScript runtime errors. */
+  jsRuntimeErrorCount: number;
+  /** Which kind of JavaScript fatal the log store held. */
+  logPick: 'causal' | 'aftermath-fallback' | 'none';
+  /** Where the record on the screen came from. */
+  source: FatalErrorRecord['source'] | null;
+  /** When that failure happened, in epoch milliseconds. */
+  selectedTimestamp: number | null;
+};
+
+/** The human name of a record source. */
+export function describeFatalSource(source: FatalErrorRecord['source']): string {
+  if (source === 'update-log') return 'the expo-updates log store';
+  if (source === 'keychain') return 'the persisted keychain copy';
+  return "the app's own JavaScript capture";
+}
+
+/**
+ * Renders the evidence block of the diagnostic.
+ *
+ * The screen has to answer three questions on its own: how much was read,
+ * what was picked, and where the shown record came from.
+ */
+export function formatFatalSelectionEvidence(evidence: FatalSelectionEvidence): string {
+  const lines: string[] = [];
+
+  lines.push('Evidence:');
+  lines.push(
+    `Log entries read: ${evidence.entriesRead} (JavaScript fatal entries: ${evidence.jsRuntimeErrorCount}).`
+  );
+
+  if (evidence.logPick === 'causal') {
+    lines.push('Log selection: the causal JavaScript fatal, not the recovery aftermath.');
+  } else if (evidence.logPick === 'aftermath-fallback') {
+    lines.push(
+      'Log selection: the recovery aftermath, because the log store held no causal JavaScript fatal.'
+    );
+  } else {
+    lines.push('Log selection: none, the log store held no JavaScript fatal.');
+  }
+
+  if (evidence.source) {
+    const when =
+      evidence.selectedTimestamp != null
+        ? `, at ${new Date(evidence.selectedTimestamp).toISOString()}`
+        : '';
+    lines.push(`Shown record: ${describeFatalSource(evidence.source)}${when}.`);
+  } else {
+    lines.push('Shown record: none.');
+  }
+
+  return lines.join('\n');
 }
 
 /** The text shown on the diagnostic screen. */

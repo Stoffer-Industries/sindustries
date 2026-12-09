@@ -6,9 +6,10 @@ import {
   MAX_PERSISTED_JS_STACK_CHARS,
   MAX_PERSISTED_MESSAGE_CHARS,
   fitForKeychain,
-  selectNewestJsRuntimeError,
+  selectJsRuntimeError,
   toFatalErrorRecord,
   type FatalErrorRecord,
+  type LogSelection,
   type UpdatesLogEntryLike
 } from './fatalLogEntries';
 import type { JsFatalCapture } from './jsFatalCapture';
@@ -42,17 +43,36 @@ const FATAL_JS_STACK_KEY = 'budget-mobile.fatal-js-stack.v1';
  */
 export const FATAL_CAPTURE_TIMEOUT_MS = 2000;
 
-/** Reads the newest JavaScript fatal error from the expo-updates log store. */
-export async function readUpdateLogFatalError(): Promise<FatalErrorRecord | null> {
+/** What the expo-updates log store held, and what was picked out of it. */
+export type UpdateLogRead = {
+  record: FatalErrorRecord | null;
+  entriesRead: number;
+  jsRuntimeErrorCount: number;
+  pick: LogSelection['pick'];
+};
+
+/**
+ * Reads the causal JavaScript fatal error from the expo-updates log store.
+ *
+ * The counts and the pick travel with the record: the diagnostic has to be
+ * able to say what it read and what it chose, otherwise a screen that comes
+ * back unchanged cannot be read as "there was no causal entry to select".
+ */
+export async function readUpdateLogFatalError(): Promise<UpdateLogRead> {
   try {
     const entries = (await Updates.readLogEntriesAsync(MAX_LOG_LOOKBACK_MS)) as
       | UpdatesLogEntryLike[]
       | undefined;
-    const newest = selectNewestJsRuntimeError(entries);
-    return newest ? toFatalErrorRecord(newest, 'update-log') : null;
+    const selection = selectJsRuntimeError(entries);
+    return {
+      record: selection.entry ? toFatalErrorRecord(selection.entry, 'update-log') : null,
+      entriesRead: selection.entriesRead,
+      jsRuntimeErrorCount: selection.jsRuntimeErrorCount,
+      pick: selection.pick
+    };
   } catch (error) {
     console.warn('[budget-mobile] could not read the expo-updates log', error);
-    return null;
+    return { record: null, entriesRead: 0, jsRuntimeErrorCount: 0, pick: 'none' };
   }
 }
 

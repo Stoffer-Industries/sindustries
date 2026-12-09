@@ -1,10 +1,16 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { formatFatalErrorForDisplay, type FatalErrorRecord } from './fatalLogEntries';
+import {
+  formatFatalErrorForDisplay,
+  formatFatalSelectionEvidence,
+  type FatalErrorRecord,
+  type FatalSelectionEvidence
+} from './fatalLogEntries';
 
 type Props = {
   record: FatalErrorRecord;
+  evidence?: FatalSelectionEvidence;
   onDismiss: () => void;
 };
 
@@ -15,7 +21,7 @@ type Props = {
  * failure: expo-updates deletes its own copy of the error on the next remote
  * update check.
  */
-export function FatalErrorScreen({ record, onDismiss }: Props) {
+export function FatalErrorScreen({ record, evidence, onDismiss }: Props) {
   return (
     <View style={styles.root}>
       <ScrollView contentContainerStyle={styles.content}>
@@ -28,6 +34,11 @@ export function FatalErrorScreen({ record, onDismiss }: Props) {
         <Text selectable style={styles.code}>
           {formatFatalErrorForDisplay(record)}
         </Text>
+        {evidence ? (
+          <Text selectable style={styles.code}>
+            {formatFatalSelectionEvidence(evidence)}
+          </Text>
+        ) : null}
       </ScrollView>
       <TouchableOpacity style={styles.button} onPress={onDismiss} accessibilityRole="button">
         <Text style={styles.buttonText}>Try the app anyway</Text>

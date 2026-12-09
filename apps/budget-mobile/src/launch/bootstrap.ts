@@ -1,9 +1,12 @@
 import { scrubClerkClientJwtOnce } from '../state/clerkTokenCache';
 import {
+  classifyNoShow,
   mergeJsStackIntoRecord,
   pickNewestFatalError,
   shouldBlockLaunch,
-  type FatalErrorRecord
+  type FatalErrorRecord,
+  type FatalNoShowReason,
+  type FatalSelectionEvidence
 } from './fatalLogEntries';
 import {
   clearPersistedFatalError,
@@ -17,8 +20,8 @@ import {
 import { installJsFatalCapture } from './jsFatalCapture';
 
 export type LaunchBootstrapOutcome =
-  | { kind: 'app' }
-  | { kind: 'fatal'; record: FatalErrorRecord };
+  | { kind: 'app'; reason: FatalNoShowReason; evidence: FatalSelectionEvidence }
+  | { kind: 'fatal'; record: FatalErrorRecord; evidence: FatalSelectionEvidence };
 
 /**
  * The launch bootstrap. It runs before the app module is evaluated.
@@ -44,25 +47,45 @@ export async function runLaunchBootstrap(): Promise<LaunchBootstrapOutcome> {
   installJsFatalCapture((capture) => persistJsFatalCaptureWithinBudget(capture));
 
   const fromLog = await readUpdateLogFatalError();
-  if (fromLog) await persistFatalError(fromLog);
+  if (fromLog.record) await persistFatalError(fromLog.record);
 
   const persisted = await readPersistedFatalError();
   const jsCapture = await readPersistedJsFatalCapture();
-  const record = mergeJsStackIntoRecord(pickNewestFatalError(fromLog, persisted), jsCapture);
+  const record = mergeJsStackIntoRecord(
+    pickNewestFatalError(fromLog.record, persisted),
+    jsCapture
+  );
 
   // The keychain scrub has to finish before the first render, otherwise Clerk can
   // read the stale cached client JWT that an earlier build left behind.
   await scrubClerkClientJwtOnce();
 
+  const now = Date.now();
   const alreadyShownTimestamp = await readShownFatalTimestamp();
   const shouldBlock = shouldBlockLaunch(record, {
+    now,
     alreadyShownTimestamp
   });
 
-  if (record && shouldBlock) return { kind: 'fatal', record };
+  // The evidence travels with the outcome: the diagnostic has to be able to
+  // say what it read, what it picked and where the shown record came from.
+  const evidence: FatalSelectionEvidence = {
+    entriesRead: fromLog.entriesRead,
+    jsRuntimeErrorCount: fromLog.jsRuntimeErrorCount,
+    logPick: fromLog.pick,
+    source: record?.source ?? null,
+    selectedTimestamp: record?.timestamp ?? null
+  };
+
+  if (record && shouldBlock) return { kind: 'fatal', record, evidence };
+
+  // The record exists but is not shown. Say WHY: "there was no entry" and
+  // "there was an entry and it was already shown" are different facts, and one
+  // message for both made the second device result unreadable.
+  const reason = classifyNoShow(record, { now, alreadyShownTimestamp });
 
   // Nothing to show: drop the stale copy so it cannot resurface later.
   if (persisted) await clearPersistedFatalError();
 
-  return { kind: 'app' };
+  return { kind: 'app', reason, evidence };
 }
