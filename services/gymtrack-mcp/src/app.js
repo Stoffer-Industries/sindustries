@@ -222,17 +222,35 @@ function validateRegistrationRequest(body) {
 }
 
 // Strip token-shaped strings, Bearer-prefixed values, and Supabase URLs from
-// error text before returning it to clients. Bounded to 80 characters so the
-// response shape stays predictable. Original detail is still available via
-// server-side logging at each catch site.
-function redactErrorForResponse(message) {
-  if (message == null) return '';
-  const text = String(message);
-  const redacted = text
+// error text. The client contract caps the result at 80 characters so the
+// response shape stays predictable; the server-side log keeps more room,
+// because a PostgREST message truncated into uselessness is exactly the
+// "error surface is inadequate" failure the server log exists to prevent.
+const CLIENT_ERROR_MAX = 80;
+const LOG_ERROR_MAX = 500;
+
+function scrubSecrets(text) {
+  return String(text)
     .replace(/[A-Za-z0-9_-]{32,}/g, '…[redacted]…')
     .replace(/Bearer\s+\S+/gi, 'Bearer …[redacted]…')
     .replace(/https?:\/\/[^\s]*supabase[^\s]*/gi, '…[redacted-supabase-url]…');
-  return redacted.length > 80 ? `${redacted.slice(0, 80)}…` : redacted;
+}
+
+// Client-facing: bounded and non-leaking. Never a raw upstream message.
+function redactErrorForResponse(message) {
+  if (message == null) return '';
+  const redacted = scrubSecrets(message);
+  return redacted.length > CLIENT_ERROR_MAX
+    ? `${redacted.slice(0, CLIENT_ERROR_MAX)}…`
+    : redacted;
+}
+
+// Server-side: the same secret scrubbing with a longer cap. Server log only —
+// this value is never returned to a client.
+function redactForServerLog(message, max = LOG_ERROR_MAX) {
+  if (message == null) return null;
+  const redacted = scrubSecrets(message);
+  return redacted.length > max ? `${redacted.slice(0, max)}…` : redacted;
 }
 
 // RFC 6749 §4.1.2.1 and RFC 7591 §3.2.2 — infrastructure failures return a
@@ -253,12 +271,22 @@ function isSupabaseConfigError(error) {
 // operator only ever saw a bare TypeError.
 function transportFailureDetails(error) {
   const cause = error?.cause;
+  const rawCode = cause?.code ?? error?.code ?? null;
   return {
-    code: cause?.code ?? error?.code ?? null,
+    // PostgREST sets `code` to '' for a 401/403 — an empty string is not a
+    // cause code, so it is normalised to null instead of being logged.
+    code: rawCode ? String(rawCode) : null,
     host: cause?.hostname ?? cause?.host ?? null
   };
 }
 
+// Server-side failure log. The client gets a stable, non-leaking description;
+// every diagnostic detail that is safe to keep lives here and only here.
+// A PostgREST/HTTP failure (invalid or rotated service-role key -> 401, missing
+// RLS permission -> 403, missing table/column -> 404 / PGRST205) carries no
+// `error.cause` and an empty `error.code`, so while this log carried only the
+// cause chain the whole HTTP-error class logged as
+// {"reason":null,"code":"","host":null} and the message was recorded nowhere.
 function logUpstreamFailure(scope, error, requestId) {
   const { code, host } = transportFailureDetails(error);
   console.error(
@@ -266,8 +294,14 @@ function logUpstreamFailure(scope, error, requestId) {
     JSON.stringify({
       requestId: requestId ?? null,
       reason: error?.reason ?? null,
+      name: error?.name ?? null,
       code: code ?? null,
-      host: host ?? null
+      host: host ?? null,
+      status: error?.status ?? error?.statusCode ?? null,
+      message: redactForServerLog(error?.message),
+      details: redactForServerLog(error?.details),
+      hint: redactForServerLog(error?.hint),
+      stack: redactForServerLog(error?.stack, 2000)
     })
   );
 }

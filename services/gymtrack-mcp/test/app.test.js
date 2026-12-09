@@ -1219,6 +1219,49 @@ describe('POST /oauth/register — repo path and error contract', () => {
     consoleError.mockRestore();
   });
 
+  it('logs the upstream message for a PostgREST-shaped failure without leaking it to the client', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A PostgREST/HTTP failure (rotated service-role key -> 401, missing RLS
+    // permission -> 403, missing table/column -> 404 / PGRST205) has no
+    // `error.cause` and an empty `error.code`; the useful fields are on
+    // `message` / `details` / `hint`. Before the server log carried them, the
+    // whole class logged as {"reason":null,"code":"","host":null}.
+    const failure = Object.assign(new Error('JWT expired'), {
+      name: 'PostgrestError',
+      code: '',
+      details: 'role "service_role" for statement failed',
+      hint: 'Verify the service role key'
+    });
+    const repo = {
+      async createDynamicOAuthClient() {
+        throw failure;
+      }
+    };
+    const { app } = makeApp({ repo });
+
+    const response = await request(app)
+      .post('/oauth/register')
+      .send({
+        redirect_uris: ['http://127.0.0.1:8789/callback'],
+        client_name: 'OpenClaw'
+      });
+
+    expect(response.status).toBe(500);
+    expect(response.body.error).toBe('server_error');
+    expect(response.body.error_description).not.toContain('JWT expired');
+    expect(response.body.error_description).not.toContain('service role key');
+
+    const logged = consoleError.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(logged).toContain('oauth.register');
+    expect(logged).toContain('PostgrestError');
+    expect(logged).toContain('JWT expired');
+    // JSON-encoded in the log line, so assert the parts, not the quoting.
+    expect(logged).toContain('service_role');
+    expect(logged).toContain('for statement failed');
+    expect(logged).toContain('Verify the service role key');
+    consoleError.mockRestore();
+  });
+
   it('maps a misconfigured project URL to temporarily_unavailable without leaking it', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = {
