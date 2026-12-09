@@ -127,6 +127,95 @@ Each milestone is independently mergeable and reversible.
 **M5 — Deploy and verify.**
 - Merge → the normal CI deploy path for `gymtrack-mcp` (Fly) → re-run the DCR `curl` → then `openclaw mcp login gymtrack` for at least one agent (AC3) → `openclaw mcp doctor`.
 
+## Amendment 2026-12-10 — M6: the Clerk identity defect found while closing AC3
+
+**Status: PENDING Quinn approval.** M0–M5 are approved (2026-12-08) and M3/M4 are shipped on this branch. M6 is
+*new scope*, discovered after that approval while running the interactive authorize leg for AC3 (see the task's
+`[rowan-progress]` comment of 2026-12-09T11:52Z). Nothing in M6 is implemented, and no M6 code starts before Quinn
+approves this amendment.
+
+### What was found
+
+The dynamic-registration path (M3/M4) is fixed and green, but the **authorize** leg cannot complete, for a reason
+that has nothing to do with the register path:
+
+- `services/gymtrack-mcp/src/app.js` passes the verified user id straight into `repo.upsertConsent()` and
+  `repo.createAuthorizationCode()`, and `src/repo.js` writes that value only into `user_id`.
+- `apps/gymtrack/supabase/migrations/20260922000300_repoint_mcp_oauth_fk.sql` repointed `user_id` at
+  `public.profiles(id)` and promoted `clerk_user_id text` to **NOT NULL** on `gymtrack_oauth_consents`,
+  `gymtrack_oauth_authorization_codes` and `gymtrack_oauth_tokens`.
+- So every consent / code / token write from the service fails the NOT NULL check (and the FK), because the service
+  still writes the pre-Clerk identity shape.
+- The identity the service holds is a Supabase auth uid (`client.auth.getUser()` -> `user.id`), which is *not* the
+  Clerk subject. `auth.uid()` is UUID-typed and must not be used for Clerk `user_...` subjects
+  (`apps/gymtrack/SPEC.md`).
+
+### The source of truth
+
+`public.profiles` is the mapping table: `id` (uuid — the FK target for `user_id`) and `clerk_user_id` (text — the
+Clerk subject). The durable repair resolves the caller to a profiles row and persists **both** columns on all three
+OAuth row types.
+
+### How the caller is resolved (the decision)
+
+The browser already sends the Clerk session JWT as the bearer to `/oauth/authorize/decision`. The service resolves
+the caller through a **user-scoped PostgREST read** — a request-scoped Supabase client carrying the caller's own
+`Authorization` header, never the service-role key:
+
+- Supabase validates the JWT against Clerk's JWKS (third-party auth), and `profiles_self_select` is
+  `using ((select auth.jwt() ->> 'sub') = clerk_user_id)`, so the read returns **exactly the caller's own profile
+  row** — `id` and `clerk_user_id` — and nothing else.
+- This is the boundary `apps/gymtrack` already uses for every user-owned read (`src/lib/supabase.js`: `createClient(
+  url, anonKey, { accessToken: async () => <Clerk session token> })`). The MCP service joins that boundary instead of
+  inventing a second identity path.
+- The service-role client must **not** be used for this read: it bypasses RLS and `auth.jwt()` is null for it, so it
+  resolves no row at all.
+- No JWT payload is decoded in this service and no `sub` claim is trusted here: the mapping is enforced by Postgres,
+  not by the service.
+
+**Env-contract consequence:** the read needs the project's *anon* key (`SUPABASE_ANON_KEY`) in the MCP service. The
+anon key is public by design and safe to ship in a server process precisely because RLS is in force; the service-role
+key remains the only key that may write.
+
+### M6 — Clerk identity repair (repo; same branch)
+
+1. `services/gymtrack-mcp/src/supabase.js`: a request-scoped **user** client factory (anon key + the caller's
+   `accessToken`). The service-role client stays the only writer.
+2. `services/gymtrack-mcp/src/repo.js`:
+   - new `resolveCallerProfile(accessToken)` -> `{ userId: profiles.id, clerkUserId: profiles.clerk_user_id }`.
+     No profile row -> a stable `invalid_request` on the route; the error body carries no subject, no row and no key.
+   - `upsertConsent`, `createAuthorizationCode` and `createToken` take `clerkUserId` and write it next to `user_id`.
+     The consent upsert also backfills `clerk_user_id` on an existing row, so a consent written before the repair is
+     repaired on the next consent.
+   - the code -> token exchange copies `clerk_user_id` from the consumed authorization-code row.
+3. `apps/gymtrack/supabase/migrations/<timestamp>_mcp_oauth_clerk_identity.sql`:
+   - `gymtrack_consume_oauth_authorization_code` must return `clerk_user_id` next to `user_id` (a return-type change
+     -> drop + recreate, keeping today's `security definer` + `service_role` grants), and
+   - `gymtrack_rotate_oauth_refresh_token` must copy `clerk_user_id` onto the rotated token row (today it inserts the
+     old column set).
+   - No new column, no new table, no new index: the columns and the NOT NULL constraints already exist.
+4. `services/gymtrack-mcp/test/clerkIdentity.test.js` (new) plus `test/app.test.js`: the consent -> code -> token flow
+   against a repo double that records the written column sets, asserting that every one of the three row types
+   carries **both** `user_id` and `clerk_user_id`, that the rotate path carries it too, and that a caller with no
+   profiles row gets a stable error and no write at all.
+
+### Acceptance mapping
+
+M6 is what unblocks AC3: without it no consent row can be written, so no agent can complete
+`openclaw mcp login gymtrack` (the live symptom on 2026-12-09 was exactly this — dynamic registration succeeded, the
+authorize step then failed to persist consent). AC1, AC2 and AC4 are unaffected by M6 and stay as they are.
+
+### Deploy dependency (host-side, not in this repository)
+
+`SUPABASE_ANON_KEY` must exist in the deployed `gymtrack-mcp` app before M6 ships. Fly env state is outside this
+repository and outside Rowan's write boundary -> routed to Quinn at `attentionOwners[0]` with the exact variable
+name and how to verify (`/health` stays `ok`, and the DCR `curl` still returns 201).
+
+### Rollback
+
+M6 reverts in one revert: the service writes only `user_id` again, which fails exactly as it does today. There is no
+partial state to clean up — each consent / code / token row is written in one statement.
+
 ## Data model / API contract changes
 
 - **No schema change.** `gymtrack_oauth_clients` already carries the dynamic-registration columns.
@@ -156,3 +245,8 @@ Each milestone is independently mergeable and reversible.
 4. **Degraded mode vs hard boot refusal.** A boot-time refusal on a bad URL would take the whole MCP endpoint down for every agent; the design instead starts, reports the misconfiguration on `/health`, and returns `503 temporarily_unavailable` on the affected paths. Deliberate trade-off — flagged for Quinn; if she prefers a hard refusal, that is a one-line change to M3.
 5. **Renaming `VITE_SUPABASE_URL` → `SUPABASE_URL` touches `apps/gymtrack/server/oauthAuth.js:43` as well.** This task stays on the MCP service — the consumer that is actually broken. The app-side rename is a follow-up unless the shared value is wrong for both, in which case it is in scope and must be stated in the implementation PR.
 6. **Risk that the same class of failure recurs for another service.** The deploy-time self-check (M3) is written for `gymtrack-mcp`; whether it should generalise to every service that talks to Supabase is a separate decision, recorded here rather than silently taken.
+7. **M6 — is a request-scoped user-scoped read the right boundary for the MCP service, or should the
+   Clerk subject come from the verified token instead?** This amendment proposes the user-scoped read (RLS-enforced,
+   no claim trusted in the service). The alternative — decoding the verified token's `sub` and resolving it with the
+   service-role client — needs no new env var but moves the identity mapping into the service. Flagged for Quinn;
+   M6 does not start until this is settled, because the choice fixes the env contract.
