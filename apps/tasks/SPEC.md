@@ -1,6 +1,6 @@
 # Tasks App — Behavioural Spec
 
-**Last updated:** 2026-11-25 (Clerk primary/satellite auth, task ddd2f57d)
+**Last updated:** 2026-12-10 (bounded list summary and conditional read, task f597a4a3)
 **Original design:** `docs/designs/tasks/SPEC.md` (Mowgli/Pulse v12)
 **System doc:** `docs/systems/tasks.md`
 
@@ -266,10 +266,12 @@ changed.
    reconnects in a tight loop.
 6. Fallback: when the stream is unavailable (the endpoint errors, the
    connection cannot be established, or the server answers `503`), the client
-   falls back to **slower conditional polling** — an interval slower than the
-   pre-stream 3-second poll, so a degraded API is not hammered. The client
-   keeps trying to establish the stream in the background and returns to live
-   updates once the stream is healthy again.
+   falls back to **conditional polling at 30 seconds** — slower than the
+   pre-stream 3-second poll, so a degraded API is not hammered. The fallback
+   poll is a conditional read: it sends the validator it holds and a `304`
+   keeps the rows it already has. The client keeps trying to establish the
+   stream in the background and returns to live updates once the stream is
+   healthy again.
 7. Hidden-tab suppression is preserved: while the tab is hidden the client
    does not refresh, whether the update arrived on the stream or through the
    fallback poll. When the tab becomes visible again the client catches up (a
@@ -282,10 +284,48 @@ changed.
    one stream connection at a time; a reconnect never leaves a second
    connection open.
 
+### 13. Bounded list summary and conditional read
+
+The board does not download the whole task contract on every poll. The list
+route returns a **bounded summary** — exactly the fields a board row renders
+— and the detail arrives when a card is opened. This is the client half of
+the contract documented in `docs/systems/tasks.md` § *List summary and
+conditional read* (task `f597a4a3`).
+
+1. A board row is typed as the summary contract (`TaskSummary`), and the
+   detail contract (`TaskDetail`) is a separate type. Reaching for a
+   detail-only field on a row is a compile error, not an `undefined` at
+   runtime.
+2. The list row carries none of `description`, `comments`, `approvals`,
+   `attentionOwners`, `dependsOn` or `workflowGates`. The collapsed card
+   therefore shows no gate or attention-owner avatars — those rows are
+   detail-only.
+3. Opening a card fetches `GET /tasks/:id` and **hydrates** the row with the
+   detail. The editor opens only after the detail has landed, and shows a
+   short "Loading task..." state while it is in flight. Editing a row whose
+   detail had not loaded could otherwise write an empty description over the
+   stored one.
+4. The open card still shows the workflow-gate and attention-owner layers,
+   because the editor renders the hydrated detail. If a compact board
+   indicator later proves product-critical it has to be added as an
+   explicitly named bounded derived scalar.
+5. The client keeps one entity tag per normalised query and sends it back as
+   `If-None-Match`. A `304` keeps the rows exactly as they are: the same
+   array identity, no re-render, and no loading flash. Background polls never
+   touch the board's loading state; the initial load and a user-requested
+   refresh still do.
+6. The cached validators are dropped when the authenticated principal
+   changes, so a validator never crosses an authorisation boundary.
+7. The visible board polls at **30 seconds** (was 3 seconds) and the degraded
+   stream-fallback path polls at 30 seconds too (was 10 seconds).
+8. A list refresh never strips the fields the open editor needs: the detail
+   of every opened task is cached and merged over the summary row.
+
 ## E2e coverage
 
 | Flow | Spec file |
 |---|---|
+| Summary/detail parity, the `304` background poll, a draft that survives a changed-data revalidation, and the representative payload size | `test/e2e/summary-conditional-read.spec.js` |
 | Create task, move to doing, archive | `test/e2e/happy-path.spec.js` |
 | Rejected status transition (the board surfaces the API's error message and the card stays in its original column) | `test/e2e/board-rejection.spec.js` |
 | Assignee dropdown (reserved values) | `test/e2e/assignee-dropdown.spec.js` |
@@ -320,6 +360,6 @@ The list of reserved assignees and their display metadata (id → display name, 
 | tags | String[] | Ad-hoc, case-insensitive unique |
 | blockedBy | UUID[] | Dependency references |
 | approvals | TaskApproval[] | Native approvals owned by the tasks-api (see `services/tasks-api/SPEC.md` for the authoritative schema). The Tasks UI mutates this collection only through the structured authenticated approval endpoints and then refreshes the task. |
-| workflowGates | `{ type, owner, state }[]` | Derived view of the one exact current-stage required approval for the task's `taskType` (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`) while it is outstanding. Used for normal gate discovery and card rendering; never persisted into `attentionOwners`. The API derives this field identically for the list and detail payloads, so a `qa_agent` gate that is dormant (delivery evidence still outstanding) is absent from both — the board therefore renders no gate layer for a task whose gate is not actionable, and the "My outstanding gates" filter returns the same set the board shows. |
+| workflowGates | `{ type, owner, state }[]` | Derived view of the one exact current-stage required approval for the task's `taskType` (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`) while it is outstanding. Used for normal gate discovery and card rendering; never persisted into `attentionOwners`. Derived on the **detail** payload only — the list route returns the bounded summary and ships no gate rows (task `f597a4a3`), so a collapsed board card renders no gate layer. A `qa_agent` gate that is dormant (delivery evidence still outstanding) is absent from the detail payload too. The "My outstanding gates" filter still derives the same gates server-side, so it returns the same set the board shows. |
 | attentionOwners | `string[]` | Ordered explicit attention/escalation role slots. Index 0 wins when present; later entries are dormant escalation targets and repeated names are intentional. Quinn is the exceptional runtime/unblocker escalation. Empty means the queue/card derives the current workflow-gate owner, then falls back to the delivery assignee. |
 | attentionOwnerDetails | `{ id, owner, position, addedBy, note, createdAt }[]` | Full audit rows for `attentionOwners`. Preserves order and per-row context for detail UI. |
