@@ -45,7 +45,7 @@ describe('useTasks targeted refresh', () => {
     emitFrame = null;
     setVisibility('visible');
 
-    fetchTasks.mockResolvedValue([task('a'), task('b')]);
+    fetchTasks.mockResolvedValue({ tasks: [task('a'), task('b')], etag: null, notModified: false });
     fetchTask.mockImplementation(async (id) => task(id, { refreshed: true }));
     openTaskChangeStream.mockImplementation((options) => {
       emitFrame = options.onFrame;
@@ -220,5 +220,36 @@ describe('useTasks targeted refresh', () => {
     await flush();
 
     expect(result.current.tasks.map((entry) => entry.id)).toEqual(['b']);
+  });
+
+  it('keeps the rows and the loading state when the server answers 304', async () => {
+    const { result } = await mountBoard();
+    const before = result.current.tasks;
+
+    fetchTasks.mockResolvedValueOnce({ tasks: [], etag: 'W/"tasks-summary-v1-7-abc"', notModified: true });
+    await act(async () => {
+      await result.current.reloadTasks({ background: true });
+    });
+
+    // Same array identity: the rows on screen are untouched and the board
+    // never flashes its loading state.
+    expect(result.current.tasks).toBe(before);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('polls the visible board at 30s', async () => {
+    renderHook(() => useTasks(FILTERS, { enableStream: false }));
+    await flush();
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(29000);
+    });
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(fetchTasks).toHaveBeenCalledTimes(2);
   });
 });
