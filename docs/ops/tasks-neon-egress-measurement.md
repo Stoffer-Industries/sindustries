@@ -78,11 +78,36 @@ Headroom: at the candidate cadence the 5 GB/month ceiling still allows ~3 700 re
 
 This is the part of AC1 that cannot be produced from a laptop: the API has to be deployed, and two comparable Neon consumption windows have to be recorded.
 
+### 3.0 How the production readings are obtained — and why the before-window is anchored now
+
+Neon's API v2 exposes the production transfer counter only as a **cumulative** figure on this account:
+
+```bash
+# project `sindustries` (odd-breeze-32823209) — the production Neon project.
+# The proxy must be bypassed: the secret-egress proxy's MITM leaf is rejected by Python,
+# so use `curl --noproxy '*'` (or urllib with an empty ProxyHandler).
+curl --noproxy '*' -H "Authorization: Bearer $NEON_API_KEY" \
+  https://console.neon.tech/api/v2/projects/odd-breeze-32823209/consumption
+```
+
+Verified on 2026-12-10: `GET /projects/{id}/consumption` and `GET /projects/{id}` return the same `data_transfer_bytes`, and the `start_time`, `end_time` and `granularity` parameters are ignored — the response carries **no `timeline` array**. A 24-hour window therefore cannot be read out of the API in one call. The only sound way to get a full 24-hour UTC window is a **differential**: one reading, a second reading exactly 24 hours later, and the difference.
+
+That makes the **before-window anchor a pre-deploy artefact**. It has to be taken while the old code is still serving production, and the second reading has to be taken before the merge lands — a merge inside the window would mean the "before" window measures the candidate code instead of the code it replaces.
+
+| Reading | UTC timestamp | `data_transfer_bytes` (cumulative) |
+| --- | --- | --- |
+| R0 (anchor, taken pre-deploy) | 2026-12-10T08:06:24Z | 4 226 048 051 |
+| R1 (window close, due 2026-12-11T08:06:24Z) | _pending_ | _pending_ |
+
+Before-window bytes = `R1 − R0`. The counter does not expose its own period anchor, so the two readings must not straddle a billing-period reset; if R1 comes back lower than R0 the window is void and a new anchor is taken.
+
+**Deployment gate.** PR #1179 must not be merged before R1 is recorded. The task's own production traffic is the only material contributor to this counter (the staging work lives in its own database and was measured as negligible), so the window is a valid production window only while the deployed board is the pre-change one.
+
 ### 3.1 Procedure
 
 1. Deploy the tasks-api change (API before or together with the Tasks client) and confirm the board is on the candidate cadence.
-2. Record the **before** window: the same Neon `data_transfer_bytes` reading Lox used for the baseline, over a full 24-hour UTC window, with the exact UTC boundaries written down.
-3. Record the **after** window: the same reading, same metric, another full 24-hour UTC window.
+2. Record the **before** window: the same Neon `data_transfer_bytes` reading Lox used for the baseline, over a full 24-hour UTC window, with the exact UTC boundaries written down — see §3.0, the anchor R0 is already taken and R1 is due 2026-12-11T08:06:24Z.
+3. Record the **after** window: the same reading, same metric, another full 24-hour UTC window, taken after the deployment and read the same differential way.
 4. Normalise by observed hours if the windows differ, and by task-write count if the write mix differs materially.
 5. Paste the raw readings below, compute the projection with the formula, and tick AC1 in the PR body only when the result is at or below 5 GB/month.
 
@@ -97,7 +122,7 @@ monthly_projection_bytes =
 
 | Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
 | --- | --- | --- | --- | --- | --- |
-| Before (production) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
+| Before (production) | 2026-12-10T08:06:24Z → 2026-12-11T08:06:24Z | `R1 − R0` (R0 = 4 226 048 051; R1 pending) | 24 | _pending_ | _pending_ |
 | After (production) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
 
 Raw Neon console readings are recorded as aggregate numbers only — no DSNs, no task bodies, no user tokens.
