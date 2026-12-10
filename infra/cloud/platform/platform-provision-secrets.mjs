@@ -6,7 +6,7 @@
  * WHY THIS EXISTS
  * ---------------
  * The consolidated platform app (`sindustries-platform-staging`) needs
- * nineteen app-level values before it can boot: three database URLs, six
+ * twenty-two app-level values before it can boot: three database URLs, six
  * Redis URLs, two approval-service credentials, the content-scheduler base
  * URL, and three CORS allow-lists. Until now those values
  * were registered out of band by hand, and the CI guard only checked that
@@ -202,7 +202,7 @@ export const SCHEDULER_APPROVAL_ACTOR =
 /**
  * The app-level secret names the consolidated platform app must carry.
  *
- * The NAMES are environment-independent — the same nineteen names on
+ * The NAMES are environment-independent — the same twenty-two names on
  * staging and on production — because the supervisor and the children
  * read the same variables in both. Only the VALUES differ, and the values
  * come from the environment manifest.
@@ -221,6 +221,9 @@ export const PLATFORM_SECRET_NAMES = Object.freeze([
   'PLATFORM_TASKS_API_DATABASE_URL',
   'PLATFORM_BUDGET_API_DATABASE_URL',
   'PLATFORM_BUDGET_API_CLERK_SECRET_KEY',
+  'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
+  'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
+  'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
   'PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL',
   // Redis — every live app shares the one value, so all six names take it.
   'PLATFORM_TASKS_API_REDIS_URL',
@@ -477,6 +480,16 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
   const schedulerDsn = env[sourceNames.contentSchedulerDatabaseUrl];
   const redisRaw = env[sourceNames.redisUrl];
   const clerkSecretKey = env[sourceNames.clerkSecretKey];
+  const akahuSources = [
+    sourceNames.akahuClientId,
+    sourceNames.akahuClientSecret,
+    sourceNames.akahuRedirectUri,
+  ];
+  const akahuValues = akahuSources.map((name) => env[name]);
+  const akahuConfiguredCount = akahuValues.filter(Boolean).length;
+  if (akahuConfiguredCount > 0 && akahuConfiguredCount < akahuSources.length) {
+    missing.push(...akahuSources.filter((name, index) => !akahuValues[index]));
+  }
 
   // Requiredness belongs to the manifest. Enforce the list generically so
   // adding a required source cannot become documentation-only metadata.
@@ -603,6 +616,19 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
     });
   }
 
+  // --- Akahu --------------------------------------------------------
+  // Akahu is optional for the platform, but partial configuration is an
+  // error: the mobile OAuth flow needs all three values.
+  if (akahuConfiguredCount === akahuSources.length) {
+    for (const [name, value, source] of [
+      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_ID', akahuValues[0], sourceNames.akahuClientId],
+      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET', akahuValues[1], sourceNames.akahuClientSecret],
+      ['PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI', akahuValues[2], sourceNames.akahuRedirectUri],
+    ]) {
+      secrets.push({ name, value, source });
+    }
+  }
+
   // --- public base URL ----------------------------------------------
   if (contentSchedulerApiBaseUrl) {
     secrets.push({
@@ -678,9 +704,26 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
     );
   }
   if (missing.length === 0) {
-    const expectedNames = PLATFORM_SECRET_NAMES.filter((name) =>
-      environment.id === 'production' || name !== 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY',
-    );
+    const expectedNames = PLATFORM_SECRET_NAMES.filter((name) => {
+      if (environment.id !== 'production' && name === 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY') {
+        return false;
+      }
+      // Akahu is an optional integration. Once either credential is supplied,
+      // partial configuration is rejected above and a complete configuration
+      // must emit all three names. With no credentials, the platform should
+      // remain bootable without inventing empty Fly secrets.
+      if (
+        akahuConfiguredCount === 0 &&
+        [
+          'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
+          'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
+          'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
+        ].includes(name)
+      ) {
+        return false;
+      }
+      return true;
+    });
     const absent = expectedNames.filter((name) => !emitted.has(name));
     if (absent.length > 0) {
       throw new Error(

@@ -45,6 +45,11 @@ COPY services/gymtrack-mcp/src ./src
 # ../../../apps/gymtrack/server import in src/mcpTools.js.
 COPY apps/gymtrack/server/agentData.js /apps/gymtrack/server/agentData.js
 
+# The browser telemetry relay's shared core (task 6f49fd94). The Fly route in
+# src/telemetryApi.js imports it by the same absolute path convention as
+# src/agentApi.js imports agentData.js.
+COPY apps/gymtrack/server/telemetryRelay.js /apps/gymtrack/server/telemetryRelay.js
+
 ENV NODE_ENV=production
 EXPOSE 8787
 

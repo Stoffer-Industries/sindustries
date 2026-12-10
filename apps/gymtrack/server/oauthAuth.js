@@ -1,6 +1,8 @@
 // apps/gymtrack/server/oauthAuth.js
 //
-// Shared server-only helper for the /api/agent/* serverless endpoints.
+// Shared server-only helper for the GymTrack serverless endpoints that need
+// OAuth token resolution (currently /api/connected-agents/revoke). The agent-data
+// routes moved to the Fly-hosted MCP service in task 6f49fd94 (WS3).
 //
 // Responsibilities:
 //   - Parse the `Authorization: Bearer <token>` header.

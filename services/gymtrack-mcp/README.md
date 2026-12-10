@@ -31,6 +31,7 @@ Required:
 
 Optional:
 
+- `GYMTRACK_WEB_ORIGINS` — comma-separated list of additional GymTrack web origins allowed by the CORS check, on top of `GYMTRACK_WEB_ORIGIN`. An entry that is not an absolute `http(s)` origin fails the service at startup.
 - `GYMTRACK_MCP_PORT` (default `8787`)
 - `GYMTRACK_MCP_ACCESS_TOKEN_TTL_SECONDS` (default `3600`)
 - `GYMTRACK_MCP_REFRESH_TOKEN_TTL_SECONDS` (default `7776000`)

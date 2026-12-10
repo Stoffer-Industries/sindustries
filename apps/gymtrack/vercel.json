@@ -5,6 +5,11 @@
   "framework": "vite",
   "redirects": [
     {
+      "source": "/api/agent/:path*",
+      "destination": "https://gymtrack-mcp.fly.dev/api/agent/:path*",
+      "permanent": true
+    },
+    {
       "source": "/:path*",
       "has": [
         {

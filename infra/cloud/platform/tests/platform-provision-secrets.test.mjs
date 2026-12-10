@@ -46,6 +46,9 @@ function stagingEnv(overrides = {}) {
     [SOURCE_NAMES.tasksDatabaseUrl]: TASKS_DSN,
     [SOURCE_NAMES.budgetDatabaseUrl]: BUDGET_DSN,
     [SOURCE_NAMES.redisUrl]: `content-scheduler=${REDIS_URL}`,
+    [SOURCE_NAMES.akahuClientId]: 'app_token_fixture',
+    [SOURCE_NAMES.akahuClientSecret]: 'secret_fixture',
+    [SOURCE_NAMES.akahuRedirectUri]: 'nz.co.sindustries.budgetmobile://callback',
     [SOURCE_NAMES.tasksClerkSecretKey]: 'sk_test_fixture',
     [SOURCE_NAMES.tasksClerkIssuer]: 'https://clerk.example.test',
     [SOURCE_NAMES.tasksClerkAuthorizedUsers]: '[{"clerkUserId":"user_test","actor":"Tom"}]',
@@ -374,6 +377,9 @@ describe('buildPlatformSecretPayload', () => {
         'CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS',
         'PLATFORM_AUTO_POST_WORKER_CONTENT_SCHEDULER_REDIS_URL',
         'PLATFORM_AUTO_POST_WORKER_REDIS_URL',
+        'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
+        'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
+        'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
         'PLATFORM_BUDGET_API_CORS_ALLOWED_ORIGINS',
         'PLATFORM_BUDGET_API_DATABASE_URL',
         'PLATFORM_CONTENT_SCHEDULER_API_BASE_URL',
@@ -392,6 +398,32 @@ describe('buildPlatformSecretPayload', () => {
         'TASKS_API_APPROVAL_SERVICE_CREDENTIALS',
       ]
     );
+  });
+
+  it('allows the optional Akahu integration to remain unconfigured', () => {
+    const env = stagingEnv();
+    delete env[SOURCE_NAMES.akahuClientId];
+    delete env[SOURCE_NAMES.akahuClientSecret];
+    delete env[SOURCE_NAMES.akahuRedirectUri];
+
+    const { secrets, missing } = buildPlatformSecretPayload(env);
+    assert.deepEqual(missing, []);
+    assert.equal(
+      secrets.some((secret) => secret.name.startsWith('PLATFORM_BUDGET_API_AKAHU_')),
+      false,
+    );
+  });
+
+  it('rejects partial Akahu configuration', () => {
+    const env = stagingEnv();
+    delete env[SOURCE_NAMES.akahuClientSecret];
+    delete env[SOURCE_NAMES.akahuRedirectUri];
+
+    const { missing } = buildPlatformSecretPayload(env);
+    assert.deepEqual(missing, [
+      SOURCE_NAMES.akahuClientSecret,
+      SOURCE_NAMES.akahuRedirectUri,
+    ]);
   });
 
   it('sets the schema on each database URL', () => {

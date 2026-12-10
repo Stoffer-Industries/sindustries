@@ -11,6 +11,8 @@ import {
   resolveSupabaseProject
 } from './supabase.js';
 import { createRateLimit } from './middleware/rateLimit.js';
+import { createAgentApi } from './agentApi.js';
+import { createTelemetryApi } from './telemetryApi.js';
 
 function appendOAuthParams(baseUrl, params) {
   const url = new URL(baseUrl);
@@ -414,9 +416,18 @@ export function createApp({
     now: () => now().getTime()
   });
 
+  // CORS allow-list for the browser-facing routes. `webOrigins` is the full
+  // set of GymTrack web origins (task 6f49fd94): the primary `webOrigin`
+  // plus any extra origins from GYMTRACK_WEB_ORIGINS. Callers that build a
+  // config by hand (tests, embedders) may only set `webOrigin`, so fall back
+  // to it when the list is absent.
+  const allowedWebOrigins = Array.isArray(config.webOrigins) && config.webOrigins.length > 0
+    ? config.webOrigins
+    : (config.webOrigin ? [config.webOrigin] : []);
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && origin === config.webOrigin) {
+    if (origin && allowedWebOrigins.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
     }
@@ -425,6 +436,15 @@ export function createApp({
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
+
+  // GymTrack browser telemetry relay, served from Fly instead of the Vercel
+  // serverless function at apps/gymtrack/api/telemetry.js (task 6f49fd94).
+  // Mounted BEFORE the global JSON body parser on purpose: the relay's own
+  // raw-body cap (32 KB) and its "authenticate first, then read the body"
+  // ordering are part of the trust boundary, and the shared relay core reads
+  // the request stream itself. The CORS handler above already answers the
+  // preflight and restricts the allowed origin to the GymTrack web origin.
+  app.use('/api', createTelemetryApi({ config, env, now }));
 
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: false }));
@@ -794,6 +814,20 @@ export function createApp({
       return oauthJsonError(res, 500, 'server_error', redactErrorForResponse(error.message));
     }
   });
+
+  // GymTrack agent-data endpoints, served from Fly instead of the Vercel
+  // serverless functions under apps/gymtrack/api/agent/* (task 6f49fd94).
+  // Same routes, same status codes, same JSON shapes — only the host moves.
+  app.use(
+    '/api/agent',
+    createAgentApi({
+      config,
+      repo,
+      gymtrackClient,
+      now,
+      resolveIdentity: (req) => resolveOAuthIdentity(repo, parseBearerToken(req), now())
+    })
+  );
 
   app.post('/mcp', async (req, res) => {
     const rpc = req.body;

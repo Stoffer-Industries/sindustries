@@ -145,6 +145,9 @@ LOCAL_SOURCE_MAP=(
   "TASKS_API_CLERK_SECRET_KEY:tasksClerkSecretKey"
   "TASKS_API_CLERK_ISSUER:tasksClerkIssuer"
   "TASKS_API_CLERK_AUTHORIZED_USERS:tasksClerkAuthorizedUsers"
+  "BUDGET_API_AKAHU_CLIENT_ID:akahuClientId"
+  "BUDGET_API_AKAHU_CLIENT_SECRET:akahuClientSecret"
+  "BUDGET_API_AKAHU_REDIRECT_URI:akahuRedirectUri"
 )
 
 # The LOCAL env-file key -> ENVIRONMENT FACT PATH mapping for the

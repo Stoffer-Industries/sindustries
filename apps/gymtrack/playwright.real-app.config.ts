@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 import {
   TELEMETRY_E2E_COMMIT_SHA,
-  TELEMETRY_E2E_RELAY_TOKEN
+  TELEMETRY_E2E_RELAY_TOKEN,
+  TELEMETRY_E2E_RELAY_URL
 } from './test/e2e/telemetry-env';
 
 /**
@@ -70,6 +71,13 @@ export default defineConfig({
     // defence in depth on top of that validation.
     command:
       `VITE_TELEMETRY_ENABLED=1 VITE_TELEMETRY_TOKEN=${TELEMETRY_E2E_RELAY_TOKEN} ` +
+      // The production cutover variable, pointed at a path on this dev
+      // server instead of the same-origin `/api/telemetry` default. The
+      // suite asserts that the browser honours it, which is the client
+      // half of the Fly cutover, and Playwright still intercepts every
+      // request, so nothing leaves the machine. The value is validated in
+      // `test/e2e/telemetry-env.ts` before it is interpolated here.
+      `VITE_TELEMETRY_RELAY_URL=${TELEMETRY_E2E_RELAY_URL} ` +
       `VERCEL_GIT_COMMIT_SHA="${TELEMETRY_E2E_COMMIT_SHA}" ` +
       // `src/lib/supabase.js` throws at import time when these are unset,
       // so the app renders nothing. The suite never talks to a real
