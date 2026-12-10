@@ -22,9 +22,18 @@ test('AC2: assignee dropdown shows reserved options', async ({ page }) => {
     const method = request.method();
     const url = new URL(request.url());
     const isCollection = /\/tasks$/.test(url.pathname);
+    const detailMatch = url.pathname.match(/\/tasks\/([^/]+)$/);
 
     if (method === 'GET' && isCollection) {
       await route.fulfill({ json: { data: tasks } });
+      return;
+    }
+
+    // The board opens a card only after its detail has been hydrated, so
+    // the detail route has to answer (task `f597a4a3`, AC2).
+    if (method === 'GET' && detailMatch) {
+      const task = tasks.find((entry) => entry.id === detailMatch[1]);
+      await route.fulfill({ json: { data: task } });
       return;
     }
   });
@@ -70,9 +79,18 @@ test('AC3: can select assignee from dropdown', async ({ page }) => {
     const method = request.method();
     const url = new URL(request.url());
     const isCollection = /\/tasks$/.test(url.pathname);
+    const detailMatch = url.pathname.match(/\/tasks\/([^/]+)$/);
 
     if (method === 'GET' && isCollection) {
       await route.fulfill({ json: { data: tasks } });
+      return;
+    }
+
+    // The board opens a card only after its detail has been hydrated, so
+    // the detail route has to answer (task `f597a4a3`, AC2).
+    if (method === 'GET' && detailMatch) {
+      const task = tasks.find((entry) => entry.id === detailMatch[1]);
+      await route.fulfill({ json: { data: task } });
       return;
     }
   });
