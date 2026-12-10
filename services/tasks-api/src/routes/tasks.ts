@@ -26,6 +26,13 @@ import {
 import { decodeCursor, encodeCursor } from './tasks/_pagination.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
 import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
+import {
+  buildListEtag,
+  ifNoneMatchMatches,
+  LIST_REVISION_KEY,
+  normalizeListQueryKey
+} from './tasks/_etag.ts';
+import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
 import { statusTransitionError } from './tasks/_statusTransitions.ts';
 import {
@@ -250,6 +257,51 @@ tasksRouter.get('/tasks', async (req, res, next) => {
 
     const limit = parseLimit(rawLimit);
 
+    // The conditional-read key (AC3). Every parameter that can change the
+    // list response is part of the key, so two requests that differ in any
+    // of them can never share a validator. The values are the validated
+    // ones, so "the same key" means "the same query".
+    const listQueryKey = normalizeListQueryKey({
+      status: statusValues,
+      priority: priorityValue ?? null,
+      assignee: assigneeValue ?? null,
+      taskType: taskTypeValue ?? null,
+      tag: tagValue ?? null,
+      q: qValue ?? null,
+      dueBefore: dueBeforeDate ? dueBeforeDate.toISOString() : null,
+      dueAfter: dueAfterDate ? dueAfterDate.toISOString() : null,
+      blocked: typeof blocked === 'string' ? blocked : null,
+      includeArchived: typeof includeArchived === 'string' ? includeArchived : null,
+      limit,
+      cursor: typeof cursor === 'string' ? cursor : null,
+      sort: sortValue,
+      workflowGateOwner: workflowGateOwnerValue || null,
+      attentionOwner: attentionOwnerValue || null
+    });
+
+    // The durable list revision (AC3). Reading this one small row is what
+    // makes an unchanged board cheap: a matching `If-None-Match` answers
+    // `304` without running the collection query at all.
+    const revisionRow = await prisma.taskListRevision.findUnique({
+      where: { key: LIST_REVISION_KEY }
+    });
+    if (!revisionRow) {
+      // A missing revision row means the migration has not been applied.
+      // That is a deploy defect, not a cache miss: answering without a
+      // validator would let a client hold a stale collection forever.
+      console.error('[tasks] TaskListRevision row is missing — run the list revision migration');
+      return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
+    }
+    const listEtag = buildListEtag(revisionRow.revision, listQueryKey);
+    res.set('ETag', listEtag);
+    // Task data is per-user: a shared cache must never reuse it, and the
+    // representation depends on the authorization scope.
+    res.set('Cache-Control', 'private, no-cache');
+    res.set('Vary', 'Authorization');
+    if (ifNoneMatchMatches(req.get('if-none-match'), listEtag)) {
+      return res.status(304).end();
+    }
+
     // Build status filter
     let statusFilter = {};
     if (statusValues.length > 1) {
@@ -389,14 +441,18 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       const tasks = await prisma.task.findMany({
         where: queryWhere,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        include: taskListInclude,
+        // The board path reads the bounded summary projection (AC2): the
+        // comment threads, approval rows, attention-owner rows and
+        // dependency rows the detail contract carries are not read here at
+        // all. They are behind `GET /tasks/:id`.
+        select: TASK_SUMMARY_SELECT,
         take: limit + 1
       });
 
       const sortedTasks = sortTaskRows(tasks, sortValue);
       hasNextPage = sortedTasks.length > limit;
       const pageTasks = sortedTasks.slice(0, limit);
-      pagePayloads = pageTasks.map(mapListTask);
+      pagePayloads = pageTasks.map(mapTaskSummary);
       nextCursorSource = pageTasks.at(-1) ?? null;
     } else {
       // The SQL pre-filter over-approximates, so a single page can hold fewer
@@ -420,8 +476,12 @@ tasksRouter.get('/tasks', async (req, res, next) => {
           break;
         }
 
+        // The gate-narrowing path still loads the relations the delivery
+        // evidence rule reads, because it has to derive the same `qa_agent`
+        // gate state as the detail projection. Those relations are used to
+        // decide whether a row survives the filter — they are never shipped.
         const candidates = sortTaskRows(rows, sortValue)
-          .map((row) => ({ row, payload: mapListTask(row) }))
+          .map((row) => ({ row, payload: mapListTask(row), summary: mapTaskSummary(row) }))
           .filter((candidate) => hasOutstandingGateForOwner(candidate.payload));
 
         const remaining = limit - emitted.length;
@@ -454,7 +514,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         });
       }
 
-      pagePayloads = emitted.map((entry) => entry.payload);
+      pagePayloads = emitted.map((entry) => entry.summary);
       // The cursor is the last emitted task. When nothing survived on this
       // page it is the last row scanned, so the client advances past the
       // filtered-out candidates instead of re-reading them.

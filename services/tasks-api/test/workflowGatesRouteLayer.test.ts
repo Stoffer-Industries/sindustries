@@ -44,6 +44,9 @@ const prismaMock = {
     upsert: vi.fn()
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
+  // The durable list revision row the list route reads before every
+  // collection query (task f597a4a3, AC3).
+  taskListRevision: { findUnique: vi.fn() },
   $transaction: vi.fn()
 };
 
@@ -503,6 +506,7 @@ describe('GET /api/v1/tasks — discovery filters', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+    prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 5n });
   });
 
   it.each(['Ash', 'Quinn', 'Tom'])(
@@ -539,10 +543,20 @@ describe('GET /api/v1/tasks — discovery filters', () => {
     });
   });
 
-  it('includes attentionOwners in the findMany include so the response can map them', async () => {
+  it('reads the bounded summary projection on the default list path and the attention rows on the gate path', async () => {
     prismaMock.task.findMany.mockResolvedValue([]);
     const app = createApp();
     await authedRequest(app).get('/api/v1/tasks');
+    const query = prismaMock.task.findMany.mock.calls[0][0];
+    // The default list path is the bounded summary projection (task
+    // f597a4a3, AC2): attention rows are not read and not shipped.
+    expect(query.include).toBeUndefined();
+    expect(query.select).toBeDefined();
+
+    // The gate-narrowing path still reads the relations it needs to derive
+    // the gate, and they are never shipped.
+    prismaMock.task.findMany.mockClear();
+    await authedRequest(app).get('/api/v1/tasks').query({ workflowGateOwner: 'Ash' });
     const include = prismaMock.task.findMany.mock.calls[0][0].include;
     expect(include).toHaveProperty('attentionOwners', { orderBy: { position: 'asc' } });
   });
