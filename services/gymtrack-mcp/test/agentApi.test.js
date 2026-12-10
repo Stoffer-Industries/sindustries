@@ -104,11 +104,11 @@ function authed(app, token = ACCESS_TOKEN) {
 }
 
 describe('gymtrack agent API on Fly', () => {
-  it('rejects an unauthenticated history request with the legacy 401 shape', async () => {
+  it('rejects an unauthenticated history request with 401 invalid_token', async () => {
     const { app } = makeApp();
     const response = await request(app).get('/api/agent/history');
     expect(response.status).toBe(401);
-    expect(response.body).toEqual({ error: 'invalid_api_key' });
+    expect(response.body).toEqual({ error: 'invalid_token' });
   });
 
   it('serves workout history for an authorised token', async () => {
@@ -130,7 +130,7 @@ describe('gymtrack agent API on Fly', () => {
       .set(authed(app))
       .send({ scheduledFor: '2026-12-10', title: 'Legs', exercises: [] });
     expect(response.status).toBe(401);
-    expect(response.body).toEqual({ error: 'invalid_api_key' });
+    expect(response.body).toEqual({ error: 'invalid_token' });
     expect(createPlannedWorkout).not.toHaveBeenCalled();
   });
 

@@ -7,7 +7,7 @@ GymTrack also exposes two agent surfaces, both served by the Fly-hosted MCP serv
 - **OAuth-protected REST endpoints** under `/api/agent/*` for scripted agent access.
 - **The MCP server** at `/mcp` for discoverable tool access via OAuth Code + PKCE.
 
-The Vercel serverless handlers that used to answer `/api/agent/*` were removed in task `6f49fd94` (WS3); the Fly service is the only host for agent traffic.
+The Vercel serverless handlers that used to answer `/api/agent/*` were removed in PR #1181 (task `6f49fd94`, WS3); the Fly service is the only host for agent traffic. Requests that still hit the Vercel host under `/api/agent/*` are 308-redirected to the Fly host, so a stale client gets a clean API response instead of the SPA shell.
 
 ## Stack
 

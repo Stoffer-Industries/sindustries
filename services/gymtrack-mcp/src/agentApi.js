@@ -14,12 +14,15 @@
 // Vercel deploy; only agent traffic moves.
 //
 // Contracts preserved from the Vercel handlers (status codes and JSON shapes
-// are unchanged so existing agent clients keep working):
+// are unchanged so existing agent clients keep working). The one exception is
+// the 401 auth code: it used to be `invalid_api_key`, which named the static
+// key path decommissioned in task 1eb6e48c, and is now the RFC 6750 bearer
+// code `invalid_token`:
 //   200 { workouts: [...] }                  — history
 //   201 { plannedWorkoutId, setCount }       — planned workouts
 //   200 { exerciseName, sets: [...] }        — progression
 //   400 { error: 'invalid_request', message }
-//   401 { error: 'invalid_api_key' }
+//   401 { error: 'invalid_token' }
 //   405 { error: 'method_not_allowed' }
 //   429 { error: 'rate_limited', message }    — new; the Vercel path had no limit
 //   500 { error: 'server_error', message }
@@ -134,12 +137,12 @@ export function createAgentApi({ config, repo, gymtrackClient, now, resolveIdent
         'WWW-Authenticate',
         `Bearer realm="gymtrack-mcp", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
       );
-      res.status(401).json({ error: 'invalid_api_key' });
+      res.status(401).json({ error: 'invalid_token' });
       return null;
     }
 
     if (!scopeAllows(identity.scope, requiredScope)) {
-      res.status(401).json({ error: 'invalid_api_key' });
+      res.status(401).json({ error: 'invalid_token' });
       return null;
     }
 
