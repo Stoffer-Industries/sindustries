@@ -5,23 +5,28 @@
 // tests exercise routing, OAuth scope enforcement, error mapping, and rate
 // limiting without touching Supabase.
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { sha256Hex } from '../src/crypto.js';
 
 const createPlannedWorkout = vi.fn();
 const fetchWorkoutHistory = vi.fn();
 const fetchExerciseProgression = vi.fn();
+const validatePlannedWorkoutBody = vi.fn(() => null);
+const parseHistoryLimit = vi.fn((value) => (value == null ? 10 : Number(value)));
+const parseProgressionLimit = vi.fn((value) => (value == null ? 20 : Number(value)));
+const normalizeExerciseName = vi.fn((value) => (typeof value === 'string' ? value.trim() : null));
+const exerciseNameErrorMessage = vi.fn(() => 'exerciseName is required.');
 
 vi.mock('../../../apps/gymtrack/server/agentData.js', () => ({
   createPlannedWorkout: (...args) => createPlannedWorkout(...args),
   fetchWorkoutHistory: (...args) => fetchWorkoutHistory(...args),
   fetchExerciseProgression: (...args) => fetchExerciseProgression(...args),
-  validatePlannedWorkoutBody: () => null,
-  parseHistoryLimit: (value) => (value == null ? 10 : Number(value)),
-  parseProgressionLimit: (value) => (value == null ? 20 : Number(value)),
-  normalizeExerciseName: (value) => (typeof value === 'string' ? value.trim() : null),
-  exerciseNameErrorMessage: () => 'exerciseName is required.'
+  validatePlannedWorkoutBody: (...args) => validatePlannedWorkoutBody(...args),
+  parseHistoryLimit: (...args) => parseHistoryLimit(...args),
+  parseProgressionLimit: (...args) => parseProgressionLimit(...args),
+  normalizeExerciseName: (...args) => normalizeExerciseName(...args),
+  exerciseNameErrorMessage: (...args) => exerciseNameErrorMessage(...args)
 }));
 
 const { createApp } = await import('../src/app.js');
@@ -162,6 +167,7 @@ describe('gymtrack agent API on Fly', () => {
     const { app } = makeApp();
     const response = await request(app).post('/api/agent/history').set(authed(app)).send({});
     expect(response.status).toBe(405);
+    expect(response.headers.allow).toBe('GET');
     expect(response.body).toEqual({ error: 'method_not_allowed' });
   });
 
@@ -180,5 +186,99 @@ describe('gymtrack agent API on Fly', () => {
       message: 'Too many requests; try again later'
     });
     expect(limited.headers['retry-after']).toBeDefined();
+  });
+});
+
+// Ported from the Vercel handler suites that this change removes
+// (apps/gymtrack/src/lib/{history,plannedWorkouts,progression}Handler.test.js).
+// Those suites exercised the same status codes and JSON shapes against the
+// serverless wrappers; the wrappers are gone, so the contract now lives here,
+// against the Fly service that answers the routes.
+describe('gymtrack agent API error mapping (ported from the Vercel handler suites)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('answers 500 when identity resolution throws', async () => {
+    class ThrowingRepo extends FakeRepo {
+      async findTokenByAccessHash() {
+        throw new Error('token store offline');
+      }
+    }
+    const { app } = makeApp({ repo: new ThrowingRepo() });
+    const response = await request(app).get('/api/agent/history').set(authed(app));
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'server_error', message: 'token store offline' });
+  });
+
+  it('answers 400 when the history limit is out of range', async () => {
+    parseHistoryLimit.mockReturnValueOnce('limit must be between 1 and 50');
+    const { app } = makeApp();
+    const response = await request(app).get('/api/agent/history?limit=999').set(authed(app));
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      error: 'invalid_request',
+      message: 'limit must be between 1 and 50'
+    });
+    expect(fetchWorkoutHistory).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 when the history query fails', async () => {
+    fetchWorkoutHistory.mockRejectedValueOnce(new Error('history lookup failed'));
+    const { app } = makeApp();
+    const response = await request(app).get('/api/agent/history').set(authed(app));
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'server_error', message: 'history lookup failed' });
+  });
+
+  it('answers 400 when the planned-workout body is malformed', async () => {
+    validatePlannedWorkoutBody.mockReturnValueOnce('scheduledFor must be YYYY-MM-DD');
+    const { app } = makeApp();
+    const response = await request(app)
+      .post('/api/agent/planned-workouts')
+      .set(authed(app))
+      .send({ scheduledFor: 'nope', title: 'Legs', exercises: [] });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      error: 'invalid_request',
+      message: 'scheduledFor must be YYYY-MM-DD'
+    });
+    expect(createPlannedWorkout).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 when the planned-workout insert fails', async () => {
+    createPlannedWorkout.mockRejectedValueOnce(new Error('insert failed'));
+    const { app } = makeApp();
+    const response = await request(app)
+      .post('/api/agent/planned-workouts')
+      .set(authed(app))
+      .send({ scheduledFor: '2026-12-10', title: 'Legs', exercises: [] });
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'server_error', message: 'insert failed' });
+  });
+
+  it('answers 400 when the exercise name is missing', async () => {
+    normalizeExerciseName.mockReturnValueOnce(null);
+    exerciseNameErrorMessage.mockReturnValueOnce('exerciseName is required.');
+    const { app } = makeApp();
+    const response = await request(app)
+      .get('/api/agent/exercises/%20/progression')
+      .set(authed(app));
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'invalid_request', message: 'exerciseName is required.' });
+    expect(fetchExerciseProgression).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 when the progression query fails', async () => {
+    fetchExerciseProgression.mockRejectedValueOnce(new Error('progression lookup failed'));
+    const { app } = makeApp();
+    const response = await request(app)
+      .get('/api/agent/exercises/Bench%20Press/progression')
+      .set(authed(app));
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'server_error',
+      message: 'progression lookup failed'
+    });
   });
 });

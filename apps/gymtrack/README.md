@@ -2,10 +2,12 @@
 
 A multi-tenant workout tracker SPA backed by Supabase. Users can sign up with email/password or Google, log workouts, browse planned workouts, and now review/revoke connected MCP clients from the in-app **Agents** settings screen.
 
-GymTrack also exposes two agent surfaces:
+GymTrack also exposes two agent surfaces, both served by the Fly-hosted MCP service in `services/gymtrack-mcp`:
 
-- **Legacy REST endpoints** under `/api/agent/*` for already-issued static bearer keys.
-- **A dedicated MCP OAuth server** in `services/gymtrack-mcp` for discoverable tool access via OAuth Code + PKCE.
+- **OAuth-protected REST endpoints** under `/api/agent/*` for scripted agent access.
+- **The MCP server** at `/mcp` for discoverable tool access via OAuth Code + PKCE.
+
+The Vercel serverless handlers that used to answer `/api/agent/*` were removed in task `6f49fd94` (WS3); the Fly service is the only host for agent traffic.
 
 ## Stack
 
@@ -76,13 +78,13 @@ the operator runbook `docs/runbooks/gymtrack-agent-connect.md` was retired with 
 
 Apple remains hidden until Quinn removes `'apple'` from `src/lib/authFlow.js` after the Supabase provider is wired.
 
-## Legacy REST agent API
+## Agent REST API
 
-These routes still work unchanged for existing static bearer keys:
+These routes are served by the Fly-hosted GymTrack MCP service and authenticate with an OAuth access token (the static bearer-key path was decommissioned in task `1eb6e48c`):
 
 ```bash
-curl -X POST https://<deployment>/api/agent/planned-workouts \
-  -H "Authorization: Bearer gym_sk_example..." \
+curl -X POST https://gymtrack-mcp.fly.dev/api/agent/planned-workouts \
+  -H "Authorization: Bearer <oauth access token>" \
   -H "Content-Type: application/json" \
   -d '{
     "scheduledFor": "2026-08-01",
@@ -92,11 +94,11 @@ curl -X POST https://<deployment>/api/agent/planned-workouts \
     ]
   }'
 
-curl https://<deployment>/api/agent/history?limit=10 \
-  -H "Authorization: Bearer gym_sk_example..."
+curl https://gymtrack-mcp.fly.dev/api/agent/history?limit=10 \
+  -H "Authorization: Bearer <oauth access token>"
 
-curl https://<deployment>/api/agent/exercises/Bench%20Press/progression?limit=20 \
-  -H "Authorization: Bearer gym_sk_example..."
+curl https://gymtrack-mcp.fly.dev/api/agent/exercises/Bench%20Press/progression?limit=20 \
+  -H "Authorization: Bearer <oauth access token>"
 ```
 
 ## MCP OAuth server
@@ -123,6 +125,5 @@ Available MCP tools:
 - `src/components/AgentConsentPage.jsx` — MCP approval screen
 - `src/components/ConnectedAgentsPage.jsx` — connected-agent management UI
 - `src/lib/connectedAgents.js` — consent listing/revocation + approval POST helper
-- `server/agentData.js` — shared query/validation logic for legacy REST + MCP
-- `api/agent/*` — legacy static-key handlers
-- `services/gymtrack-mcp/` — standalone MCP OAuth service
+- `server/agentData.js` — shared query/validation logic for the agent REST routes + MCP tools
+- `services/gymtrack-mcp/` — standalone MCP OAuth service; owns the `/api/agent/*` REST routes

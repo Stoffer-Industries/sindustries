@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildInsertRows,
   validatePlannedWorkoutBody
-} from '../../api/agent/planned-workouts.js';
+} from '../../server/agentData.js';
 
 describe('validatePlannedWorkoutBody', () => {
   const validBody = () => ({
