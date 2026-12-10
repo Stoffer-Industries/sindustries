@@ -18,7 +18,7 @@
 
 GymTrack is a Supabase-backed workout tracker SPA (`apps/gymtrack`) plus the server-side agent integration surfaces:
 
-1. **OAuth-protected REST agent endpoints** under `/api/agent/*`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/agentApi.js`). The Vercel serverless handlers under `apps/gymtrack/api/agent/*` are the previous host and stay in place until the Fly cutover is evidenced (task `6f49fd94`).
+1. **OAuth-protected REST agent endpoints** under `/api/agent/*`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/agentApi.js`). The Vercel serverless handlers under `apps/gymtrack/api/agent/*` were the previous host; they were removed once the Fly cutover was evidenced (task `6f49fd94`, WS3), so the Fly service is now the only host for these routes.
 2. **A dedicated MCP OAuth server** under `services/gymtrack-mcp` that exposes tool discovery and invocation through JSON-RPC, with OAuth 2.1 Authorization Code + PKCE, hashed tokens, refresh-token rotation, and user revocation.
 3. **A browser error telemetry relay** under `POST /api/telemetry`, served by the Fly-hosted MCP service (`services/gymtrack-mcp/src/telemetryApi.js`). The Vercel serverless adapter (`apps/gymtrack/api/telemetry.js`) is the previous host and stays in place until the Fly cutover is evidenced (task `6f49fd94`).
 
@@ -31,7 +31,7 @@ The browser app remains the user-facing product. The MCP service is a separate m
 ### Code
 
 - `apps/gymtrack/` — Vite + React SPA, Clerk browser identity, Supabase data client, public sign-up/sign-in, workout logging/history/planned-workout UI, and the `AgentConsentPage` + `ConnectedAgentsPage`.
-- `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes, kept in place during the Fly migration (task `6f49fd94`).
+- `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes; removed in task `6f49fd94` (WS3) once the Fly cutover was evidenced.
 - `services/gymtrack-mcp/src/agentApi.js` — the Fly host for the agent-data routes: bearer parsing, OAuth identity resolution, per-route scope enforcement, and per-IP plus per-identity rate limiting.
 - `apps/gymtrack/server/agentData.js` — shared data access/validation used by both the legacy REST handlers and the new MCP service so behaviour cannot drift silently.
 - `apps/gymtrack/server/telemetryRelay.js` — shared relay semantics (shared-token validation, redaction, size caps, per-token rate limit, Grafana forwarding) used by both the Vercel adapter and the Fly relay, so the browser contract cannot drift between hosts.
