@@ -22,6 +22,13 @@ import { ACTOR, DROP_REFUSED_MESSAGE, defaultScheduledFor, fromDatetimeLocal } f
 // Owns the data, drag/drop, and CRUD layer for ContentSchedulerTab.
 // Extracted from ContentSchedulerTab.jsx during the 2026-W30 code-garden refactor
 // (audit finding 2-A: extract `useContentScheduler` hook + sub-components).
+
+// Background refresh cadence for the scheduler queue (task `f597a4a3`,
+// "Reduce Tasks/Neon egress from full-thread polling", AC4). The poll was
+// 10s; it is now 30s, which matches the cadence the approved tech design
+// picked for the visible-board path and cuts the request rate of this tab
+// by two thirds. The interval is UI-only: it never drives publishing.
+export const SCHEDULER_POLL_INTERVAL_MS = 30_000;
 export function useContentScheduler() {
   const [items, setItems] = useState(null);
   const [today, setToday] = useState(null);
@@ -54,15 +61,30 @@ export function useContentScheduler() {
     reload();
   }, [reload]);
 
-  // AC6: refresh the queue + today-status every 10s while the tab is
+  // AC6: refresh the queue + today-status every 30s while the tab is
   // mounted so auto-posted items (driven by the worker's delayed job)
   // show up in the UI within one refresh cycle. The interval is UI-only;
   // it does not drive publishing.
+  //
+  // AC4 (task `f597a4a3`): hidden-tab suppression — no interval work
+  // while the tab is hidden — plus an immediate refresh on `window.focus`
+  // and on visibility restoration, so returning to the tab does not wait
+  // for the next tick. This is the same shape the Tasks board uses.
   useEffect(() => {
-    const intervalId = setInterval(() => {
+    function refreshVisibleItems() {
+      if (document.visibilityState === 'hidden') return;
       reload();
-    }, 10_000);
-    return () => clearInterval(intervalId);
+    }
+
+    const intervalId = window.setInterval(refreshVisibleItems, SCHEDULER_POLL_INTERVAL_MS);
+    window.addEventListener('focus', refreshVisibleItems);
+    document.addEventListener('visibilitychange', refreshVisibleItems);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshVisibleItems);
+      document.removeEventListener('visibilitychange', refreshVisibleItems);
+    };
   }, [reload]);
 
   const days = useMemo(() => buildCalendarDays(new Date(), SCHEDULER_TIME_ZONE), [items]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -231,10 +231,10 @@ describe('ContentSchedulerTab', () => {
     expect(call.body).toBe('New draft tweet');
   });
 
-  // AC6 — the mounted tab must refresh every 10 seconds so auto-posted
+  // AC6 — the mounted tab must refresh on a bounded cadence so auto-posted
   // items (driven by the worker's delayed job) appear in the UI within one
-  // cycle.
-  it('refreshes the queue and today-status every 10 seconds while mounted', async () => {
+  // cycle. The cadence is 30s (task `f597a4a3`, AC4); it was 10s.
+  it('refreshes the queue and today-status every 30 seconds while mounted', async () => {
     vi.useFakeTimers();
     try {
       const initialCallCount = listItems.mock.calls.length;
@@ -243,14 +243,14 @@ describe('ContentSchedulerTab', () => {
       const beforeAdvance = listItems.mock.calls.length;
       const beforeAdvanceToday = getTodayStatus.mock.calls.length;
       // Advance just under one interval — no refresh yet.
-      vi.advanceTimersByTime(9_000);
+      vi.advanceTimersByTime(29_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance);
       // Advance past one interval — one refresh.
       vi.advanceTimersByTime(2_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance + 1);
       expect(getTodayStatus.mock.calls.length).toBe(beforeAdvanceToday + 1);
       // Advance past another interval — second refresh.
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(30_000);
       expect(listItems.mock.calls.length).toBe(beforeAdvance + 2);
     } finally {
       vi.useRealTimers();
