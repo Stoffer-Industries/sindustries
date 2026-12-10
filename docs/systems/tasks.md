@@ -474,7 +474,7 @@ Task ownership is split into five **independent** planes. No plane silently deri
 The API surfaces each plane independently:
 
 - `assignee` (delivery), `dependsOn` / `dependsOnIds` / `dependencyBlocked` (dependencies), `blocked` (existing indicator).
-- `approvals` (raw rows) and `workflowGates` (read-only metadata for the one exact current-stage gate, with its configured owner and outstanding state). This is a derived view for normal gate discovery and card rendering; it is not an attention-owner stack and does not replace explicit attention rows. The list and detail projections derive `workflowGates` from the **same** delivery-evidence rule and the same evidence (the latest Lobster state plus the delivery-checklist markers), so the two always agree; the list projection loads only the marker-bearing comments the rule reads, never the full comment history. A `qa_agent` gate stays dormant while Lobster's latest delivery-evidence state carries an unresolved failure, and no projection or filter reports it as outstanding.
+- `approvals` (raw rows) and `workflowGates` (read-only metadata for the one exact current-stage gate, with its configured owner and outstanding state). This is a derived view for normal gate discovery and card rendering; it is not an attention-owner stack and does not replace explicit attention rows. The **detail** projection derives `workflowGates` from the delivery-evidence rule and the same evidence (the latest Lobster state plus the delivery-checklist markers), and loads only the marker-bearing comments the rule reads, never the full comment history. Since task `f597a4a3` the **list** projection no longer ships derived gates at all — it returns the bounded [list summary](#list-summary-and-conditional-read) — so a board row carries no gate rows. The `?workflowGateOwner` filter still derives the same gates server-side, so the filter and the detail payload agree by construction; the filter selects rows, it does not add gate data to the response. A `qa_agent` gate stays dormant while Lobster's latest delivery-evidence state carries an unresolved failure, and no projection or filter reports it as outstanding.
 - `attentionOwners` / `topAttentionOwner` / `attentionOwnerDetails` (ordered action/escalation).
 
 Discovery filters on `GET /tasks`:
@@ -550,9 +550,9 @@ Base path: `/api/v1`
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/tasks` | List with filters: status, priority, assignee, tag, q, blocked, taskType, cursor, workflowGateOwner, attentionOwner |
+| `GET` | `/tasks` | List with filters: status, priority, assignee, tag, q, blocked, taskType, cursor, workflowGateOwner, attentionOwner. Returns the **bounded summary** projection and supports conditional reads (`ETag` / `If-None-Match`) — see [List summary and conditional read](#list-summary-and-conditional-read) |
 | `POST` | `/tasks` | Create task |
-| `GET` | `/tasks/:id` | Get task with comments, tags, dependencies, approvals, attention owners, derived workflowGates |
+| `GET` | `/tasks/:id` | Get the complete task with comments, tags, dependencies, approvals, attention owners, derived workflowGates — the detail half of the [list summary](#list-summary-and-conditional-read) split |
 | `PATCH` | `/tasks/:id` | Partial update — status, priority, assignee, tags, specChecksum, description, dependsOnIds, attentionOwners. A status transition that violates an approval prerequisite is rejected with `409` and leaves the task unchanged — see [Enforced status transitions](#enforced-status-transitions) |
 | `DELETE` | `/tasks/:id` | Soft archive (sets archivedAt) |
 | `GET` | `/tasks/:id/comments` | List comments |
@@ -568,6 +568,20 @@ Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`.
 **Spec drift guard:** ordinary `PATCH /tasks/:id` description changes preserve drift protection and revoke an approved spec row when ACs change. An intentional post-lock revision uses `PATCH { description, resyncSpecChecksum: true }`; only Tom or Quinn may call it, the server computes the new checksum, and description + checksum + audit comment commit in one transaction without revoking approvals. Clients never submit the replacement hash. The Comments endpoint (`POST /tasks/:id/comments`) does **not** apply the drift guard — comments are meta-discussion, not scope changes.
 
 **Cursor pagination:** `GET /tasks` returns a `nextCursor` token. Pass as `cursor=` to page. Default limit: 50.
+
+### List summary and conditional read
+
+`GET /api/v1/tasks` returns a **bounded summary**, not the full task contract (task `f597a4a3`). The list projection is an explicit `select` (`services/tasks-api/src/routes/tasks/_summary.ts`) that carries exactly the fields a board row renders:
+
+`id`, `title`, `status`, `statusChangedAt`, `priority`, `dueAt`, `completedAt`, `assignee`, `archivedAt`, `blocked`, `createdAt`, `updatedAt`, `taskType`, `tags`.
+
+Everything else is **detail-only** and lives behind `GET /api/v1/tasks/:id`: `description`, `comments`, `approvals`, derived `workflowGates`, `attentionOwners`, `dependsOn` and `specChecksum`. The summary is a strict subset of the detail contract — every field is mapped by `mapTask` too, with the same value — so a client can render a row from the summary and hydrate it with the detail response without reconciling two shapes.
+
+**Why a conditional answer is safe.** A `304` is only safe if the validator changes whenever a summary-visible field changes. A durable singleton row (`TaskListRevision`, key `summary`) holds the revision, and **statement-level** database triggers on `Task` and `TaskTag` advance it inside the same transaction as the mutation. A trigger cannot be forgotten on a write path that does not know it exists (API, migration scripts, repair scripts, every deployed instance), and a durable row is correct across multiple Fly instances and restarts, which an in-process counter would not be. Statement-level, not row-level: a bulk update costs one revision write, not one per row. The triggers fire on the task columns and on tags — the fields the projection reads — and **not** on comments, approvals, attention owners or dependencies, so a `304` never hides a change to a field the summary actually carries.
+
+**The conditional contract.** The list route reads the revision row *before* the collection query and builds a weak validator from it plus a hash of the normalised query (`W/"tasks-summary-v1-<revision>-<query-hash>"`). A matching `If-None-Match` is answered `304` with the same validator and **the collection query never runs**. Unknown and malformed validators are cache misses. The validator carries no task data, no user id and no credential; the response sends `Cache-Control: private, no-cache` and `Vary: Authorization`. A missing revision row is a deploy defect and fails loudly (`500`) rather than serving a collection that no validator can protect.
+
+**Contract change to note (cross-task).** The list projection no longer carries derived `workflowGates`, so task `7db08a30`'s "list/detail gate parity" AC now holds on the detail route only. The `?workflowGateOwner` filter still derives the same gates server-side, so the filter and the detail payload agree by construction; the rows it selects are simply not shipped with gate data.
 
 ### Task change stream (SSE)
 
@@ -1200,6 +1214,10 @@ The `409 SPEC_CHECKSUM_MISMATCH` response names the task id, the stored `specChe
 |---|---|
 | `services/tasks-api/prisma/schema.prisma` | Tasks API persistence — `Task`, `TaskComment`, `TaskDependency`, `TaskTag`; `specChecksum`, `taskType` |
 | `services/tasks-api/src/routes/tasks.ts` | REST routes (`/tasks`, `/tasks/:id`, `/tags`, `/health`) |
+| `services/tasks-api/src/routes/tasks/_summary.ts` | The bounded list projection for `GET /tasks` — the exact fields a board row renders |
+| `services/tasks-api/src/routes/tasks/_etag.ts` | Weak-ETag construction and RFC 9110 weak `If-None-Match` comparison for the list route |
+| `services/tasks-api/prisma/migrations/*_add_task_list_revision/` | The `TaskListRevision` singleton row and the statement-level triggers that advance it |
+| `services/tasks-api/scripts/measure-list-egress.mjs` | The seeded, repeatable before/after egress measurement harness (`npm run measure:list-egress`) |
 | `services/tasks-api/src/routes/tasks/_spec.ts` | Canonical AC checksum, marker-only exception (`descriptionsDifferOnlyByApprovalMarker`), drift detection |
 | `services/tasks-api/src/app.ts` | App wiring (middleware, CORS, route mounting) |
 | `agents/workflows/feature-task/src/main.rs` | Rust CLI dispatch and shared crate types; gate, reconciliation, archive, and resync behavior lives in focused sibling modules |
