@@ -416,9 +416,18 @@ export function createApp({
     now: () => now().getTime()
   });
 
+  // CORS allow-list for the browser-facing routes. `webOrigins` is the full
+  // set of GymTrack web origins (task 6f49fd94): the primary `webOrigin`
+  // plus any extra origins from GYMTRACK_WEB_ORIGINS. Callers that build a
+  // config by hand (tests, embedders) may only set `webOrigin`, so fall back
+  // to it when the list is absent.
+  const allowedWebOrigins = Array.isArray(config.webOrigins) && config.webOrigins.length > 0
+    ? config.webOrigins
+    : (config.webOrigin ? [config.webOrigin] : []);
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && origin === config.webOrigin) {
+    if (origin && allowedWebOrigins.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
     }

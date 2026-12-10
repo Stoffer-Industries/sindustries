@@ -187,7 +187,8 @@ MCP service (`services/gymtrack-mcp`):
 - `SUPABASE_ANON_KEY` — the project's publishable/anon key. Used only for the user-scoped read that resolves the caller to their `public.profiles` row; RLS is the gate, so the anon key is safe in a server process. The service-role key stays the only key that may write. Without it, `/oauth/authorize/decision` degrades to `503 temporarily_unavailable`.
 - `GYMTRACK_MCP_ISSUER`
 - `GYMTRACK_APP_URL`
-- `GYMTRACK_WEB_ORIGIN`
+- `GYMTRACK_WEB_ORIGIN` — the primary GymTrack web origin. It is always allowed by the CORS check.
+- `GYMTRACK_WEB_ORIGINS` — optional, comma-separated list of additional web origins allowed to call the browser-facing routes (the telemetry relay and the agent consent flow). `GYMTRACK_WEB_ORIGIN` stays on the allow-list, so this only ever adds origins. Entries are normalised to scheme + host + port; an entry that is not an absolute `http(s)` origin fails the service at startup rather than being dropped, because a silently ignored origin is a silently blocked browser request. The production cutover needs both the canonical host and the legacy Vercel host that still serves the agent consent flow.
 - `VITE_SUPABASE_URL` — deprecated fallback for the MCP service only, accepted when `SUPABASE_URL` is unset and logged as a deprecation warning on use. A server reading a `VITE_`-prefixed variable is a standing invitation to point the server at a browser value; do not add new consumers of it.
 - `GYMTRACK_MCP_AGENT_RATE_LIMIT` — per-IP request allowance for the `/api/agent/*` routes, applied before authentication (default `120`).
 - `GYMTRACK_MCP_AGENT_RATE_WINDOW_MS` — window for both agent limits (default `60000`).
