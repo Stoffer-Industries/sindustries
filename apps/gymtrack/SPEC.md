@@ -222,7 +222,7 @@ The Playwright suite intercepts the relay endpoint, so no event leaves the machi
 
 ### OAuth-protected REST endpoints
 
-Server-side endpoints served by the Fly-hosted GymTrack MCP service (`services/gymtrack-mcp/src/agentApi.js`), using the shared data access in `apps/gymtrack/server/agentData.js`. The Vercel serverless handlers under `apps/gymtrack/api/agent/` were removed once the Fly cutover was evidenced (task `6f49fd94`, WS3), so the Fly service is the only host that answers these routes and no agent request consumes the Vercel team's Edge/CDN allowance.
+Server-side endpoints served by the Fly-hosted GymTrack MCP service (`services/gymtrack-mcp/src/agentApi.js`), using the shared data access in `apps/gymtrack/server/agentData.js`. The Vercel serverless handlers under `apps/gymtrack/api/agent/` were removed once the Fly cutover was evidenced (PR #1181, task `6f49fd94`, WS3), so the Fly service is the only host that answers these routes and no agent request consumes the Vercel team's Edge/CDN allowance. `apps/gymtrack/vercel.json` 308-redirects `/api/agent/*` to `https://gymtrack-mcp.fly.dev/api/agent/*` (`permanent: true`, so the method and body are preserved), which keeps a stale Vercel-hosted integration on a clean API response instead of the SPA shell. A failed bearer token answers `401 { error: 'invalid_token' }` (the RFC 6750 bearer code; it was `invalid_api_key` while the static-key path still existed) and a token without the route's scope answers the same `401 { error: 'invalid_token' }`.
 
 - `POST /api/agent/planned-workouts` (scope: `workouts:write`)
 - `GET /api/agent/history?limit=1..50` (scope: `history:read`)

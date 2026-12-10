@@ -31,7 +31,7 @@ The browser app remains the user-facing product. The MCP service is a separate m
 ### Code
 
 - `apps/gymtrack/` — Vite + React SPA, Clerk browser identity, Supabase data client, public sign-up/sign-in, workout logging/history/planned-workout UI, and the `AgentConsentPage` + `ConnectedAgentsPage`.
-- `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes; removed in task `6f49fd94` (WS3) once the Fly cutover was evidenced.
+- `apps/gymtrack/api/agent/*` — the previous Vercel host for the agent-data routes; removed in PR #1181 (task `6f49fd94`, WS3) once the Fly cutover was evidenced. `apps/gymtrack/vercel.json` 308-redirects `/api/agent/*` to the Fly host so a stale Vercel client gets an API response rather than the SPA shell.
 - `services/gymtrack-mcp/src/agentApi.js` — the Fly host for the agent-data routes: bearer parsing, OAuth identity resolution, per-route scope enforcement, and per-IP plus per-identity rate limiting.
 - `apps/gymtrack/server/agentData.js` — shared data access/validation used by both the legacy REST handlers and the new MCP service so behaviour cannot drift silently.
 - `apps/gymtrack/server/telemetryRelay.js` — shared relay semantics (shared-token validation, redaction, size caps, per-token rate limit, Grafana forwarding) used by both the Vercel adapter and the Fly relay, so the browser contract cannot drift between hosts.
