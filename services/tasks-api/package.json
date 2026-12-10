@@ -20,7 +20,8 @@
     "prisma:validate": "prisma validate",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:gate": "node ../../scripts/typecheck-gate.mjs --service tasks-api",
-    "typecheck:baseline": "node ../../scripts/typecheck-gate.mjs --service tasks-api --write-baseline"
+    "typecheck:baseline": "node ../../scripts/typecheck-gate.mjs --service tasks-api --write-baseline",
+    "measure:list-egress": "tsx scripts/measure-list-egress.mjs"
   },
   "prisma": {
     "seed": "node prisma/seed.js"
