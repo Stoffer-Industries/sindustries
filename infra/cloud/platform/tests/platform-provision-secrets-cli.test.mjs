@@ -179,12 +179,14 @@ describe('platform provisioning CLI', () => {
       '--stage holds the values for the next release; on the live deploy the canary Machine still ran with the placeholder that had been registered out of band',
     );
     const names = secrets.slice(4).filter((entry) => entry.includes('=')).map((entry) => entry.split('=')[0]);
-    // The canonical list is environment-independent, but ONE name in it is
-    // production-only: PLATFORM_BUDGET_API_CLERK_SECRET_KEY. The provisioner
-    // excludes it from the staging payload, so the staging CLI registers one
-    // secret fewer than the canonical list has entries.
+    // The canonical list is environment-independent, but the provisioner
+    // excludes the production-only Clerk secret from staging. Akahu is an
+    // optional integration, and this fixture intentionally leaves it
+    // unconfigured, so those three names are omitted too.
     const stagingSecretNames = PLATFORM_SECRET_NAMES.filter(
-      (name) => name !== 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY',
+      (name) =>
+        name !== 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY' &&
+        !name.startsWith('PLATFORM_BUDGET_API_AKAHU_'),
     );
     assert.equal(names.length, stagingSecretNames.length);
     for (const name of [
