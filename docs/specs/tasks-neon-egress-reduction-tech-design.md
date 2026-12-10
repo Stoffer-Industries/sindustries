@@ -71,8 +71,9 @@ model TaskListRevision {
 
 The migration inserts `key='summary'` and installs PostgreSQL triggers that atomically increment the row after changes to:
 
-- `Task`, for summary-visible scalar fields and archive/create/delete changes.
-- `TaskTag`, because summary responses retain compact tag names.
+- `Task`, for summary-visible scalar fields and archive/create/delete changes. The trigger is statement-level and not column-scoped: any write to `Task` advances the revision, including a write to a detail-only column such as `description`, because over-invalidation is the safe direction.
+- `TaskTag`, because summary responses retain compact tag names — adding or removing a tag link changes the payload of that task.
+- `Tag`, because the summary carries the tag *name*: a rename changes the payload of every task carrying that tag, and a rename touches neither `Task` nor `TaskTag`. Without this trigger a `304` can hide a renamed tag until an unrelated task write bumps the revision.
 
 The trigger approach is preferred over remembering to call a helper from every route. It covers writes from the API, migrations, repair scripts, and every Fly instance in the same transaction as the mutation. Tables omitted from the summary contract—comments, approvals, attention owners, and dependencies—do not increment this revision. Their complete state remains available from the detail endpoint.
 
@@ -166,7 +167,8 @@ This scheduler change does not reuse the Tasks ETag because it is a different AP
 ### Tasks API
 
 - `services/tasks-api/prisma/schema.prisma`
-- `services/tasks-api/prisma/migrations/<timestamp>_task_list_revision/migration.sql`
+- `services/tasks-api/prisma/migrations/<timestamp>_add_task_list_revision/migration.sql`
+- `services/tasks-api/prisma/migrations/<timestamp>_add_tag_list_revision_trigger/migration.sql` — the `Tag` trigger that covers a tag rename.
 - `services/tasks-api/src/routes/tasks.ts` — conditional route flow and summary query.
 - `services/tasks-api/src/routes/tasks/_mapper.ts` — add a dedicated summary mapper; leave detail mapping unchanged.
 - `services/tasks-api/src/routes/tasks/_etag.ts` — query normalization, ETag construction, and matching helpers.
