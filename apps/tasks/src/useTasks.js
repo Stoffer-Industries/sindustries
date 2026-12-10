@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { archiveTask as archiveTaskRequest, createTask as createTaskRequest, createTaskComment as createTaskCommentRequest, fetchTask as fetchTaskRequest, fetchTasks, updateTask as updateTaskRequest } from './tasksApi';
 import { useTaskChangeStream } from './hooks/useTaskChangeStream';
 
-const DEFAULT_REFRESH_INTERVAL_MS = 3000;
+const DEFAULT_REFRESH_INTERVAL_MS = 30000;
 // Degraded path: the stream could not be established, so the board polls -
 // but slower than the pre-stream cadence, because a degraded API should not
-// be hammered by every visible board.
-const STREAM_FALLBACK_REFRESH_INTERVAL_MS = 10000;
+// be hammered by every visible board. The cadence matches the visible
+// polling rate: every poll is a conditional read, so an unchanged board
+// answers `304` without transferring a payload.
+const STREAM_FALLBACK_REFRESH_INTERVAL_MS = 30000;
 // Above this many changed ids a full list refresh is cheaper than the same
 // number of detail calls.
 const MAX_TARGETED_REFRESH = 50;
@@ -27,38 +29,74 @@ export function useTasks(filters, options = {}) {
   const latestRequestRef = useRef(0);
   const dirtyTaskIdsRef = useRef(getDirtyTaskIds);
   dirtyTaskIdsRef.current = getDirtyTaskIds;
+  // The detail rows the board has already fetched, keyed by task id. A
+  // summary row is merged over the cached detail so a list refresh never
+  // strips the detail-only fields the open editor needs.
+  const detailsRef = useRef(new Map());
+  const [hydratedTaskIds, setHydratedTaskIds] = useState(() => new Set());
 
-  const reloadTasks = useCallback(async ({ suppressErrors = false } = {}) => {
+  const markHydrated = useCallback((id) => {
+    const key = String(id);
+    setHydratedTaskIds((current) => {
+      if (current.has(key)) return current;
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  /**
+   * Merge a summary row over the cached detail for that task: the summary
+   * fields are the fresh ones, the detail-only fields come from the cache.
+   */
+  const mergeRow = useCallback((summary) => {
+    const cached = detailsRef.current.get(String(summary.id));
+    return cached ? { ...cached, ...summary } : summary;
+  }, []);
+
+  const reloadTasks = useCallback(async ({ suppressErrors = false, background = false } = {}) => {
     const requestId = latestRequestRef.current + 1;
     latestRequestRef.current = requestId;
-    setIsLoading(true);
+    // A background poll must not flash the board's loading state; only the
+    // initial load and a user-requested refresh show loading feedback.
+    if (!background) setIsLoading(true);
 
     try {
-      const nextTasks = await fetchTasks(filters);
-      if (latestRequestRef.current !== requestId) return nextTasks;
-      setTasks(nextTasks);
+      const result = await fetchTasks(filters);
+      if (latestRequestRef.current !== requestId) return result;
+      // `304 Not Modified`: nothing changed. The rows on screen stay exactly
+      // as they are - same array identity, no re-render, no loading flash.
+      if (!result.notModified) {
+        setTasks(result.tasks.map(mergeRow));
+      }
       setError('');
-      setIsLoading(false);
-      return nextTasks;
+      if (!background) setIsLoading(false);
+      return result;
     } catch (e) {
       if (latestRequestRef.current !== requestId) throw e;
       if (!suppressErrors) setError(e.message);
-      setIsLoading(false);
+      if (!background) setIsLoading(false);
       throw e;
     }
-  }, [filters]);
+  }, [filters, mergeRow]);
 
   const runMutation = useCallback(async (request) => {
     setError('');
     try {
       const result = await request();
+      // A task mutation answers with the full task: keep it as the cached
+      // detail so the open editor keeps its detail-only fields.
+      if (result && typeof result === 'object' && 'title' in result && 'status' in result) {
+        detailsRef.current.set(String(result.id), result);
+        markHydrated(String(result.id));
+      }
       await reloadTasks({ suppressErrors: true });
       return result;
     } catch (e) {
       setError(e.message);
       throw e;
     }
-  }, [reloadTasks]);
+  }, [reloadTasks, markHydrated]);
 
   /**
    * Targeted refresh: fetch only the tasks the stream says changed and merge
@@ -109,6 +147,12 @@ export function useTasks(filters, options = {}) {
 
       if (updated.length === 0 && gone.size === 0) continue;
 
+      // A detail fetch hydrates the row: the editor may render it.
+      updated.forEach((task) => {
+        detailsRef.current.set(String(task.id), task);
+        markHydrated(String(task.id));
+      });
+
       setTasks((current) => {
         const byId = new Map(current.map((task) => [String(task.id), task]));
         let changed = false;
@@ -120,27 +164,27 @@ export function useTasks(filters, options = {}) {
           // Only rows the board is already showing are updated here. A task
           // that is not part of the current filter is the list refresh's job.
           if (!byId.has(key)) continue;
-          byId.set(key, task);
+          byId.set(key, { ...byId.get(key), ...task });
           changed = true;
         }
         return changed ? [...byId.values()] : current;
       });
     }
-  }, []);
+  }, [markHydrated]);
 
   const handleTaskChange = useCallback((taskIds, kinds) => {
     if (!Array.isArray(taskIds) || taskIds.length === 0) return;
     // Hidden-tab suppression: no refresh while the tab is hidden.
     if (document.visibilityState === 'hidden') return;
     if (taskIds.length > MAX_TARGETED_REFRESH) {
-      reloadTasks({ suppressErrors: true }).catch(() => {});
+      reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
       return;
     }
     refreshTasksByIds(taskIds, kinds).catch(() => {});
   }, [reloadTasks, refreshTasksByIds]);
 
   const handleResync = useCallback(() => {
-    reloadTasks({ suppressErrors: true }).catch(() => {});
+    reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
   }, [reloadTasks]);
 
   const streamEnabled = autoRefresh && !pauseAutoRefresh && enableStream;
@@ -168,7 +212,7 @@ export function useTasks(filters, options = {}) {
 
     function refreshVisibleTasks() {
       if (document.visibilityState === 'hidden') return;
-      reloadTasks({ suppressErrors: true }).catch(() => {});
+      reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
     }
 
     const intervalId = effectiveRefreshIntervalMs === null
@@ -192,17 +236,20 @@ export function useTasks(filters, options = {}) {
     setError('');
     try {
       const task = await fetchTaskRequest(id);
+      const key = String(id);
+      detailsRef.current.set(key, task);
+      markHydrated(key);
       setTasks((current) => {
-        const existingIndex = current.findIndex((entry) => String(entry.id) === String(id));
+        const existingIndex = current.findIndex((entry) => String(entry.id) === key);
         if (existingIndex === -1) return [...current, task];
-        return current.map((entry, index) => (index === existingIndex ? task : entry));
+        return current.map((entry, index) => (index === existingIndex ? { ...entry, ...task } : entry));
       });
       return task;
     } catch (e) {
       setError(e.message);
       throw e;
     }
-  }, []);
+  }, [markHydrated]);
 
   return {
     tasks,
@@ -214,6 +261,10 @@ export function useTasks(filters, options = {}) {
     archiveTask,
     createTaskComment,
     refreshTask,
-    streamStatus
+    streamStatus,
+    // Ids whose detail has been fetched. A card may only open its editor
+    // after the detail is hydrated - the summary row carries no
+    // description, approvals or dependencies.
+    hydratedTaskIds
   };
 }

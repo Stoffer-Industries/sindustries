@@ -34,7 +34,41 @@ export interface DependencyReference {
   completedAt?: string | null;
 }
 
-export interface Task {
+/**
+ * The bounded list row — exactly what `GET /api/v1/tasks` ships
+ * (task `f597a4a3`, AC2).
+ *
+ * The list used to carry the description, the comment thread, the approval
+ * rows, the attention-owner rows and the dependency rows for every task, and
+ * the board re-read and re-shipped all of it on every poll. Those fields are
+ * detail-only now: they live behind `GET /tasks/:id`.
+ *
+ * A component that renders a board row types the row as `TaskSummary`, so
+ * reaching for a detail-only field is a compile error instead of an
+ * `undefined` at runtime.
+ */
+export interface TaskSummary {
+  id: string | number;
+  title: string;
+  status: string;  // open | ready | doing | acceptance | done
+  statusChangedAt: string;
+  priority: string;
+  dueAt: string | null;
+  completedAt: string | null;
+  assignee: string | null;
+  archivedAt: string | null;
+  blocked: boolean;
+  createdAt: string;
+  updatedAt: string;
+  taskType: TaskType | null;
+  tags: string[];
+}
+
+/**
+ * The complete task contract — `GET /tasks/:id`, and the body every task
+ * mutation returns.
+ */
+export interface TaskDetail {
   id: string | number;
   title: string;
   description?: string | null;
@@ -47,6 +81,8 @@ export interface Task {
   taskType?: TaskType | null;
   archivedAt?: string | null;
   createdAt?: string | null;
+  completedAt?: string | null;
+  updatedAt?: string | null;
   statusChangedAt?: string | null;
   comments?: Comment[];
   approvals?: TaskApproval[];
@@ -58,6 +94,9 @@ export interface Task {
   topAttentionOwner?: string | null;
   attentionOwnerDetails?: Array<{ id: string; owner: string; position: number; addedBy?: string | null; note?: string | null; createdAt: string }>;
 }
+
+/** Legacy alias — every mutation and the detail route return the full task. */
+export type Task = TaskDetail;
 
 export interface CreateTaskPayload {
   title: string;
@@ -174,9 +213,53 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 /**
- * Fetch tasks with optional filters
+ * The result of a conditional list read.
+ *
+ * `notModified` is true when the server answered `304 Not Modified`: the
+ * board data did not change since the last read, the full payload was not
+ * transferred, and `tasks` carries no rows — the caller keeps the rows it
+ * already has.
  */
-export async function fetchTasks(filters: TaskFilters): Promise<Task[]> {
+export interface TaskListResult {
+  tasks: TaskSummary[];
+  etag: string | null;
+  notModified: boolean;
+}
+
+/**
+ * One entity tag per normalised list query.
+ *
+ * The API answers `304 Not Modified` when the board data did not change, so
+ * the client keeps one validator per filter set and sends it back on the
+ * next poll. The validator is keyed by the exact query string, so two
+ * different filter sets never share one. It is cleared when the
+ * authenticated principal changes: a validator must never cross an
+ * authorisation boundary.
+ */
+const listValidators = new Map<string, string>();
+
+/** Forget every cached list validator (principal change, sign-out). */
+export function clearTaskListValidators(): void {
+  listValidators.clear();
+}
+
+/** The principal the cached validators belong to; `undefined` until known. */
+let knownPrincipal: string | undefined;
+
+function readHeader(response: Response, name: string): string | null {
+  const value = response.headers?.get?.(name);
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Fetch the task list with optional filters, using the API's conditional
+ * read path.
+ *
+ * The first request for a filter set has no validator and gets a `200` plus
+ * an entity tag. Every later request sends that tag back; when nothing
+ * changed the server answers `304` and no list payload is transferred.
+ */
+export async function fetchTasks(filters: TaskFilters): Promise<TaskListResult> {
   const query = new URLSearchParams({ sort: 'priority', limit: '10000' });
   if (filters.q) query.set('q', filters.q);
   if (filters.status) query.set('status', filters.status);
@@ -188,7 +271,32 @@ export async function fetchTasks(filters: TaskFilters): Promise<Task[]> {
   if (filters.attentionOwner) query.set('attentionOwner', filters.attentionOwner);
   if (filters.includeArchived) query.set('includeArchived', 'true');
   // Note: 'ready' boolean filter is deprecated; use status='ready' instead
-  return api<Task[]>('/tasks?' + query.toString());
+  const queryString = query.toString();
+
+  const token = await getAccessToken();
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${token}`
+  };
+  const known = listValidators.get(queryString);
+  if (known) headers['if-none-match'] = known;
+
+  const response = await fetch(`${API_BASE}/tasks?${queryString}`, { headers });
+
+  if (response.status === 304) {
+    // Nothing changed: the caller keeps the rows it already has.
+    return { tasks: [], etag: known ?? null, notModified: true };
+  }
+
+  const body = await response.json() as ApiResponse<TaskSummary[]>;
+  if (!response.ok) {
+    throw new TasksApiError(body?.error?.message ?? 'Request failed', response.status, body?.error?.code);
+  }
+
+  const etag = readHeader(response, 'etag');
+  if (etag) listValidators.set(queryString, etag);
+  else listValidators.delete(queryString);
+  return { tasks: body.data ?? [], etag, notModified: false };
 }
 
 /**
@@ -212,10 +320,10 @@ export async function updateTask(id: string | number, patch: UpdateTaskPayload):
 }
 
 /**
- * Fetch a single task by ID
+ * Fetch a single task by ID — the complete detail contract.
  */
-export async function fetchTask(id: string | number): Promise<Task> {
-  return api<Task>('/tasks/' + id);
+export async function fetchTask(id: string | number): Promise<TaskDetail> {
+  return api<TaskDetail>('/tasks/' + id);
 }
 
 /** One frame delivered by the task change stream (SSE). */
@@ -342,9 +450,21 @@ export async function fetchRequiredApprovals(taskType: TaskType): Promise<Requir
   return api<RequiredApprovals>(`/task-types/${taskType}/required-approvals`);
 }
 
-/** Resolve the current allowlisted Clerk principal. */
+/**
+ * Resolve the current allowlisted Clerk principal.
+ *
+ * A different principal means a different authorisation scope, so the
+ * cached list validators are dropped: they belong to the previous scope and
+ * must not be replayed against it.
+ */
 export async function fetchAuthSession(): Promise<AuthActor> {
-  return api<AuthActor>('/auth/session');
+  const session = await api<AuthActor>('/auth/session');
+  const principal = session?.actor ?? session?.username ?? 'anonymous';
+  if (knownPrincipal !== undefined && knownPrincipal !== principal) {
+    clearTaskListValidators();
+  }
+  knownPrincipal = principal;
+  return session;
 }
 
 /**

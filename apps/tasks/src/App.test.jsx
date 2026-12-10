@@ -73,6 +73,8 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Commented task' }));
+    // The editor opens after the detail hydration lands.
+    await screen.findByLabelText('Detail title');
 
     expect(screen.getByRole('heading', { name: 'Comments' })).toBeInTheDocument();
     expect(screen.getByText('1 comment')).toBeInTheDocument();
@@ -151,6 +153,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Comment create task' }));
+    await screen.findByLabelText('Detail title');
 
     const toggleButton = screen.getByRole('button', { name: 'Comment' });
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
@@ -352,6 +355,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Visible task' }));
+    await screen.findByLabelText('Detail title');
     fireEvent.click(screen.getByRole('button', { name: /Done dependency\s*Done/ }));
 
     await waitFor(() => expect(screen.getByLabelText('Detail title')).toHaveValue('Done dependency'));
@@ -403,6 +407,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Original title' }));
+    await screen.findByLabelText('Detail title');
     fireEvent.change(screen.getByLabelText('Detail title'), { target: { value: 'Draft title' } });
     expect(screen.getByLabelText('Detail title')).toHaveValue('Draft title');
 
@@ -428,6 +433,15 @@ describe('tasks ui', () => {
         };
       }
 
+      if (method === 'GET' && urlText.endsWith('/tasks/type-draft-task')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: mockTask({ id: 'type-draft-task', title: 'Type draft task', taskType: 'code' })
+          })
+        };
+      }
+
       if (method === 'PATCH' && urlText.includes('/tasks/type-draft-task')) {
         return {
           ok: true,
@@ -447,6 +461,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Type draft task' }));
+    await screen.findByLabelText('Detail title');
     fireEvent.change(screen.getByLabelText('Detail task type'), { target: { value: 'feature' } });
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]);
@@ -477,6 +492,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Persist me' }));
+    await screen.findByLabelText('Detail title');
     fireEvent.change(screen.getByLabelText('Detail title'), { target: { value: 'Restored draft' } });
 
     firstRender.unmount();
@@ -487,6 +503,8 @@ describe('tasks ui', () => {
     await screen.findByRole('list', { name: 'Backlog list' });
     expect(screen.getByText('Unsaved')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Persist me' }));
+    // The remounted board hydrates the detail again before the editor opens.
+    await screen.findByLabelText('Detail title');
     expect(screen.getByLabelText('Detail title')).toHaveValue('Restored draft');
   });
 
@@ -563,6 +581,15 @@ describe('tasks ui', () => {
         };
       }
 
+      if (method === 'GET' && urlText.endsWith('/tasks/editor-task')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: mockTask({ id: 'editor-task', title: 'Editor task', description: 'Line one' })
+          })
+        };
+      }
+
       if (method === 'PATCH' && urlText.includes('/tasks/editor-task')) {
         return {
           ok: true,
@@ -582,6 +609,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Editor task' }));
+    await screen.findByLabelText('Detail title');
 
     const titleInput = screen.getByLabelText('Detail title');
     titleInput.focus();
@@ -615,6 +643,15 @@ describe('tasks ui', () => {
         };
       }
 
+      if (method === 'GET' && urlText.endsWith('/tasks/multiline-task')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: mockTask({ id: 'multiline-task', title: 'Multiline task', description: 'Line one' })
+          })
+        };
+      }
+
       if (method === 'PATCH' && urlText.includes('/tasks/multiline-task')) {
         return {
           ok: true,
@@ -632,6 +669,7 @@ describe('tasks ui', () => {
 
     await screen.findByRole('list', { name: 'Backlog list' });
     fireEvent.click(screen.getByRole('button', { name: 'Multiline task' }));
+    await screen.findByLabelText('Detail title');
 
     // Enter edit mode for description
     fireEvent.click(screen.getByRole('button', { name: 'Click to edit description' }));
