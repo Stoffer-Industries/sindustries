@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
  * prove the database triggers fire; this test writes through the real
  * database and reads the revision back.
  *
- * Scope of the triggers, per the approved design: `Task` and `TaskTag`
+ * Scope of the triggers, per the approved design: `Task`, `TaskTag` and `Tag`
  * advance the revision (they are the summary-visible tables). Comments,
  * approvals, attention owners and dependencies do NOT — their complete
  * state stays on the detail endpoint and must not invalidate the board.
@@ -73,6 +73,26 @@ describe('TaskListRevision triggers', () => {
     });
     const after = await readRevision();
     expect(after).toBeGreaterThan(before);
+  });
+
+  it('advances on a tag rename — the summary carries the tag name', async () => {
+    const before = await readRevision();
+    const original = `revision-probe-rename-${Date.now()}`;
+    const tag = await prisma.tag.create({ data: { name: original } });
+    await prisma.taskTag.create({
+      data: { taskId: createdTaskIds[0], tagId: tag.id }
+    });
+    const afterLink = await readRevision();
+    expect(afterLink).toBeGreaterThan(before);
+
+    await prisma.tag.update({
+      where: { id: tag.id },
+      data: { name: `${original}-renamed` }
+    });
+    const afterRename = await readRevision();
+    expect(afterRename).toBeGreaterThan(afterLink);
+
+    await prisma.tag.delete({ where: { id: tag.id } });
   });
 
   it('does NOT advance for a comment — comments are not summary-visible', async () => {

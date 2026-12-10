@@ -25,10 +25,15 @@ import { formatTaskTitle } from './_mapper.ts';
  *    without reconciling two different shapes.
  * 2. **The revision that guards the summary covers exactly these fields.**
  *    The database triggers that advance the durable list revision fire on
- *    the task columns and on tags — the fields this projection reads — and
- *    not on comments, approvals, attention owners or dependencies. A
- *    `304 Not Modified` therefore never hides a change to a field the
- *    summary actually carries.
+ *    any write to `Task`, `TaskTag` or `Tag` — the tables whose contents
+ *    this projection reads — and not on comments, approvals, attention
+ *    owners or dependencies. The triggers are not column-scoped: a write to
+ *    a detail-only task column also advances the revision, which
+ *    over-invalidates rather than hiding a change. `Tag` is covered
+ *    because the summary carries the tag *name*, so a rename changes the
+ *    payload of every task carrying that tag. A `304 Not Modified`
+ *    therefore never hides a change to a field the summary actually
+ *    carries.
  */
 export const TASK_SUMMARY_SELECT = {
   id: true,
