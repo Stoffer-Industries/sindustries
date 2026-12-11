@@ -618,6 +618,37 @@ class TasksApiClientPatchTest(unittest.TestCase):
             os.unlink(ws_path)
 
 
+class TasksApiClientGetTaskUnwrapTest(unittest.TestCase):
+    """``get_task`` must always return a task dict, never ``None``.
+
+    A ``{"data": null}`` body used to unwrap to ``None`` and reach
+    ``tech_design_url`` as ``None``, where ``task.get("comments")`` raised
+    ``AttributeError``. The retired ``fetch_task_detail`` path returned ``{}``
+    and skipped cleanly; the two readers are equivalent again.
+    """
+
+    BASE_URL = "http://tasks.test/api/v1"
+
+    def test_null_data_unwraps_to_an_empty_task(self):
+        with patch.object(tasks_api_client, "get_base_url", return_value=self.BASE_URL), patch.object(
+            tasks_api_client, "api_request", return_value={"data": None}
+        ):
+            self.assertEqual({}, tasks_api_client.get_task("task-1"))
+
+    def test_non_object_data_unwraps_to_an_empty_task(self):
+        with patch.object(tasks_api_client, "get_base_url", return_value=self.BASE_URL), patch.object(
+            tasks_api_client, "api_request", return_value={"data": ["not", "an", "object"]}
+        ):
+            self.assertEqual({}, tasks_api_client.get_task("task-1"))
+
+    def test_object_data_is_returned_unchanged(self):
+        payload = {"id": "task-1", "comments": [{"text": "[tech-design] https://example.test/d"}]}
+        with patch.object(tasks_api_client, "get_base_url", return_value=self.BASE_URL), patch.object(
+            tasks_api_client, "api_request", return_value={"data": payload}
+        ):
+            self.assertEqual(payload, tasks_api_client.get_task("task-1"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1159,6 +1159,89 @@ class AgentTaskQueueTest(unittest.TestCase):
 
         self.assertEqual(2, get_task.call_count)
 
+    def test_null_task_detail_degrades_to_an_empty_task(self):
+        """A null detail must not reach the downstream ``task.get(...)`` calls.
+
+        ``get_task`` unwraps a ``{"data": null}`` body to ``None``. Before the
+        hardening that ``None`` reached ``tech_design_url(task)``, which does
+        ``task.get("comments")`` and raised ``AttributeError``. The queue
+        must degrade to an empty task and skip cleanly, exactly as the old
+        ``fetch_task_detail`` path did with its ``or {}``.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ):
+            tasks = agent_task_queue.fetch_agent_tasks("Quinn")
+
+        self.assertEqual([{}], tasks)
+
+    def test_null_task_detail_is_cached_and_not_re_read(self):
+        """An empty task is a cache hit, not a cache miss.
+
+        ``None`` as the cache-miss sentinel meant a null detail was re-read by
+        every overlapping bucket -- the exact duplication the pass-local
+        detail cache exists to remove.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+
+        self.assertEqual(1, get_task.call_count)
+
+    def test_approval_queue_survives_a_null_task_detail(self):
+        """Quinn's note (a) on #1197: a null detail reached ``tech_design_url``.
+
+        This is the crash path the note described -- the approval bucket is
+        the one that calls ``tech_design_url`` on the hydrated detail.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ), patch.object(
+            agent_task_queue.pending_approvals,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.pending_approvals,
+            "needs_tech_design_review",
+            return_value=True,
+        ):
+            approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+
+        self.assertEqual([], approvals)
+
     def test_attention_page_dedups_against_assignee_bucket(self):
         # Same task id returned through both surfaces must surface ONCE.
         shared_task = implementation_task(

@@ -270,11 +270,21 @@ def get_base_url() -> str:
 
 
 def get_task(task_id: str, base_url: str | None = None) -> dict:
-    """Fetch a single task by ID. Returns task dict; unwraps API 'data'."""
+    """Fetch a single task by ID. Returns task dict; unwraps API 'data'.
+
+    A body whose ``data`` is null (or not an object) unwraps to ``{}`` rather
+    than ``None``. Callers treat the result as a task dict and call ``.get``
+    on it -- ``tech_design_url`` does ``task.get("comments")`` -- so a null
+    payload must degrade to an empty task instead of raising
+    ``AttributeError: 'NoneType' object has no attribute 'get'``. The old
+    ``fetch_task_detail`` path had this same ``or {}`` guard; restoring it
+    here keeps both readers equivalent.
+    """
     base = base_url or get_base_url()
     resp = api_request("GET", base, f"/tasks/{task_id}")
     if isinstance(resp, dict) and "data" in resp:
-        return resp["data"]
+        data = resp["data"]
+        return data if isinstance(data, dict) else {}
     return resp if isinstance(resp, dict) else {}
 
 
