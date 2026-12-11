@@ -2,7 +2,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
+const authState = vi.hoisted(() => ({ isLoaded: true, session: null }));
+
 vi.mock('@clerk/react', () => ({
+  useSession: () => authState,
   HandleSSOCallback: ({ navigateToApp }) => (
     <button
       onClick={() =>
@@ -46,6 +49,7 @@ function CallbackWithMutationTrigger() {
 }
 
 beforeEach(() => {
+  authState.session = null;
   window.sessionStorage.clear();
   mockLocationAssign.mockReset();
   vi.stubGlobal('location', { ...window.location, assign: mockLocationAssign, search: '' });
@@ -127,4 +131,17 @@ describe('ClerkSsoCallback', () => {
 
     expect(mockLocationAssign).toHaveBeenCalledWith('https://mission-control.sindustries.co.nz/');
   });
+});
+
+it('redirects an already-active session without waiting for an SDK attempt', () => {
+  authState.session = { status: 'active' };
+  render(<MemoryRouter initialEntries={['/sso-callback?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F']}><ClerkSsoCallback /></MemoryRouter>);
+  expect(mockLocationAssign).toHaveBeenCalledWith('https://mission-control.sindustries.co.nz/');
+  expect(screen.queryByRole('button', { name: 'finish SSO' })).toBeNull();
+});
+it('does not redirect a pending session past its requirements', () => {
+  authState.session = { status: 'pending' };
+  render(<MemoryRouter initialEntries={['/sso-callback?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F']}><ClerkSsoCallback /></MemoryRouter>);
+  expect(mockLocationAssign).not.toHaveBeenCalled();
+  expect(screen.getByRole('status')).toBeVisible();
 });

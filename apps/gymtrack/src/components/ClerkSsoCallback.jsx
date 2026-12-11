@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { HandleSSOCallback } from '@clerk/react';
+import { useEffect, useState } from 'react';
+import { HandleSSOCallback, useSession } from '@clerk/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { consumeClerkSsoDestination } from '../lib/clerkSsoDestination.js';
 
 export default function ClerkSsoCallback() {
   const navigate = useNavigate();
+  const { isLoaded, session } = useSession();
   const location = useLocation();
   // Captured ONCE at mount, not re-read inside navigateToApp.
   //
@@ -22,8 +23,20 @@ export default function ClerkSsoCallback() {
   // times this component re-renders before navigateToApp is called.
   const [destination] = useState(() => consumeClerkSsoDestination(location.search));
 
+  // A normal SSO completion can activate the session before this route
+  // mounts. HandleSSOCallback only handles pending attempts, so it otherwise
+  // renders nothing and never invokes navigateToApp in this state.
+  const active = isLoaded && session?.status === 'active';
+  useEffect(() => {
+    if (!active) return;
+    if (/^https?:\/\//i.test(destination)) window.location.assign(destination);
+    else navigate(destination, { replace: true });
+  }, [active, destination, navigate]);
+
   return (
-    <HandleSSOCallback
+    <>
+    <p role="status">Completing sign-in…</p>
+    {!active && <HandleSSOCallback
       navigateToApp={({ decorateUrl }) => {
         // Clerk's decorateUrl helper is for destinations on this app's
         // origin. Do not pass the cross-app target through it: doing so can
@@ -36,6 +49,7 @@ export default function ClerkSsoCallback() {
       }}
       navigateToSignIn={() => navigate('/login', { replace: true })}
       navigateToSignUp={() => navigate('/signup', { replace: true })}
-    />
+    />}
+    </>
   );
 }
