@@ -909,7 +909,7 @@ jobs:
         # W28 audit M0.2: Theme 4 guardrail. Fails CI if any tracked source
         # file under the lint's configured roots contains a hard-coded
         # `/Users/<name>/`, `~/workspaces|repos|code|dev|projects|src/`, or
-        # `/home/<name>/` path. The roots and the one opt-out are defined in
+        # `/home/<name>/` path. The roots and the opt-outs are defined in
         # the script and documented in CONTRIBUTING.md, and the two are
         # asserted to agree by
         # infra/cloud/scripts/tests/no-absolute-paths-scope.test.sh, so the

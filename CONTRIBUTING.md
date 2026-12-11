@@ -238,10 +238,13 @@ every opt-out sits under a scanned root, and that the CI step invokes the lint
 with the documented roots. The documented scope therefore cannot drift away
 from the executable one.
 
-Scanned roots: `apps`, `services`, `packages`, `agents/workflows`, `agents/lib`.
+Scanned roots: `apps`, `services`, `packages`, `agents/workflows`, `agents/lib`, `scripts`.
 
 Opted out of the scan: `agents/workflows/feature-task/src` — the Rust workflow
-monolith, whose test fixtures and log strings ship hard-coded paths.
+monolith, whose test fixtures and log strings ship hard-coded paths;
+`scripts/check-no-absolute-paths.mjs` — the guard's own source, which documents
+the path shapes it detects; and `scripts/test/check-no-absolute-paths.test.mjs`
+— its unit test, whose fixtures are those same shapes.
 
 ## System spec maintenance
 
