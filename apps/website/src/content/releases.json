@@ -661,5 +661,115 @@
     "links": [],
     "evidence": "The cutover checks enforce error-rate and latency thresholds, exclude the retained rollback caller from route proof, and fail closed when the route state is unclear.",
     "visibility": "published"
+  },
+  {
+    "title": "Platform migration workflow",
+    "slug": "platform-migration-workflow",
+    "releasedAt": "2026-12-06",
+    "summary": "Schema migrations now run as an explicit deploy-workflow step with an independent gate.",
+    "type": "system",
+    "links": [],
+    "evidence": "The production deploy workflow now separates migration completion from the rest of the release.",
+    "visibility": "published"
+  },
+  {
+    "title": "Delivery evidence integrity",
+    "slug": "delivery-evidence-integrity",
+    "releasedAt": "2026-12-08",
+    "summary": "Acceptance evidence now rejects partially proven multi-claim criteria, scans pull request descriptions for secrets, and lets people invalidate misplaced QA evidence.",
+    "type": "system",
+    "links": [],
+    "evidence": "The delivery workflow now enforces complete claim coverage, secret scanning, and human evidence invalidation.",
+    "visibility": "published"
+  },
+  {
+    "title": "GymTrack cross-app auth redirects",
+    "slug": "gymtrack-cross-app-auth-redirects",
+    "releasedAt": "2026-12-08",
+    "summary": "Authentication now returns GymTrack users to the app that initiated sign-in.",
+    "type": "product",
+    "links": [],
+    "evidence": "The shipped redirect contract preserves the initiating app through authentication.",
+    "visibility": "published"
+  },
+  {
+    "title": "Mobile runtime compatibility pass",
+    "slug": "mobile-runtime-compatibility-pass",
+    "releasedAt": "2026-12-08",
+    "summary": "Expo and React Native SDK pins now ship with resolved-version and native-surface compatibility checks.",
+    "type": "product",
+    "links": [],
+    "evidence": "The mobile release gate verifies declared versions, resolved packages, and native runtime surfaces together.",
+    "visibility": "published"
+  },
+  {
+    "title": "Automated production frontend deploys",
+    "slug": "automated-production-frontend-deploys",
+    "releasedAt": "2026-12-08",
+    "summary": "Production frontend deploys now run from main, while staging health-probe deployment remains explicitly opt-in.",
+    "type": "system",
+    "links": [],
+    "evidence": "The deploy workflow separates automatic production releases from optional staging health probes.",
+    "visibility": "published"
+  },
+  {
+    "title": "Production platform right-sizing",
+    "slug": "production-platform-right-sizing",
+    "releasedAt": "2026-12-08",
+    "summary": "Production and health-probe memory allocations were reduced and are now preserved by the platform config renderer.",
+    "type": "system",
+    "links": [],
+    "evidence": "The rendered production configuration retains the lower memory allocations.",
+    "visibility": "published"
+  },
+  {
+    "title": "Budget Mobile React DOM resolver fix",
+    "slug": "budget-mobile-react-dom-resolver-fix",
+    "releasedAt": "2026-12-09",
+    "summary": "An app-local React DOM pin stops the monorepo root from bundling an incompatible React 18 copy into Budget Mobile.",
+    "type": "product",
+    "links": [],
+    "evidence": "The mobile bundle now resolves the compatible app-local React DOM version.",
+    "visibility": "published"
+  },
+  {
+    "title": "Budget Mobile fatal recovery screen",
+    "slug": "budget-mobile-fatal-recovery-screen",
+    "releasedAt": "2026-12-10",
+    "summary": "Launch-time fatal logs now appear in a recovery screen before the crashing app mounts, with causal-event selection and safe dismissal.",
+    "type": "product",
+    "links": [],
+    "evidence": "The recovery root loads before the app and can display persisted fatal evidence from the previous launch.",
+    "visibility": "published"
+  },
+  {
+    "title": "GymTrack telemetry and agent endpoint Fly cutover",
+    "slug": "gymtrack-telemetry-agent-endpoint-fly-cutover",
+    "releasedAt": "2026-12-10",
+    "summary": "GymTrack agent and telemetry routes moved from Vercel to Fly. A production-origin CORS check remains the final browser cutover gate.",
+    "type": "system",
+    "links": [],
+    "evidence": "Live route probes confirm the endpoints are deployed on Fly; the browser origin is held until its CORS preflight passes.",
+    "visibility": "published"
+  },
+  {
+    "title": "Akahu production provisioning path",
+    "slug": "akahu-production-provisioning-path",
+    "releasedAt": "2026-12-10",
+    "summary": "The platform now provisions Akahu credentials as one complete set and returns the bank callback through the native mobile scheme.",
+    "type": "product",
+    "links": [],
+    "evidence": "The merged provisioning path rejects partial credentials and uses the Budget Mobile callback scheme.",
+    "visibility": "published"
+  },
+  {
+    "title": "Neon outage release recovery",
+    "slug": "neon-outage-release-recovery",
+    "releasedAt": "2026-12-10",
+    "summary": "The platform release blocked by the Neon plan outage was re-run after database service recovered.",
+    "type": "system",
+    "links": [],
+    "evidence": "A successful production workflow re-run released the work that had remained gated during the outage.",
+    "visibility": "published"
   }
 ]
