@@ -13,7 +13,13 @@ vi.mock('@clerk/react', () => ({
 import ClerkSsoCallback from './ClerkSsoCallback.jsx';
 import { rememberClerkSsoDestination } from '../lib/clerkSsoDestination.js';
 
-beforeEach(() => window.sessionStorage.clear());
+const mockLocationAssign = vi.fn();
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  mockLocationAssign.mockReset();
+  vi.stubGlobal('location', { ...window.location, assign: mockLocationAssign, search: '' });
+});
 
 describe('ClerkSsoCallback', () => {
   it('returns a protected-route OAuth attempt to its original destination', async () => {
@@ -47,5 +53,24 @@ describe('ClerkSsoCallback', () => {
     fireEvent.click(screen.getByRole('button', { name: 'finish SSO' }));
 
     expect(await screen.findByText('safe fallback')).toBeVisible();
+  });
+
+  it('hands an allowed callback URL destination back to Mission Control', () => {
+    vi.stubGlobal('location', {
+      ...window.location,
+      assign: mockLocationAssign,
+      search: ''
+    });
+    render(
+      <MemoryRouter initialEntries={['/sso-callback?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F']}>
+        <Routes>
+          <Route path="/sso-callback" element={<ClerkSsoCallback />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'finish SSO' }));
+
+    expect(mockLocationAssign).toHaveBeenCalledWith('https://mission-control.sindustries.co.nz/');
   });
 });
