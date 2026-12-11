@@ -3,7 +3,11 @@ import { useSession, useUser, useSignIn, useSignUp, useClerk } from '@clerk/reac
 import { AuthContext } from './authContext.jsx';
 import { getClerkPublishableKey } from './clerkConfig.js';
 import { setSupabaseAccessTokenGetter, supabase } from './supabase.js';
-import { clearClerkSsoDestination, rememberClerkSsoDestination } from './clerkSsoDestination.js';
+import {
+  clearClerkSsoDestination,
+  clerkSsoCallbackUrlFor,
+  rememberClerkSsoDestination
+} from './clerkSsoDestination.js';
 import { clerkRedirectUrlFor } from './externalSignInTarget.js';
 import { reportAuthError } from './browserTelemetry.js';
 
@@ -441,7 +445,7 @@ export function ClerkAuthProvider({ children }) {
       // destination travels in the SSO destination store instead, and the
       // SSO callback sends the visitor there.
       const redirectUrl = clerkRedirectUrlFor(redirectPath);
-      const redirectCallbackUrl = new URL('/sso-callback', window.location.origin).toString();
+      const redirectCallbackUrl = clerkSsoCallbackUrlFor(redirectPath);
       try {
         // Inside the try: the destination write is best-effort storage and
         // must never escape as an unhandled rejection (task 7e7826c5).
