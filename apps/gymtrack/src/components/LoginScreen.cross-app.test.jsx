@@ -104,4 +104,18 @@ describe('LoginScreen — cross-app sign-in', () => {
     // visitor, so this is an ordinary GymTrack sign-in.
     expect(screen.getByTestId('login-create-account')).toBeInTheDocument();
   });
+
+  it('recognises a cross-app visitor even when Clerk put redirect_url inside the hash route (production regression, 2026-12-11)', () => {
+    // Verified live against production on 2026-12-11: Mission Control's
+    // clerk.redirectToSignIn() landed the visitor on
+    // /login#/?redirect_url=... — location.search was empty and the whole
+    // query lived inside the hash — so the first cut of this fix (reading
+    // only location.search) never saw the destination at all: "Create an
+    // account" kept showing and no redirect happened.
+    mockSession.value = { user: { id: 'user_1' } };
+    renderLogin('#/?redirect_url=https%3A%2F%2Fmission-control.sindustries.co.nz%2F');
+
+    expect(mockLocationAssign).toHaveBeenCalledWith('https://mission-control.sindustries.co.nz/');
+    expect(screen.queryByTestId('login-create-account')).not.toBeInTheDocument();
+  });
 });
