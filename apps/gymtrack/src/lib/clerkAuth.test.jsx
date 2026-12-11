@@ -291,7 +291,8 @@ describe('ClerkAuthProvider Clerk v6 custom-flow contract', () => {
     expect(mocks.signIn.sso).toHaveBeenCalledWith({
       strategy: 'oauth_google',
       redirectUrl: 'http://localhost:3000/history',
-      redirectCallbackUrl: 'http://localhost:3000/sso-callback'
+      redirectCallbackUrl:
+        'http://localhost:3000/sso-callback?destination=%2Fhistory'
     });
   });
 
