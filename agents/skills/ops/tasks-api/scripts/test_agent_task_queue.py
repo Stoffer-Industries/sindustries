@@ -67,6 +67,11 @@ def pull_request(**overrides):
 
 
 class AgentTaskQueueTest(unittest.TestCase):
+    def setUp(self):
+        # The queue memoises task details for the lifetime of one pass, so
+        # every test must start from an empty cache.
+        agent_task_queue.reset_task_detail_cache()
+
     def test_dependency_blocked_doing_is_classified(self):
         queue = agent_task_queue.build_queue(
             [implementation_task(id="blocked", dependencyBlocked=True)]
@@ -1061,6 +1066,98 @@ class AgentTaskQueueTest(unittest.TestCase):
         ):
             tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
         self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
+
+    # ---- pass-local task detail cache (task f597a4a3) ----
+
+    def test_overlapping_buckets_hydrate_each_task_once(self):
+        """The assignee, gate-owner and attention-owner buckets overlap.
+
+        Every detail response carries the task's full comment thread, so
+        re-reading the same task once per bucket dominated a heartbeat pass's
+        Tasks API egress. One pass must hydrate each task once.
+        """
+        summaries = [{"id": "task-1"}, {"id": "task-2"}]
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=summaries,
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1", "comments": [{"text": "long thread"}]},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+
+        self.assertEqual(2, get_task.call_count)
+        self.assertEqual(
+            ["task-1", "task-2"],
+            [call.args[0] for call in get_task.call_args_list],
+        )
+
+    def test_approval_queue_reuses_an_already_hydrated_task(self):
+        """A task hydrated for the assignee bucket is not fetched again."""
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1", "comments": []},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            with patch.object(
+                agent_task_queue.pending_approvals,
+                "list_tasks",
+                return_value=[{"id": "task-1"}],
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "needs_tech_design_review",
+                return_value=True,
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "tech_design_url",
+                return_value="https://example.test/design",
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "tech_design_approved",
+                return_value=False,
+            ):
+                approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+
+        self.assertEqual(1, get_task.call_count)
+        self.assertEqual("task-1", approvals[0]["id"])
+
+    def test_task_detail_cache_resets_between_passes(self):
+        """The cache is per pass: a new pass re-reads the task."""
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1"},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.reset_task_detail_cache()
+            agent_task_queue.fetch_agent_tasks("Quinn")
+
+        self.assertEqual(2, get_task.call_count)
 
     def test_attention_page_dedups_against_assignee_bucket(self):
         # Same task id returned through both surfaces must surface ONCE.
