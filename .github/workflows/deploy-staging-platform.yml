@@ -191,6 +191,8 @@ jobs:
           STAGING_BUDGET_API_AKAHU_CLIENT_ID: ${{ secrets.STAGING_BUDGET_API_AKAHU_CLIENT_ID }}
           STAGING_BUDGET_API_AKAHU_CLIENT_SECRET: ${{ secrets.STAGING_BUDGET_API_AKAHU_CLIENT_SECRET }}
           STAGING_BUDGET_API_AKAHU_REDIRECT_URI: ${{ secrets.STAGING_BUDGET_API_AKAHU_REDIRECT_URI }}
+          STAGING_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN: ${{ secrets.STAGING_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN }}
+          STAGING_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL: ${{ secrets.STAGING_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL }}
           # Optional: a dedicated content-scheduler DSN. Not registered
           # today; without it the content-scheduler schema is derived from
           # the tasks-api DSN (one database, three schemas).

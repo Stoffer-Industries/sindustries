@@ -49,6 +49,26 @@ function akahuSyncBudgetMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : AKAHU_SYNC_BUDGET_MS_DEFAULT;
 }
 
+/**
+ * Personal Akahu apps use an App ID Token plus one User Access Token and do
+ * not participate in OAuth. The user token is deliberately usable for one
+ * configured budget user only; it must never become a tenant-wide fallback.
+ */
+async function personalAkahuAccessTokenForUser(userId: string): Promise<string | null> {
+  const accessToken = process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN?.trim();
+  const configuredUserId = process.env.AKAHU_PERSONAL_USER_ID?.trim();
+  const configuredEmail = process.env.AKAHU_PERSONAL_USER_EMAIL?.trim().toLowerCase();
+  if (!accessToken || (!configuredUserId && !configuredEmail)) return null;
+  if (configuredUserId === userId) return accessToken;
+  if (!configuredEmail) return null;
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true }
+  });
+  return user?.email?.trim().toLowerCase() === configuredEmail ? accessToken : null;
+}
+
 // All routes here run behind requireSession (see app.ts) so userId is read
 // from req.session.userId rather than from a query/body parameter. The user
 // row is guaranteed to exist (the session FK enforces this), so the redundant
@@ -61,20 +81,24 @@ akahuRouter.get(
 
     const clientId = process.env.AKAHU_CLIENT_ID;
     const redirectUri = process.env.AKAHU_REDIRECT_URI;
-    if (!clientId || !redirectUri) {
-      return jsonError(res, 500, 'INTERNAL_SERVER_ERROR', 'Akahu env not configured');
+    if (clientId && redirectUri) {
+      const url = new URL('https://oauth.akahu.nz');
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('client_id', clientId);
+      url.searchParams.set('redirect_uri', redirectUri);
+      url.searchParams.set('scope', 'ENDURING_CONSENT');
+      url.searchParams.set('state', userId);
+      // Native deep-link friendliness (per Akahu docs). If redirect URI isn't a deep link, this is harmless.
+      url.searchParams.set('redirect_mode', 'deep_link');
+
+      return res.status(200).json({ authorizeUrl: url.toString(), mode: 'oauth' });
     }
 
-    const url = new URL('https://oauth.akahu.nz');
-    url.searchParams.set('response_type', 'code');
-    url.searchParams.set('client_id', clientId);
-    url.searchParams.set('redirect_uri', redirectUri);
-    url.searchParams.set('scope', 'ENDURING_CONSENT');
-    url.searchParams.set('state', userId);
-    // Native deep-link friendliness (per Akahu docs). If redirect URI isn't a deep link, this is harmless.
-    url.searchParams.set('redirect_mode', 'deep_link');
+    if (await personalAkahuAccessTokenForUser(userId)) {
+      return res.status(200).json({ mode: 'personal' });
+    }
 
-    res.status(200).json({ authorizeUrl: url.toString() });
+    return jsonError(res, 500, 'INTERNAL_SERVER_ERROR', 'Akahu env not configured');
   })
 );
 
@@ -104,20 +128,28 @@ akahuRouter.post(
     const force = req.body?.force === true;
 
     const conn = await getAkahuConnectionForUser(userId);
+    const personalAccessToken = conn ? null : await personalAkahuAccessTokenForUser(userId);
     if (!conn) {
-      // Dev convenience: allow auto-linking from a provided User Access Token,
-      // so we don't need OAuth client secrets during local development.
-      const devUserAccessToken = process.env.AKAHU_DEV_USER_ACCESS_TOKEN;
-      if (!devUserAccessToken) {
+      // Personal apps do not use OAuth. Auto-link only the one explicitly
+      // configured user; the legacy dev shortcut remains for development.
+      const devUserAccessToken =
+        process.env.NODE_ENV === 'development' ? process.env.AKAHU_DEV_USER_ACCESS_TOKEN : undefined;
+      const fallbackToken = personalAccessToken ?? devUserAccessToken;
+      if (!fallbackToken) {
         return jsonError(res, 401, 'UNAUTHORIZED', 'Akahu not linked for this user');
       }
 
-      await upsertAkahuConnection({ userId, accessToken: devUserAccessToken, scope: null });
+      await upsertAkahuConnection({ userId, accessToken: fallbackToken, scope: null });
     }
 
     try {
       const accessToken =
-        (conn?.accessToken ?? process.env.AKAHU_DEV_USER_ACCESS_TOKEN ?? '').trim();
+        (
+          conn?.accessToken ??
+          personalAccessToken ??
+          (process.env.NODE_ENV === 'development' ? process.env.AKAHU_DEV_USER_ACCESS_TOKEN : undefined) ??
+          ''
+        ).trim();
       const nowMs = Date.now();
       const syncStartMs =
         typeof startMs === 'number'

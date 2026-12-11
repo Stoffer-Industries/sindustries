@@ -148,6 +148,8 @@ LOCAL_SOURCE_MAP=(
   "BUDGET_API_AKAHU_CLIENT_ID:akahuClientId"
   "BUDGET_API_AKAHU_CLIENT_SECRET:akahuClientSecret"
   "BUDGET_API_AKAHU_REDIRECT_URI:akahuRedirectUri"
+  "BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN:akahuPersonalUserAccessToken"
+  "BUDGET_API_AKAHU_PERSONAL_USER_EMAIL:akahuPersonalUserEmail"
 )
 
 # The LOCAL env-file key -> ENVIRONMENT FACT PATH mapping for the

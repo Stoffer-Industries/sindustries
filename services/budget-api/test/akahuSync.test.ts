@@ -84,6 +84,11 @@ describe('POST /api/v1/akahu/sync', () => {
     vi.clearAllMocks();
     vi.restoreAllMocks();
     vi.setSystemTime(new Date('2026-05-12T00:00:00.000Z'));
+    process.env.NODE_ENV = 'test';
+    delete process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN;
+    delete process.env.AKAHU_PERSONAL_USER_EMAIL;
+    delete process.env.AKAHU_PERSONAL_USER_ID;
+    delete process.env.AKAHU_CLIENT_ID;
     process.env.AKAHU_DEV_USER_ACCESS_TOKEN = '';
 
     mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1' });
@@ -148,6 +153,26 @@ describe('POST /api/v1/akahu/sync', () => {
       confidence: 0.8,
       source: 'model'
     });
+  });
+
+  it('auto-links the scoped personal-app token in production', async () => {
+    mocks.prisma.akahuConnection.findUnique.mockResolvedValue(null);
+    mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1', email: 'tom@example.com' });
+    process.env.NODE_ENV = 'production';
+    process.env.AKAHU_CLIENT_ID = 'personal-app-id';
+    process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN = 'personal-user-token';
+    process.env.AKAHU_PERSONAL_USER_EMAIL = 'tom@example.com';
+
+    await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(mocks.prisma.akahuConnection.upsert).toHaveBeenCalled();
+    expect(mocks.akahuGetAccounts).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: 'personal-user-token' })
+    );
   });
 
   it('force-refreshes Akahu and rebuilds pending transactions', async () => {
