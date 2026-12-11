@@ -606,6 +606,39 @@ def build_queue(
     }
 
 
+# Pass-local task-detail cache.
+#
+# The assignee, workflow-gate-owner, attention-owner and pending-approval
+# buckets overlap, so one pass used to hydrate the same task once per bucket.
+# Every detail response carries the task's full comment thread, so those
+# duplicate reads are the dominant cost of a heartbeat pass: an instrumented
+# pass on 2026-12-11 measured 23 detail reads for 12 unique task IDs on the
+# reviewer agent, ~2.4 MB of duplicated response per pass, every pass.
+#
+# The cache lives for one process (one queue pass), so it can never serve
+# data across passes. Within a pass each task resource is read once and
+# reused. Task ``f597a4a3`` tracks the production Neon egress this causes.
+_TASK_DETAIL_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def reset_task_detail_cache() -> None:
+    """Drop every memoised task detail (start of a pass, or between tests)."""
+    _TASK_DETAIL_CACHE.clear()
+
+
+def _task_detail(base: str, task_id: str) -> dict[str, Any]:
+    """Return a task detail, fetching it at most once per pass.
+
+    Same payload shape as ``tasks_api_client.get_task``.
+    """
+    key = (base.rstrip("/"), str(task_id))
+    detail = _TASK_DETAIL_CACHE.get(key)
+    if detail is None:
+        detail = tasks_api_client.get_task(task_id, base_url=base)
+        _TASK_DETAIL_CACHE[key] = detail
+    return detail
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
     summaries = tasks_api_client.list_tasks(
@@ -614,7 +647,7 @@ def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[s
         assignee=assignee,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> list[dict[str, Any]]:
@@ -626,7 +659,7 @@ def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> l
         workflow_gate_owner=name,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def _current_outstanding_gate_for_owner(
@@ -700,7 +733,7 @@ def fetch_attention_owner_tasks(name: str, base_url: str | None = None) -> list[
         attention_owner=name,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def _build_attention_page_items(
@@ -941,7 +974,7 @@ def fetch_pending_tech_design_approvals(base_url: str | None = None) -> list[dic
     ]
     approvals = []
     for summary in candidates:
-        task = pending_approvals.fetch_task_detail(base, summary["id"])
+        task = _task_detail(base, summary["id"])
         url = pending_approvals.tech_design_url(task)
         if not url or pending_approvals.tech_design_approved(task):
             continue
@@ -1462,6 +1495,7 @@ def main() -> None:
     global _VERBOSE, _GH_API_CALL_COUNT
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
+    reset_task_detail_cache()
     global _PR_HYDRATION_DEGRADE_REASON, _REPO_COVERAGE, _CREDENTIAL_RESOLUTION
     _PR_HYDRATION_DEGRADE_REASON = None
     _REPO_COVERAGE = {}
