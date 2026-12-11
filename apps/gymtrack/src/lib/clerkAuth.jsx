@@ -1,3 +1,4 @@
+import { clerkSessionToken } from './clerkSessionToken.js';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useSession, useUser, useSignIn, useSignUp, useClerk } from '@clerk/react';
 import { AuthContext } from './authContext.jsx';
@@ -100,7 +101,7 @@ export function ClerkAuthProvider({ children }) {
    * request so rotated tokens propagate without a manual refresh cycle.
    * Null until Clerk finishes loading.
    */
-  const accessToken = clerkSession?.lastActiveToken?.jwt ?? null;
+  const accessToken = clerkSessionToken(clerkSession);
 
   /**
    * Synthesise a Supabase-shaped session object from Clerk's hooks so
