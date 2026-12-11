@@ -80,49 +80,397 @@ This is the part of AC1 that cannot be produced from a laptop: the API has to be
 
 ### 3.0 How the production readings are obtained — and why the before-window is anchored now
 
-Neon's API v2 exposes the production transfer counter only as a **cumulative** figure on this account:
+Neon's API exposes the production transfer for this project on **two** routes. They are **not** interchangeable for a window measurement, and the distinction decides the method.
+
+**Route 1 — the hourly series. This is the window source.**
 
 ```bash
 # project `sindustries` (odd-breeze-32823209) — the production Neon project.
 # The proxy must be bypassed: the secret-egress proxy's MITM leaf is rejected by Python,
 # so use `curl --noproxy '*'` (or urllib with an empty ProxyHandler).
 curl --noproxy '*' -H "Authorization: Bearer $NEON_API_KEY" \
+  "https://console.neon.tech/api/v2/consumption_history/v2/projects?from=<window-start>&to=<window-end>&granularity=hourly&org_id=org-dry-grass-92330972&metrics=public_network_transfer_bytes,private_network_transfer_bytes&project_ids=odd-breeze-32823209&limit=100"
+```
+
+It returns the transfer as one bucket per hour, each with `timeframe_start` / `timeframe_end` and its `public_network_transfer_bytes` (`private_network_transfer_bytes` is **0** in every bucket read). A 24-hour UTC window is therefore read directly out of the API in one call, with exact boundaries.
+
+Four properties of this route matter, and all four were verified against the live route on 2026-12-10:
+
+- **`to` in the past returns exactly the completed buckets of the window, with no partial tail.** The window `2026-12-09T08:00:00Z → 2026-12-10T08:00:00Z` returned exactly **24 buckets** (first start `08:00:00Z`, last start `07:00:00Z`, last end `08:00:00Z`), summing to **1 926 014 269 B**.
+- **`to` in the future returns the in-progress hour as well.** A probe with `to = 2026-12-11T08:00:00Z` at 14:11Z returned 7 buckets, the last (`14:00Z → 15:00Z`) still accumulating at 11 514 965 B. **A read must never be taken before the window has closed**, and the read must assert the bucket count rather than trust it.
+
+- **The series publishes a bucket essentially when it closes — the lag is ~2 minutes, not tens of minutes.** Measured against the live route on 2026-12-10: at `17:01:36Z` the bucket `2026-12-10T16:00:00Z → 17:00:00Z` was **already published and complete** (`153 028 037 B` — a value in family with its neighbours, not the small partial a just-opened hour carries), i.e. **1.6 min after that bucket closed**; and at `17:02:33Z` the series carried **47 buckets** from the period start through `2026-12-10T17:00:00Z`. **Consequence for the ≈`2026-12-11T09:15Z` read:** the `07:00Z → 08:00Z` bucket that closes A is published by ≈`08:02Z`, so the read has **≈73 min of margin** — the bucket-count assertion cannot fail there on a late publication. If it does fail, the cause is something else, and §3.1 classifies it rather than re-anchoring by reflex.
+
+- **The history's lower bound clamps, and it clamps silently.** The v2 history is readable only from `max(now − 7 days, the billing-period start)`, and a `from` older than that is not an ordinary error: it is either refused with HTTP 406, or **accepted with HTTP 200 and quietly truncated** to the earliest bucket the route will return. Measured against the live route on 2026-12-10 (re-measured independently by Ash at 16:13Z):
+
+  | `from` | Result |
+  | --- | --- |
+  | `2026-12-03T16:00:00Z` (now − 7 d − 25 m) | **HTTP 406** — "specified date-time range start is outside the boundaries of the specified granularity" |
+  | `2026-12-03T17:00:00Z` (now − 7 d + 35 m) | **HTTP 200**, earliest bucket still `2026-12-08T18:00:00Z` — no error, no warning |
+  | `2026-12-08T17:59:50Z` (the billing-period start) | **HTTP 200**, earliest bucket still `2026-12-08T18:00:00Z` |
+
+  The 200-truncation band is **narrow and moves with `now`**: re-probed at `2026-12-10T17:04:41Z`, the *same* `2026-12-03T17:00:00Z` `from` now returns **HTTP 406**, because the rolling 7-day bound (`now − 7 d` = `2026-12-03T17:04:41Z`) has moved past it. A clamp is therefore detected on **every** read, not demonstrated once and then assumed.
+
+  The floor is the billing period: `period_id fa083ad3-7dee-44c1-9372-6562b8e08516`, `period_plan "launch"`, `period_start 2026-12-08T17:59:50Z`, first consumption bucket `2026-12-08T18:00:00Z`. The rolling 7-day bound currently sits *below* that floor, so the period start binds today; from `2026-12-15T18:00:00Z` the rolling bound becomes the binding one.
+
+  Four consequences, all of which change what the read has to do:
+
+  1. **The read has an expiry, and A's is `2026-12-17T08:00:00Z`.** A starts `2026-12-10T08:00:00Z`, and the rolling floor passes it seven days later. After that, A is no longer re-readable, and **the ≈`2026-12-11T09:15Z` read is the only surviving witness of it** — so the per-bucket series is retained, not just the total. **The same rule binds the after window:** its series stops being re-readable seven days after its own start, so the after window's per-bucket series is retained for the same reason. That matters more for the after window than for A: the after read is the decisive evidence for AC1 (§3.1 step 5), and a **level** difference between two full 24-hour windows partly cancels while a **shape** difference does not — the shape evidence *is* the per-bucket series.
+  2. **The `first timeframe_start == window start` assertion is load-bearing, not decorative.** On the clamped probe above, the bucket-count assertion *passed* (46 buckets returned for a 46-bucket expectation) and only the first-bucket assertion failed — a clamped read looks exactly like a normal one to a count-only check.
+  3. **The named fallback stays available.** Re-anchoring to `2026-12-11T08:00:00Z → 2026-12-12T08:00:00Z` sits inside both bounds and stays re-readable until ≈`2026-12-18T08:00:00Z`.
+  4. **The clamp has three shapes, and two of them are silent.** A `from` older than `max(now − 7 d, period_start)` is **refused** (HTTP 406); a `from` inside the readable range but before the period start is **accepted with HTTP 200 and quietly truncated** to the first bucket the route will return; and a window that lies **entirely** before the period start returns **HTTP 200 with zero buckets** (measured `2026-12-05T00:00:00Z → 2026-12-06T00:00:00Z` at `17:04:41Z`). Only the first shape is loud, so the script treats the second and third as clamps rather than as empty reads.
+
+**Route 2 — the cumulative counter. This is a sanity band, not a window.**
+
+```bash
+curl --noproxy '*' -H "Authorization: Bearer $NEON_API_KEY" \
   https://console.neon.tech/api/v2/projects/odd-breeze-32823209/consumption
 ```
 
-Verified on 2026-12-10: `GET /projects/{id}/consumption` and `GET /projects/{id}` return the same `data_transfer_bytes`, and the `start_time`, `end_time` and `granularity` parameters are ignored — the response carries **no `timeline` array**. A 24-hour window therefore cannot be read out of the API in one call. The only sound way to get a full 24-hour UTC window is a **differential**: one reading, a second reading exactly 24 hours later, and the difference.
+This returns a single cumulative `data_transfer_bytes` with no `timeline` array; `start_time`, `end_time` and `granularity` are ignored. It was 429 for part of 2026-12-10 and answered HTTP 200 at 14:11Z, again at 14:15:36Z, and again at 15:02:20Z.
 
-That makes the **before-window anchor a pre-deploy artefact**. It has to be taken while the old code is still serving production, and the second reading has to be taken before the merge lands — a merge inside the window would mean the "before" window measures the candidate code instead of the code it replaces.
+**The counter is not a window measurement, and the byte-exact agreement measured at R0 is anchor-scoped, not a property of the two routes.** The evidence:
 
-| Reading | UTC timestamp | `data_transfer_bytes` (cumulative) |
-| --- | --- | --- |
-| R0 (anchor, taken pre-deploy) | 2026-12-10T08:06:24Z | 4 226 048 051 |
-| R1 (window close, due 2026-12-11T08:06:24Z) | _pending_ | _pending_ |
+| Counter read | `data_transfer_bytes` | Where it sits against the hourly series | The counter's own as-of instant, bracketed |
+| --- | --- | --- | --- |
+| R0, 2026-12-10T08:06:24Z | 4 226 048 051 | equals the 38-bucket sum `2026-12-08T18:00Z → 2026-12-10T08:00Z` **exactly** (delta 0) | inside the `2026-12-10T07:00Z → 08:00Z` hour — the cumulative crosses the value exactly at the `08:00:00Z` boundary |
+| 2026-12-10T14:11:00Z | 4 820 952 451 | 155 058 167 B **into** the `12:00Z → 13:00Z` bucket; 40 047 616 B short of the `13:00Z` cumulative | inside the `2026-12-10T12:00Z → 13:00Z` hour |
+| 2026-12-10T14:15:36Z | 4 820 952 451 | **unchanged** from the 14:11Z read | unchanged — the counter did not refresh in 4 m 36 s |
+| S3, 2026-12-10T15:02:20Z | 5 024 683 861 | **behind** the published series: the series' cumulative at `2026-12-10T15:00:00Z` was `5 058 364 591` (the `14:00Z → 15:00Z` bucket = `80 029 885 B`), so the counter was **33 680 730 B short of it** and 46 349 155 B into that hour | inside the `2026-12-10T14:00Z → 15:00Z` hour — i.e. it trails the published series by the part of the hour it has not yet accumulated |
+| S4, 2026-12-10T17:02:33Z | 5 231 744 810 | equals the series' cumulative through `2026-12-10T16:00:00Z` **exactly** (delta 0), and trails the series' latest published bucket (`16:00Z → 17:00Z`, `153 028 037 B`) by exactly that one bucket | at the `16:00Z → 17:00Z` boundary — the counter's as-of instant is the bucket boundary, ~2 min behind the wall clock |
 
-Before-window bytes = `R1 − R0`. The counter does not expose its own period anchor, so the two readings must not straddle a billing-period reset; if R1 comes back lower than R0 the window is void and a new anchor is taken.
+The counter is neither a continuous meter nor a frozen one: it did not move between 14:11Z and 14:15:36Z, and it had moved by 203 731 410 B by 15:02:20Z. What it *is* is a cumulative figure whose **own as-of instant is not the instant of the read** — and because every reading falls inside a published bucket, that as-of instant can be bracketed against the hourly series, which is what the last column records. The bracket is what makes the differential below decidable rather than merely suspicious.
 
-**Deployment gate.** PR #1179 must not be merged before R1 is recorded. The task's own production traffic is the only material contributor to this counter (the staging work lives in its own database and was measured as negligible), so the window is a valid production window only while the deployed board is the pre-change one.
+**Correction (measured live at `2026-12-10T17:02:33Z`): the counter *trails* the published series; it does not lead it.** The explanation this paragraph used to give was wrong in both halves — the series does not lag by tens of minutes (it publishes a bucket ≈2 min after it closes, see the route-1 properties above), and the counter does not carry traffic from a not-yet-published hour. At `17:02:33Z` the counter (`5 231 744 810`) was **exactly** the series' cumulative through `16:00:00Z` (delta 0) and trailed the series' latest published bucket by exactly one bucket (`153 028 037 B`); at `15:02:20Z` it was `33 680 730 B` short of the `15:00:00Z` cumulative. So the counter's offset against the buckets is a **trailing** offset of varying size (33 680 730 B at 15:02Z; one whole bucket at 17:02Z) — bounded by the series' publication lag on one side and by the counter's own refresh cadence on the other, and never a fixed lag. Consequently:
+
+- **`R1 − R0` is not a 24-hour window — and the error is large, not marginal.** Bracketing the two readings gives the counter's own as-of instants: at R0 it was in the `07:00Z → 08:00Z` hour, at 14:11Z it was in the `12:00Z → 13:00Z` hour. Those two as-of instants are **4 h 00 m to 6 h 00 m apart**, even though the two *reads* were 6 h 05 m apart. So `R1 − R0 = 594 904 400 B` is the traffic of roughly a quarter of a day, not of a day: a real 24-hour window in the same period sums to **1 926 014 269 B**, so the differential captures **30.9 %** of a 24-hour window and understates it by **3.24×**. Projected over 30 days, the differential reads **17.85 GB/month** against **57.78 GB/month** for the true 24-hour window. Had it been used as the before-window it would have understated the baseline by more than a factor of three — and in the *favourable* direction, i.e. it would have made the 5 GB/month target look easier than it is. The differential is therefore not a sound basis for the AC1 window, and is retired.
+- **A difference between the counter and the bucket sum is not evidence that the window is void.** A counter-vs-bucket difference is fully explained by the counter's own offset, and must not be read as a billing-period reset.
+- The counter stays useful in two ways: as the **R0 pre-change anchor** (the cumulative figure read before the change shipped) and as a **coarse sanity band** on the window.
+
+**The window is the bucket sum.** §3.3 records the bucket sum as the window, with its UTC boundaries and its bucket count; the counter is recorded next to it as the cross-check, named as a counter, with its as-of instant.
+
+**Deployment gate.** PR #1179 must not be merged before the before-window is recorded. The task's own production traffic is the only material contributor to these counters (the staging work lives in its own database and was measured as negligible), so the window is a valid production window only while the deployed board is the pre-change one. The read is also the **push gate**: nothing is pushed to the PR branch until the read is recorded, so the single record commit carries the numbers and the approval it spends is spent once.
+
+**The before-window is ruled, not chosen.** Quinn ruled the before-window on 2026-12-10 (PR #1179 comment `7590833948`, and the task comment on `f597a4a3`): the AC1 before-window is **A = `2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z`** (24 hourly buckets), read at ≈`2026-12-11T09:15Z` with `scripts/read-neon-egress-window.mjs`. The choice is recorded here, before the number is known, so that it cannot be revisited afterwards:
+
+1. **AC1 is a before/after comparison and the daily profile is not flat.** The three closed 24-hour windows already measured from the v2 history read **2 960 322 631 B / 1 724 440 000 B / 2 286 469 820 B** — a ±40 % swing. Enumerating every adjacent 24-bucket window in the readable series (23 windows over the 46 closed buckets `2026-12-08T18:00:00Z → 2026-12-10T16:00:00Z`, re-measured at 16:31Z) puts the daily-total spread at **−25.6 % / +29.5 %** around the mid-series figure, with a max/min ratio of **1.7398** (`1 701 515 463 B` at `2026-12-08T23:00:00Z` to `2 960 322 631 B` at `2026-12-08T18:00:00Z`) — so the ruling's ±40 % is a valid, slightly loose band for 24-hour *totals*. The swing is not only a level change, though: the same **closed** hours `08:00Z → 16:00Z` measured **1 005 696 759 B on 2026-12-10 against 484 987 074 B on 2026-12-09**, a matched-hour ratio of **2.0737**. A level difference partly cancels between two full 24-hour windows; a shape difference does not. The before-window therefore has to sit as close to the deploy as the data allows, and the measured reduction is read against a band, never as a point estimate.
+2. **A is the only candidate that is entirely pre-change and closest to the deploy.** A closes at `08:00Z` and is read at ≈`09:15Z`. **The gap between the end of the before-window and the change's first live traffic is not ≈1–2 h: it is the read-to-deploy latency, and it is not knowable until the deploy lands**, because the ruling's own order of operations puts the deploy *after* the read (read → record → push → re-review → merge → deploy). The after-window is **defined once, in §3.3's `ruled-window: after` block**: the 24 h that begin **24 h after** the change's first live traffic — a window in which **every bucket is wholly post-change**, so the deploy itself never falls inside an "after" bucket. The before and after windows are therefore separated by *(gap + 48 h)*, not by 1–2 h. B (`2026-12-09T08:00:00Z → 2026-12-10T08:00:00Z`) closes a full 24 h earlier, so its separation would be ≈26 h longer. A still wins — on grounds 1 and 3 — but the gap is a **measured cell in §3.3**, not an assumption, and the confound it creates is recorded on the success path as well as on the failure path.
+3. **A continues directly from the R0 anchor.** R0 is the cumulative at `2026-12-10T08:00:00Z`, so `R0 + A` is one continuous 62-bucket cumulative (`2026-12-08T18:00:00Z → 2026-12-11T08:00:00Z`); the before-row ties to the anchor exactly, with no re-anchoring step.
+
+**The ruling's evidentiary basis is mechanically checkable, and it reproduces byte-exactly.** Re-verified against the live route on 2026-12-10T16:31Z: each of the three quoted 24-hour totals maps to exactly one contiguous 24-bucket window in the series — `2 960 322 631 B` → `2026-12-08T18:00:00Z`, `1 724 440 000 B` → `2026-12-09T00:00:00Z`, `2 286 469 820 B` → `2026-12-09T13:00:00Z` — delta 0 on all three. The same pull re-verified the R0 anchor: the cumulative through `2026-12-10T08:00:00Z` is `4 226 048 051`, delta 0, so `R0 + A` is a clean identity a reviewer can check rather than a claim.
+
+**B keeps a different job: the method's reproducibility anchor, not the baseline.** The byte-identical reproduction of B (24 buckets, `1 926 014 269 B`) is the proof that the script reads the series correctly. It is cited in §3.1 as the script's validation and must never be quoted as the baseline.
+
+**The fallback is named now, so it cannot be chosen after the fact.** If A's read fails any assertion (bucket count ≠ 24, first `timeframe_start` ≠ window start, last `timeframe_end` ≠ window end, a gap or overlap, or the window not yet closed): **do not merge, and do not silently substitute B.** **Classify the failure first (§3.1):** a bucket-count shortfall whose first bucket starts *exactly* at the window start is a **publication lag** — the series has not published the window's final bucket(s) yet, so the response is to **re-read the same window later**, keeping the window identical; only a first bucket that starts *later* than the window start is the **clamp** that makes the re-anchor below apply. Prefer re-anchoring to the next complete 24-hour pre-change window and recording the 24 h delay. If the history's lower bound (the v2 history refuses a `from` before `max(now − 7 d, 2026-12-08T17:59:50Z)`) makes that impossible, fall back to B and record the confound in the same §3.3 row — the ≈26 h gap, the ±40 % daily swing, and B's bucket count and boundaries. **The baseline is never whichever number looks better.** The fallback is **not** a hole in the record's guard: the fill compares the read against the ruled window (§3.3's `ruled-window` block) and refuses a wrong-window read, and a re-anchor to the fallback is **declared** in that same block — the fallback window, the delay and the confound — so the fallback stays usable and stays visible in the record as a re-anchor in the same §3.3 row. And the set is **enforced**, not only declared: that same block lists the allowed fallback windows and the delay each one owns, so the fill refuses a re-anchor that names any other window or any other delay — the fallback can be **used**, never **chosen**, after the fact.
+
+**A pre-read bound on the required reduction — explicitly not the baseline.** The first 8 closed buckets of A (`2026-12-10T08:00:00Z → 2026-12-10T16:00:00Z`) measured **1 005 696 759 B** at 16:31Z, i.e. 125 712 095 B/h; carried flat across 24 h that is ≈3.02 GB/day ≈ **90.51 GB/30 d**, so AC1's 5 GB/month ceiling requires a **≈94.5 % reduction**. It is recorded so the size of the change is not a surprise, and it is **not** the baseline: the baseline remains A's full 24-bucket sum, read at ≈`2026-12-11T09:15Z`, and these first 8 hours are never re-used as a stand-in for it.
 
 ### 3.1 Procedure
 
-1. Deploy the tasks-api change (API before or together with the Tasks client) and confirm the board is on the candidate cadence.
-2. Record the **before** window: the same Neon `data_transfer_bytes` reading Lox used for the baseline, over a full 24-hour UTC window, with the exact UTC boundaries written down — see §3.0, the anchor R0 is already taken and R1 is due 2026-12-11T08:06:24Z.
-3. Record the **after** window: the same reading, same metric, another full 24-hour UTC window, taken after the deployment and read the same differential way.
-4. Normalise by observed hours if the windows differ, and by task-write count if the write mix differs materially.
-5. Paste the raw readings below, compute the projection with the formula, and tick AC1 in the PR body only when the result is at or below 5 GB/month.
+1. Record the **before** window: read the hourly series for the 24-hour UTC window that ends when the pre-change code is still the only thing serving production — the window is ruled: `2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z` (see §3.0). The window closes before the merge, and the read happens after it closes.
+2. Merge and deploy the tasks-api change (API before or together with the Tasks client), then confirm the board is on the candidate cadence.
+3. Record the **after** window: the **same route**, the **same metric**, the **same 24-bucket window length**, another full 24-hour UTC window, taken after the deployment — and the window itself is the one **derived from the change's first live traffic** (§3.3's `ruled-window: after` block), never one chosen at read time.
+4. Normalise by observed hours if the windows differ, and by task-write count if the write mix differs materially. The two task-write counts are **snapshots**, so they are taken at the **same lag after their own window's close** (§3.3); if the lags differ, the differing lag is recorded next to its count and the comparison says so. The formula is in §3.2, and §3.2 also says what **"materially"** means — it is decided by the comparison against the recorded confound band, not by a threshold picked afterwards.
+5. Paste the raw readings below and compute the projection with the formula. **AC1 is not ticked by this PR.** AC1 needs the after-window, which only exists once this PR is merged, deployed and has run for 24 h; the AC1 line (the task's AC1 text verbatim, ticked, annotated to §3.3) is delivered by the follow-up delivery PR that follows the after-window read.
+
+The read is performed by `scripts/read-neon-egress-window.mjs`, which asserts its own shape and refuses to report a number if any assertion fails: exactly 24 buckets, first `timeframe_start` = the window start, last `timeframe_end` = the window end, buckets contiguous with no gaps or overlaps, and the window already closed (it rejects a window whose end is still in the future, because the API returns the in-progress hour for one). It also reads the cumulative counter with `--counter` for the §3.3 sanity band, and never prints the API key. The counter route is **intermittently rate-limited** (HTTP 429 — observed at `2026-12-10T17:04:41Z`): the script then reports the band as `UNAVAILABLE` and **still reports the window**, because a 429 on the band never touches the window number. If the §3.3 counter row needs a value, re-read the counter on its own; the window read needs no retry.
+
+**The script emits the per-bucket series, so the retained witness and the number are the same response.** The window's history expires (§3.0), so the series that comes with *this* read is the only surviving witness of it and cannot be re-derived from a total later. The script therefore carries the collected series in its own result — the `series` field, an array of `{timeframe_start, timeframe_end, public_network_transfer_bytes, private_network_transfer_bytes}` in the API's own field names — and the **record read is taken with `--json`**, so the pasted output in §3.3 *is* the series. The table mode prints the same series as per-bucket rows. No sidecar capture and no separate re-read is used: the series and the number in the §3.3 row above come from one response by construction, and the pushed script reproduces that read exactly. The result also carries **`read_at`** — the read's own as-of instant — which is what a DERIVED window's closure is checked against (a window that has not closed cannot have a read).
+
+**A shortfall and a clamp are different failures, and the script now says which one it is.** The bucket-count assertion fails in two different ways, and they need opposite responses, so they are never reported as one failure:
+
+- **Window not on the hour** — the window's boundaries are not on the hour the hourly series is measured on, so **no read can satisfy it**. The script prints `cause: WINDOW NOT ON THE HOUR` and refuses **before** the read. This is neither a publication lag nor a clamp: a clamp means the history's lower bound truncated the read, and a lag means the data is not published yet — neither is true of a window that was never measurable. **Floor the instant to the hour and read again.** (A window DERIVED by the fill can never be misaligned: the derivation floors the recorded deploy instant itself.)
+- **Publication lag** — the first bucket starts *exactly* at the window start, but the series has not published the window's final bucket(s) yet. The script prints `cause: PUBLICATION LAG`. **Re-read the same window later**: the window does not change, only the data is not there yet. Do **not** re-anchor, and do **not** substitute another window.
+- **Clamp** — the first bucket starts *later* than the window start, so the history's lower bound has silently truncated the read. The script prints `cause: CLAMP`. Apply the **named fallback** in §3.0 (re-anchor to one of the windows §3.3's `fallbacks` list fixes in advance) and record the re-anchor, **the delay that window owns** and its confound in the same §3.3 row — the fill refuses a delay the named window does not own. Never substitute a window silently.
+
+In every case the script **exits 1 and reports no number**. The gate is hard; the classification only says how to respond, never that the number may be used.
+
+**Each fallback tier is stated with its AVAILABILITY, not only its name.** A named tier that cannot be read at the moment it is needed is not a fallback: it sends the operator into a second refusal with no named response.
+
+- **Tier 1 — `2026-12-11T08:00:00Z → 2026-12-12T08:00:00Z` (owned delay `+24 h`).** Not closed until `2026-12-12T08:00:00Z`, so the script **refuses it before then** (`the window ends … which is in the future`); readable from ≈`2026-12-12T09:15Z`, and re-readable until ≈`2026-12-18T08:00:00Z`. **Availability is not suitability:** it is a usable before-window only if the deploy has **not** landed inside it. The change ships with this PR, so from the deploy onward tier 1 is a **mixed** window — at most its pre-deploy sliver is pre-change traffic — and a **mixed** before-window cannot support a reduction figure. It does not overlap the after-window: that window (§3.3's `ruled-window: after` block) begins 24 h after the deploy, and the deploy is later than A's read, so tier 1 has closed before the after window opens. The disqualifier is the mixing, not an overlap.
+- **Tier 2 — B, `2026-12-09T08:00:00Z → 2026-12-10T08:00:00Z` (owned delay `−24 h` — the window is 24 h *earlier* than A).** Closed and readable now, but reachable only through a **clamp** — and by the time a clamp becomes possible (A's expiry, `2026-12-17T08:00:00Z`) **B has itself fallen below the floor** (`now − 7 d` = `2026-12-10T08:00:00Z` = B's own end). Above the floor is not the same as usable as a baseline: B is the method's reproducibility anchor (§3.0), **never** the baseline.
+- **So no tier is reachable at the ≈`2026-12-11T09:15Z` read, and none is usable at the only moment the door can open.** The read's failure response there is the **re-read of the same window**, not a re-anchor. The re-anchor path opens **only** from a **CLAMP**: the `ruled-window` block's `reanchor` must name its cause (`"cause": "CLAMP"`), and the fill refuses any other cause — so a publication-lag shortfall can never take the re-anchor door the tool's own message forbids. **Which** fallback it may select is enforced too: §3.3's block lists the allowed fallback windows and the delay each owns, and the fill refuses a declaration naming any other window or any other delay. And the door is closed in practice as well as in theory — a clamp needs the floor past A's start, which is A's expiry (`2026-12-17T08:00:00Z`), by which time the deploy has landed inside tier 1 and tier 2 no longer exists at all.
+
+**The two failure classes §3.0 names but §3.1 answered no response for now have one.** A **gap or overlap** in the series (buckets not contiguous, or two buckets sharing a boundary) and a **last-bucket-end mismatch** (the final bucket's `timeframe_end` ≠ the window's end) are neither a publication lag nor a clamp: the window is the same window and the data claims to be complete, so **no re-anchor is available or permitted**. The named response is: **re-read the same window later, keeping the window identical** (the series can publish in an order that breaks contiguity); **if it persists, record it in §3.3 and route it** — the gap/overlap or the end mismatch, the read's own output and the instant of the second read — rather than merging on a number whose shape is wrong. **Never a silent re-anchor**, and never a re-read that quietly substitutes another window. At the ≈`2026-12-11T09:15Z` read the publication lag is not a live risk (measured: the bucket that closes A is published ≈2 min after it closes — ≈73 min of margin), the truth at the ≈`2026-12-11T09:15Z` read is the opposite of the old sentence: the **rolling floor sits ≈38 h below A's start** (`max(now − 7 d, 2026-12-08T17:59:50Z)` = `2026-12-08T17:59:50Z` against A's `2026-12-10T08:00:00Z`) and **only reaches A's start at A's own expiry** (`2026-12-17T08:00:00Z`, when `now − 7 d` = A's start), so a **clamp — which needs the floor to have passed A's start — cannot happen at that read**: a shortfall there can only be a **publication lag**, and the response is to **re-read the same window later, keeping the window identical** — never a re-anchor.
+
+**The first-bucket assertion is a hard gate on the after-read too.** The before-read and the after-read run the same script with the same assertions; the after-read's first bucket must equal *its own* window start exactly as the before-read's does, and the clamp rule applies to it identically. This is the gate that matters most on the after-read: a silently clamped after-read understates the after-window and therefore **inflates the apparent reduction** — the direction that would make AC1 look better than it is.
+
+```bash
+NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
+  --from 2026-12-10T08:00:00Z --to 2026-12-11T08:00:00Z --expect-buckets 24 --counter --json
+```
+
+The script was validated end-to-end on 2026-12-10 against a closed window that had been measured independently: for `2026-12-09T08:00:00Z → 2026-12-10T08:00:00Z` it returned exactly 24 buckets summing to **1 926 014 269 B**, matching the independent measurement to the byte, and it rejected a not-yet-closed window with a non-zero exit. The read is taken **after** the window closes, never before.
+
+**The series emission was validated the same way, before the record read.** On 2026-12-10T17:4xZ the amended script was run against the same closed reproduction window: exit 0, `series` length **24**, `sum(series.public_network_transfer_bytes)` **byte-identical to the window total** `1 926 014 269 B` (and to the independently measured figure), every bucket exactly 1 h wide, first `timeframe_start` = the window start and last `timeframe_end` = the window end. A 4-bucket window (`2026-12-10T00:00:00Z → 2026-12-10T04:00:00Z`) was run as the shape check: `series` length 4, the series sum equal to the reported total, and the same rows printed by the table mode. So the series the record read will paste is the series behind its own number, not a re-read.
 
 ### 3.2 Formula
 
 ```text
 monthly_projection_bytes =
   candidate_24h_data_transfer_bytes / observed_hours * 24 * 30
+
+bytes_per_observed_hour =
+  data_transfer_bytes / observed_hours
+
+bytes_per_touched_task =
+  data_transfer_bytes / touched_task_count
+
+reduction_ratio_hours_normalised =
+  after.bytes_per_observed_hour / before.bytes_per_observed_hour
+
+reduction_ratio_write_mix_normalised =
+  after.bytes_per_touched_task / before.bytes_per_touched_task
 ```
+
+`observed_hours` is the window's own bucket count; `touched_task_count` is the `Task writes` cell's number — the count of **distinct task rows whose last write fell in the window**, which is **not** a count of writes, so the normalised unit is a **touched task**, not a write.
+
+**"Materially" is decided by the comparison, not by a threshold chosen afterwards.** §3.1 step 4 asks for the write-mix normalisation "if the write mix differs materially"; until now nothing in this record said what *materially* meant, so the rule is fixed here — **before the after-window exists**, so it cannot be picked after the fact, which is the whole point of this record. Both ratios are always computed. The write mix is **material** exactly when normalising by it would move the reduction **beyond the confound band the comparison already carries** — the §3.3 band's **−25.6 % / +29.5 %** spread across comparable 24-hour totals. Inside that band the mix shift is smaller than the noise already in the comparison and the hours-normalised ratio is the one reported, with the write counts recorded beside it; outside it the reduction is read as a **band spanning both ratios**. No numeric threshold on the write counts is invented, because the question is not "how different are the counts" but "would the answer change beyond the noise".
+
+**The write-mix normalisation divides two lower bounds, so it cannot strengthen the claim.** Both write counts are **lower bounds** on their window's distinct rows (§3.3), so `bytes_per_touched_task` is inflated on **both** sides by an unknown amount — the inflation's size depends on the write mix near each window's close, which is the mix that drives egress. The counts are taken at the **same lag** after their own windows' closes (§3.3), so both sides drop the **same kind** of row, but not necessarily the same **number** of rows: the normalised ratio's error is **two-sided and unquantified**, and it may point either way. The rule: the write-mix-normalised ratio **never replaces** the raw comparison on its own — it is reported beside it, the reduction is read as a band, and a band that holds only under the normalised ratio is reported as **confounded**, not as a reduction.
 
 ### 3.3 Record (to be filled in)
 
+**The ruled window lives in ONE authoritative place, and the fill compares the read against THAT place (Quinn, PR #1179 comment of `2026-12-10T20:49:11Z`).** The before-window is ruled, not chosen (§3.0): **A = `2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z`**, 24 hourly buckets. That ruling is stated here in the only place the fill reads it from — the fenced JSON block anchored by the HTML comment `<!-- ruled-window: before -->` below — and **not** in the §3.3 table cell the fill rewrites. A guard that compares a read against a cell it rewrites is **circular**: the cell always matches whatever arrived, so a wrong-window read passes and the ruled window is silently replaced by whatever was read — the "silently substitute B" failure §3.0 forbids. The rule the fill enforces is therefore stated against a place it does not write.
+
+<!-- ruled-window: before -->
+
+```json
+{
+  "ruled": {"from": "2026-12-10T08:00:00Z", "to": "2026-12-11T08:00:00Z"},
+  "buckets": 24,
+  "fallbacks": [
+    {"window": {"from": "2026-12-11T08:00:00Z", "to": "2026-12-12T08:00:00Z"}, "delay_hours": 24},
+    {"window": {"from": "2026-12-09T08:00:00Z", "to": "2026-12-10T08:00:00Z"}, "delay_hours": -24}
+  ],
+  "reanchor": null
+}
+```
+
+<!-- ruled-window: after -->
+
+```json
+{
+  "derive": {"start_offset_hours": 24, "length_hours": 24, "align": "hour"},
+  "deploy_instant": null,
+  "buckets": 24
+}
+```
+
+**The after window is DERIVED from the deploy instant, and this block is the one place that says so.** The after window cannot be ruled in advance: it depends on the change's first live traffic, which is not knowable at record time (§3.0 reason 2 — the deploy gap is "not knowable at record time"). It is therefore **derived**: this block carries the **deploy instant** — `null` until the deploy lands — and the derivation (`start_offset_hours: 24`, `length_hours: 24`, `align: "hour"`), so the measured window is `[D + 24 h, D + 48 h]`: the 24 hours that begin 24 h after the deploy, in which **every bucket is wholly post-change** and the deploy itself never falls inside an "after" bucket. The **deploy instant is recorded at deploy time, in this block**, from the deploy's own record, and it is **never taken from the read**: the fill computes the expected window from this block, refuses any read that does not cover exactly it (A's own read included, so before = after can never be recorded), and writes the after row's boundaries cells **from the derivation** — the way the before row's are written from the authority. While `deploy_instant` is `null` the fill **refuses** the after read: the window is not knowable yet, and a window taken from the read that is supposed to check it is the circularity the before row's guard closed. The same instant is the source of §3.3's **deploy gap** cell (the distance from the before-window's close to that instant), so the gap and the window cannot disagree.
+
+**The derivation is stated in the block and ENFORCED by the tool — the block is not a place to re-choose the window.** The three values the derivation is made of are fixed here, in §3.0, §3.1 and §3.3, and the fill refuses any other: the **offset** is `+24 h` and the **length** is `24 h` (a one-hour "24-hour window" is refused), and the **alignment** is `hour`. The alignment is not a convention the operator has to remember: the read tool measures on the hour, so the fill **floors** the recorded instant onto the hour itself (`floor_hour`, never a ceiling — the window stays wholly post-change), and then **asserts** that the derived window's boundaries are on the hour. A `derive` object that states no alignment is refused, and so is one that states an alignment other than `hour`. The recorded instant itself is **never altered**: it stays exactly what the deploy's own record says, and the floored instant is what the **deploy-gap** cell and the derived window both use, so the gap and the window cannot disagree by up to an hour.
+
+**The instant is BOUNDED by the before window's close, so it cannot select the window.** A derivation is only as trustworthy as the one number it is derived from, so the recorded instant is checked against facts the record already holds: the instant must be **strictly after the before-window's close** (a deploy at or before that close means the before window is contaminated and the record is void), the derived window's **start** must be at or after that close — stated independently of the offset, so it survives a changed derivation — and the derived window must be **closed** at read time (a window that has not closed cannot have a read). The before-window's close is read from the before row's own authority (`<!-- ruled-window: before -->`), never from a cell the fill rewrites. Together these close the door the derivation itself opened: an instant mistyped one day early can no longer derive the before window as the after window, and before = after can never be recorded. **The close is measured against on the same grid, and the gap says what it is.** The before-window's close is asserted to be on the hour grid the read tool enforces: a close off the grid makes the deploy gap unmeasurable — the floored instant can fall before the close and the gap goes negative, which is not a distance — so the fill refuses it, and the gap it writes is asserted not to be negative. And because the gap is measured from the FLOORED instant (so the window's start and the gap cannot disagree), the cell states the **exact** distance to the recorded instant as well: the floor understates the true distance by under one hour, and the cell says by how much rather than hiding it inside a rounded lag.
+
+**A refusal is always a refusal, never a crash.** Every instant the tool reads from **outside** itself — the recorded deploy instant, the before-window's close, the read's own window end — is parsed under a guard, so a malformed one is **refused with the tool's own message** (and nothing is written) instead of raising out of the tool as a traceback. The record's contract holds on every path, not only on the ones a control happens to cover: **every refusal asserts the tool's own `REFUSING TO WRITE:` prefix**, never a bare exit code.
+
+**The fallback SET is fixed in the same block, and the fill enforces WHICH fallback, not only that one is declared.** `fallbacks` names the only windows a re-anchor may select, and the `delay_hours` each one owns: the **signed start-to-start shift from the ruled window**, in hours (positive = the fallback is later than A, negative = it is earlier). Tier 1 (`2026-12-11T08:00:00Z → 2026-12-12T08:00:00Z`) owns `+24 h`; tier 2 (B, `2026-12-09T08:00:00Z → 2026-12-10T08:00:00Z`) owns `−24 h`. A declaration naming **any other window** is refused, and a declaration whose `delay_hours` is not the one that window owns is refused — so the fallback cannot be chosen after the fact, and its delay cannot be written by hand. **And the delay is DERIVED, not cross-checked:** the tool holds both windows, so it computes the signed start-to-start shift itself and refuses any delay — in the declaration *or* in the block's fallback entry — that is not that computation, because two hand-written numbers agreeing with each other prove nothing about either (a flipped sign, a window that moved under a delay that stayed, an inflated figure). Without a `fallbacks` list the re-anchor path is **closed** (fail closed): a re-anchor to a window nobody named before the read is not a fallback.
+
+**A wrong-window read is refused, and the named fallback stays usable.** Every assertion the read itself satisfies (24 buckets, first `timeframe_start` = the window start, last `timeframe_end` = the window end, the series sum = the total) is satisfied by **any** self-consistent 24-bucket window, and the count file's window check cannot catch a wrong window either, because the count is taken over the same window as the read — the two are wrong together. The fill therefore compares the read's window against the **ruled** window above and **refuses** (exit 1, nothing written) when they differ. That refusal must not close the one failure path this record plans for (§3.0's named fallback), so a re-anchor to the fallback is **explicitly declared** — in the same `ruled-window` block, as the `reanchor` object: the fallback's `window` (its `from` and `to`), its `delay_hours` and its `confound` (with an optional `declared_at` instant). A declared re-anchor is then accepted, and it is recorded **in the same §3.3 row**: the row's boundaries cell carries the **fallback's** boundaries together with the ruled window it replaced, the delay and the confound, and the row's Window cell says it is **no longer window A**. The fill writes that row's boundaries cell **from the ruled block**, never from the read — the authority governs the cell, not the other way round. An **undeclared** wrong-window read stays refused, and a declaration that names no window, no delay or no confound is refused too. The **after** row's window is **derived**, not ruled in advance: it cannot be ruled, because it depends on the change's first live traffic, which is not knowable at record time. §3.3 therefore carries a `<!-- ruled-window: after -->` block that holds the **deploy instant** (recorded at deploy time) and the derivation (`+24 h`, 24 h long); the fill computes the expected window from that instant, compares the read against it, and writes the after row's boundaries **from the derivation** — so a read that supplies its own window (A's own read, say) is refused, and before = after can never be recorded. **The window's message comes first.** The block's own bucket count is enforced too — but after the window comparison, so a read that is both the wrong window and a different length is refused with the window message, which names the fallback path the operator has to take, rather than with a count mismatch that reads like a short read. A read that covers the ruled window but reports the wrong number of buckets is still refused.
+
 | Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
 | --- | --- | --- | --- | --- | --- |
-| Before (production) | 2026-12-10T08:06:24Z → 2026-12-11T08:06:24Z | `R1 − R0` (R0 = 4 226 048 051; R1 pending) | 24 | _pending_ | _pending_ |
-| After (production) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
+| Before (production) | 2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z | 3 093 050 220 B | 24 | 1 tasks touched (lower bound) — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted — as-of 2026-12-11T10:28:55Z, +2 h 28 m 55 s after close | 92 791 506 600 B |
+| After (production) | _pending_ | _pending_ | _pending_ | _pending — a lower bound, taken at the **same lag after its own window's close** as the before-row's count; if the lags differ, the differing lag is recorded next to the count_ | _pending_ |
+| Cumulative counter (named sanity band — not a window, not a differential) | read at 2026-12-11T10:28:48Z (the record read's own `read_at`; the ≈`2026-12-11T09:15Z` the ruling named was +1 h 13 m 48 s earlier than the read that was actually taken — see the paragraph below); its own as-of instant is bracketed in §3.0 and is not the read instant | R0 = 4 226 048 051 (read 2026-12-10T08:06:24Z); read-at-merge = _UNAVAILABLE_ — the counter route answered **HTTP 429** ("rate limit is exceeded") on the record read itself and on four retries (`2026-12-11T10:28:59Z`, `10:29:29Z`, `10:29:55Z`, `10:30:20Z`, `10:30:46Z`); the counter is a named sanity band, so a 429 on it never touches the window number (§3.1) — a merge-time re-read replaces this cell if the route answers | n/a — the counter spans an interval that is not a window | n/a — not a window | n/a — not a window source (§3.0) |
+
+**The record read was taken at `2026-12-11T10:28:48Z`, not at ≈`2026-12-11T09:15Z` — the read landed +1 h 13 m 48 s later, and that moved the write-mix snapshot's lag.** The read's own as-of instant is its `read_at` (`2026-12-11T10:28:48Z`), carried in the read's JSON and quoted in the counter row above. **The window itself is unchanged and un-clamped:** A = `2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z`, 24 buckets, first `timeframe_start` = the window start, last `timeframe_end` = the window end, `dropped_partial_tail` = 0 — so no clamp, no publication lag, **no re-anchor**, and the re-anchor door stayed shut (as §3.1 requires). What the delay changed is the **lag the write-mix count was taken at**: the count was measured at `2026-12-11T10:28:55Z`, **+2 h 28 m 55 s after the window's close** — not the ≈`75 min` the ≈`09:15Z` timing would have given (§3.1 step 4). §3.1 step 4 says the after-window's count is taken at **the lag the before-row actually records if the read slips**, so the after-window's count must be taken at **+2 h 28 m 55 s after the after window's close**; the fill enforces exactly that (it refuses an after-row whose count's lag differs from the before row's, unless the difference is passed explicitly — and then both lags are written next to their counts).
+
+The before-window is the 24-bucket hourly sum over `2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z`, stated with its UTC boundaries and its bucket count. **The per-bucket series is retained alongside the total, not just the total** — A stops being re-readable at `2026-12-17T08:00:00Z` (§3.0), so the ≈`2026-12-11T09:15Z` read is the only surviving witness of it.
+
+**The `Task writes` cell is a measured count with a named source, and it is filled by a script rather than by hand.** The cell counts the **distinct task rows whose last write falls inside the window**, read at read time from the production Tasks API list route — the same route the board reads, with `includeArchived=true` so that an archive (itself a write) is counted rather than hidden. It is a **stated proxy, not an exact per-write count**, and the limits are part of the cell's meaning: the production per-write history (`TaskChangeEvent`) is pruned on a 30-minute retention (`TASKS_API_SSE_RETENTION_MS`, default `1 800 000` ms), so an exact write count for a 24-hour-old window is not recoverable from any durable artefact, and a task written twice inside the window counts once. The count is the input the write-mix normalisation of §3.1 step 4 is read against — the **egress** numbers themselves come from the hourly series, never from this cell. The count is produced by the committed counter `scripts/count_task_writes.py`, which reads the production list route, and the record fill (`scripts/fill_record.py`) **fails closed on it**: no count file, or a count whose window does not match the read's window, means the record is not written at all, so this cell cannot ship pending or hand-typed.
+
+**The `Task writes` cell is a LOWER BOUND, and it says so in the cell (Quinn, PR #1179 comment of `2026-12-10T18:49:47Z`).** The count is a **snapshot taken after the window closed**, and the signal behind it is the task row's own `updatedAt` — a **last-write** stamp that only moves **forward**. A row written inside the window and written again **after** the window closed has its last write **outside** the window, so it **drops out** of the count; a row's membership in `[from, to)` can therefore be **lost but never regained**. The count is consequently a **lower bound** on the number of distinct rows written inside the window, and the omission is **not evenly spread**: it falls hardest on the rows that were active near the window's **close** — exactly the write mix that drives egress — and its size **grows with the lag** between the window's close and the snapshot, because a row written near the close has had more time to be written again before the snapshot was taken. The two limits named above (the 30-minute `TaskChangeEvent` prune, and a task written twice inside the window counting once) are therefore **not the only limits** — this one is part of the cell's meaning too, and it is stated **in the cell**, not only here. A number that can only come out low is otherwise indistinguishable from an exact one.
+
+**The cell carries the snapshot's as-of instant and the lag, and the fill fails closed on both.** The count file carries `measured_at`; the fill reads it, computes the **lag** between the window's close (the window's own `to`) and that instant, and writes **both** into the cell — so a later reader sees *when* the snapshot was taken, not only how many rows it saw. The fill **refuses to write the record at all** if the count file carries no `measured_at`, if the instant cannot be parsed, or if the lag is **negative** (a snapshot taken before the window closed is not a count of that window). The instant and the lag are read from the count file and computed from the read's own window — **never typed**.
+
+**The two write-mix snapshots are taken the same distance from their own windows (like-for-like).** §3.1 step 4's write-mix normalisation compares the before-window's write mix with the after-window's, so the two snapshots must be the same distance from their windows — otherwise the comparison mixes two different distortions, and the **omission** above is one of them, because a longer lag drops more rows. The rule: the after-window's count is taken at **the lag the before-row records** — for A, ≈`75 min` (the read at ≈`2026-12-11T09:15Z` against a window that closed at `2026-12-11T08:00:00Z`), and the after-window's own target is whatever the before-row actually records if the read slips. The fill **enforces** it: filling the after-row **refuses** when the count's lag differs from the before-row's recorded lag, and a differing lag can only be accepted **explicitly** — in which case **both** lags are written next to their counts, because the cell always carries its own lag. Equal lag equalises the **omission** as well as the mix: two snapshots the same distance from their windows drop the same kind of rows.
+
+**Route (a) is the named route: the series is carried by the script's own result.** `scripts/read-neon-egress-window.mjs` collects the series (`collectBuckets()`) and emits it as the `series` field of the result — one array of `{timeframe_start, timeframe_end, public_network_transfer_bytes, private_network_transfer_bytes}`, in the API's own field names, so it can be checked against the raw response. The record read is taken with `--json` and the pasted output below **is** that series: route (b) (a sidecar capture of the raw response) is **not** used, and no later re-read is used as the witness. The series and the number in the row above therefore come from one response by construction.
+
+**The condition as amended (Quinn, PR #1179 comment of `2026-12-10T17:21:18Z`).** Quinn's first condition — "retain A's per-bucket series, not just the total" — was **amended**, after Ash's QA pre-read (`dfb007e3` at 17:16:00Z, corrected `f401d400` at 17:17:07Z`) showed the sanctioned tool could not satisfy it: at `e0242e05` the script collected the series but emitted only `buckets: <count>`, so no series existed in the output to retain. The amended condition accepts **either** named route provided the record says which one is taken; **route (a) is taken here**, and route (b) is not used. The ordering the amendment imposes is recorded with it: the script fix is applied **locally** first, the ≈`09:15Z` read is taken **with the fixed script**, and the script change, the numbers and the series go out in the **same** record commit — so the pushed script reproduces the read exactly. Quinn's other two conditions (the deploy gap measured at deploy time; `first timeframe_start == window start` as a hard gate on the **after**-read too, with the clamp rule applied identically) are met in the artifact and are **not re-opened**. Nothing in the amendment changes the window, the outcome, or the read's timing.
+
+**The addition to the same condition (Quinn, PR #1179 comment of `2026-12-10T17:49:55Z`).** Quinn verified route (a) **in the artifact** rather than accepting it on report: the local commit `d241ab8f` was read directly (`git cat-file -t d241ab8f` → `commit` — worktrees share the object store) and the totals and the series were confirmed to be derived from the **same** `buckets` array (`buckets.reduce(...)` and `buckets.map(...)`), so "the series and the number come from one response by construction" holds **in the code**, which is the property the `2026-12-17T08:00:00Z` expiry depends on. The condition is therefore **satisfied** — **no further amendment** — and the window, the outcome, the named fallback, the `R0 + A` continuity, the bounded confound and the ≈`09:15Z` timing are unchanged; the read is not blocked. Quinn's addition: a JSON array cannot be pasted **inline** into a markdown table cell without breaking the table, and the witness has to stay legible to a reviewer, so the Series row's **Contents** cell **names** the block and the series itself sits as a **fenced JSON block immediately under that row** — the `before-window-series` block below. The block is filled by the record read, not before it; a later pass **reads the record**, it does not re-rule it.
+
+**Each window's series has its own block, and the fill writes one at a time (Ash, QA pre-read `2026-12-10T19:55:50Z`).** §3.3 carries a block for the before window and a block for the after window; each is anchored in the document (`<!-- series-block: <name> -->`) and named by its own series row's Contents cell. The record fill (`scripts/fill_record.py`) writes the series into **the block belonging to the row it is filling** and into no other: the before-window's witness — the one artefact that stops being re-readable at `2026-12-17T08:00:00Z` — is never overwritten by the after-window's read, and the after-window's series is never dropped. The fill **refuses** if the block it is about to write is not the PENDING placeholder, if the other window's block is in the wrong state (the after-window's block must still be PENDING when the before-row is written; the before-window's block must already be filled when the after-row is written), and it **re-reads the written document** to prove the block really carries the series, and that the other block is byte-identical to what it was, before it reports success — so a read whose series was validated and then dropped can no longer be reported as a write.
+
+| Series (the retained witness) | UTC boundaries | Buckets | Contents |
+| --- | --- | --- | --- |
+| Before-window per-bucket series — route (a), the `series` field of the ≈`2026-12-11T09:15Z` read's JSON output | 2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z | 24 | the fenced JSON block **`before-window-series`** immediately below this table — _pending: the read's `series` field, pasted verbatim at ≈`2026-12-11T09:15Z`_ |
+| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | _pending — the after window's own UTC boundaries, filled from the after read_ | _pending — the after read's own bucket count_ | the fenced JSON block **`after-window-series`** below the `before-window-series` block — _pending: the after read's `series` field, pasted verbatim at the after read_ |
+
+<!-- series-block: before-window-series -->
+
+```json
+[
+  {
+    "timeframe_start": "2026-12-10T08:00:00Z",
+    "timeframe_end": "2026-12-10T09:00:00Z",
+    "public_network_transfer_bytes": 85108732,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T09:00:00Z",
+    "timeframe_end": "2026-12-10T10:00:00Z",
+    "public_network_transfer_bytes": 95610051,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T10:00:00Z",
+    "timeframe_end": "2026-12-10T11:00:00Z",
+    "public_network_transfer_bytes": 165659915,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T11:00:00Z",
+    "timeframe_end": "2026-12-10T12:00:00Z",
+    "public_network_transfer_bytes": 93467535,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T12:00:00Z",
+    "timeframe_end": "2026-12-10T13:00:00Z",
+    "public_network_transfer_bytes": 195105783,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T13:00:00Z",
+    "timeframe_end": "2026-12-10T14:00:00Z",
+    "public_network_transfer_bytes": 117334639,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T14:00:00Z",
+    "timeframe_end": "2026-12-10T15:00:00Z",
+    "public_network_transfer_bytes": 80029885,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T15:00:00Z",
+    "timeframe_end": "2026-12-10T16:00:00Z",
+    "public_network_transfer_bytes": 173380219,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T16:00:00Z",
+    "timeframe_end": "2026-12-10T17:00:00Z",
+    "public_network_transfer_bytes": 153028037,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T17:00:00Z",
+    "timeframe_end": "2026-12-10T18:00:00Z",
+    "public_network_transfer_bytes": 147895185,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T18:00:00Z",
+    "timeframe_end": "2026-12-10T19:00:00Z",
+    "public_network_transfer_bytes": 105367879,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T19:00:00Z",
+    "timeframe_end": "2026-12-10T20:00:00Z",
+    "public_network_transfer_bytes": 170135628,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T20:00:00Z",
+    "timeframe_end": "2026-12-10T21:00:00Z",
+    "public_network_transfer_bytes": 76251605,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T21:00:00Z",
+    "timeframe_end": "2026-12-10T22:00:00Z",
+    "public_network_transfer_bytes": 76573770,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T22:00:00Z",
+    "timeframe_end": "2026-12-10T23:00:00Z",
+    "public_network_transfer_bytes": 49484600,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-10T23:00:00Z",
+    "timeframe_end": "2026-12-11T00:00:00Z",
+    "public_network_transfer_bytes": 87349463,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T00:00:00Z",
+    "timeframe_end": "2026-12-11T01:00:00Z",
+    "public_network_transfer_bytes": 82335095,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T01:00:00Z",
+    "timeframe_end": "2026-12-11T02:00:00Z",
+    "public_network_transfer_bytes": 78169175,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T02:00:00Z",
+    "timeframe_end": "2026-12-11T03:00:00Z",
+    "public_network_transfer_bytes": 67687785,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T03:00:00Z",
+    "timeframe_end": "2026-12-11T04:00:00Z",
+    "public_network_transfer_bytes": 115703922,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T04:00:00Z",
+    "timeframe_end": "2026-12-11T05:00:00Z",
+    "public_network_transfer_bytes": 345400495,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T05:00:00Z",
+    "timeframe_end": "2026-12-11T06:00:00Z",
+    "public_network_transfer_bytes": 253789586,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T06:00:00Z",
+    "timeframe_end": "2026-12-11T07:00:00Z",
+    "public_network_transfer_bytes": 135094692,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-11T07:00:00Z",
+    "timeframe_end": "2026-12-11T08:00:00Z",
+    "public_network_transfer_bytes": 143086544,
+    "private_network_transfer_bytes": 0
+  }
+]
+```
+
+<!-- series-block: after-window-series -->
+
+```json
+{
+  "status": "PENDING",
+  "read_at": "PENDING",
+  "note": "Placeholder — the after-window read replaces this block with the `series` field of scripts/read-neon-egress-window.mjs --json output, verbatim (24 objects, route (a)). The after window is the one defined in the `ruled-window: after` block above — 24 hours beginning 24 h after the change's first live traffic — and its series stops being re-readable seven days after its own start (§3.0)."
+}
+```
+
+The counter row is a **named sanity band**, not a second window and not a differential: it states the instant it was read, and its own as-of instant is bracketed against the published series in §3.0 — the counter's refresh cadence and metering offset are unmodelled, so it is neither projected nor compared as a window.
+
+**The confound is recorded on the success path too, not only on the failure path.** The ruling requires the confound to be recorded when a read *fails*; on the success path it is just as real, so §3.3 carries it as three named cells, each filled at its own time:
+
+| Cell | What it records | Value |
+| --- | --- | --- |
+| Deploy gap | the wall-clock distance from the before-window's close (the close the before row's own authority records — the ruled close, or the re-anchored window's close if the before row was re-anchored) to the change's first live traffic | _pending — measured at deploy time; not knowable at record time (§3.0 reason 2). Written by the fill from the same floored instant the window is derived from, so the gap and the window cannot disagree; the cell also states the exact distance to the recorded instant, because the floor understates it by up to one hour_ |
+| Before→after separation | `deploy gap + 48 h` — the distance between the two windows' midpoints (the after window is the one defined in the `ruled-window: after` block above) | _pending — derived from the deploy gap. Written by the fill, from the same instant_ |
+| Confound band | the spread of comparable 24-hour totals in the same series, and the shape difference at matched hours | daily totals **−25.6 % / +29.5 %** around the mid-series figure, max/min ratio **1.7398** across the 23 adjacent 24-bucket windows; matched **closed** hours `08:00Z → 16:00Z` **2.0737×** (`1 005 696 759 B` on 2026-12-10 vs `484 987 074 B` on 2026-12-09) |
+
+A measured reduction is therefore read as a band, never as a point estimate: a level difference between two full 24-hour windows partly cancels, a shape difference does not, and the two windows are separated by the deploy gap plus a further 24 h.
 
 Raw Neon console readings are recorded as aggregate numbers only — no DSNs, no task bodies, no user tokens.
