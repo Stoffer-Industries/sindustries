@@ -4,17 +4,17 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const mockFetchOAuthClient = vi.fn();
 const mockSubmitAgentConsentDecision = vi.fn();
+const mockSession = { value: { access_token: 'fake-access-token', user: { id: 'user-1' } } };
 
 vi.mock('../lib/connectedAgents.js', () => ({
   fetchOAuthClient: (...args) => mockFetchOAuthClient(...args),
   submitAgentConsentDecision: (...args) => mockSubmitAgentConsentDecision(...args)
 }));
 
-// Mock auth so useAuth() returns a signed-in session — submitAgentConsentDecision
-// sends session.access_token to the API.
+// Mock auth so useAuth() returns a signed-in session.
 vi.mock('../lib/auth.jsx', () => ({
   useAuth: () => ({
-    session: { access_token: 'fake-access-token', user: { id: 'user-1' } },
+    session: mockSession.value,
     user: { id: 'user-1' },
     loading: false,
     signIn: vi.fn(),
@@ -54,6 +54,7 @@ const mockLocationAssign = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockSession.value = { access_token: 'fake-access-token', user: { id: 'user-1' } };
   mockFetchOAuthClient.mockResolvedValue({
     data: {
       client_id: 'claude-desktop',
@@ -150,6 +151,20 @@ describe('AgentConsentPage', () => {
     expect(mockLocationAssign).toHaveBeenCalledWith(
       'https://claude.example/callback?code=auth-code&state=opaque-state'
     );
+  });
+
+  it('uses the Clerk camel-case access token for the MCP consent request', async () => {
+    mockSession.value = { accessToken: 'clerk-access-token', user: { id: 'user-1' } };
+    mockSubmitAgentConsentDecision.mockResolvedValueOnce({ data: null, error: null });
+
+    renderConsentPage();
+    const card = await screen.findByTestId('agent-consent-card');
+    fireEvent.click(within(card).getByTestId('agent-consent-approve'));
+
+    await waitFor(() => {
+      expect(mockSubmitAgentConsentDecision).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSubmitAgentConsentDecision.mock.calls[0][0].accessToken).toBe('clerk-access-token');
   });
 
   it('submits a deny decision and does not navigate away', async () => {

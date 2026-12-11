@@ -58,8 +58,18 @@ export default function AgentConsentPage() {
   async function handleDecision(approve) {
     setSubmitting(true);
     setError(null);
+    // Supabase sessions expose `access_token`; the Clerk-backed auth
+    // adapter publishes the equivalent JWT as `accessToken`. The MCP
+    // authorization endpoint needs the actual bearer token, not the
+    // Clerk session id or an undefined Supabase-shaped field.
+    const accessToken = session?.accessToken ?? session?.access_token;
+    if (!accessToken) {
+      setSubmitting(false);
+      setError('You are no longer signed in. Please refresh and try again.');
+      return;
+    }
     const { data, error: submitError } = await submitAgentConsentDecision({
-      accessToken: session.access_token,
+      accessToken,
       approve,
       ...request
     });
