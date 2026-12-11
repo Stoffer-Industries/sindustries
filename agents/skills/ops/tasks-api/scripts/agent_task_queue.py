@@ -629,12 +629,19 @@ def reset_task_detail_cache() -> None:
 def _task_detail(base: str, task_id: str) -> dict[str, Any]:
     """Return a task detail, fetching it at most once per pass.
 
-    Same payload shape as ``tasks_api_client.get_task``.
+    Same payload shape as ``tasks_api_client.get_task``, and the same
+    "never None" contract: a null payload degrades to ``{}`` so the
+    downstream ``task.get(...)`` calls cannot raise ``AttributeError``.
+
+    The ``or {}`` also keeps the memo honest. A cached ``{}`` is not None, so
+    an empty task is served from the cache instead of being re-read on every
+    bucket that touches it -- without the guard, a None detail would defeat
+    the cache entirely.
     """
     key = (base.rstrip("/"), str(task_id))
     detail = _TASK_DETAIL_CACHE.get(key)
     if detail is None:
-        detail = tasks_api_client.get_task(task_id, base_url=base)
+        detail = tasks_api_client.get_task(task_id, base_url=base) or {}
         _TASK_DETAIL_CACHE[key] = detail
     return detail
 
