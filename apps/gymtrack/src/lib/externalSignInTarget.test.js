@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ALLOWED_EXTERNAL_SIGN_IN_ORIGINS,
   clerkRedirectUrlFor,
+  externalSignInSearchFrom,
   isAllowedExternalSignInOrigin,
   readExternalSignInTarget
 } from './externalSignInTarget.js';
@@ -63,5 +64,33 @@ describe('the redirect URL Clerk is given', () => {
   it('falls back to this origin for a destination that cannot be parsed', () => {
     expect(clerkRedirectUrlFor('http://[', 'https://gymtrack.sindustries.co.nz'))
       .toBe('https://gymtrack.sindustries.co.nz/workout');
+  });
+});
+
+describe('finding the query string Clerk actually used', () => {
+  it('prefers an ordinary query string when present', () => {
+    expect(externalSignInSearchFrom({ search: '?redirect_url=https%3A%2F%2Ftasks.sindustries.co.nz%2F', hash: '' }))
+      .toBe('?redirect_url=https%3A%2F%2Ftasks.sindustries.co.nz%2F');
+  });
+
+  it('falls back to a query string hidden inside a hash route (verified live in production 2026-12-11)', () => {
+    // Clerk's redirectToSignIn landed Mission Control visitors on
+    // /login#/?redirect_url=... in production: location.search was empty
+    // and the whole query lived inside the hash fragment.
+    expect(
+      externalSignInSearchFrom({
+        search: '',
+        hash: '#/?redirect_url=https%3A%2F%2Fmission-control.sindustries.co.nz%2F'
+      })
+    ).toBe('?redirect_url=https%3A%2F%2Fmission-control.sindustries.co.nz%2F');
+  });
+
+  it('returns an empty string when neither the search nor the hash carries a query', () => {
+    expect(externalSignInSearchFrom({ search: '', hash: '' })).toBe('');
+    expect(externalSignInSearchFrom({ search: '', hash: '#/workout' })).toBe('');
+  });
+
+  it('tolerates a missing location object', () => {
+    expect(externalSignInSearchFrom({})).toBe('');
   });
 });
