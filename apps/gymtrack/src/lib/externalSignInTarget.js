@@ -69,6 +69,36 @@ export function clerkRedirectUrlFor(destination, origin = window.location.origin
 }
 
 /**
+ * The query string Clerk actually put the cross-app destination in.
+ *
+ * `clerk.redirectToSignIn({ redirectUrl })` does not always land on this
+ * page with `redirect_url` in the ordinary query string
+ * (`location.search`). When Clerk treats the destination as a hash route —
+ * which it does for this page in production — it lands on
+ * `/login#/?redirect_url=...` instead: the whole query string is inside
+ * the hash fragment, and `location.search` is empty. Verified against the
+ * live production redirect from Mission Control (2026-12-11): Clerk sent
+ * the visitor to exactly that hash-shaped URL, which the ordinary
+ * `location.search` read silently missed, leaving the visitor in GymTrack
+ * with GymTrack's own sign-up link still showing (task ddd2f57d regressed).
+ *
+ * Order of preference: an ordinary query string wins when present (it is
+ * the simpler, more common shape); otherwise fall back to any `?...` found
+ * inside the hash.
+ *
+ * @param {{ search?: string, hash?: string }} location
+ * @returns {string} a query string (possibly empty), without the hash's
+ *   leading route segment
+ */
+export function externalSignInSearchFrom(location) {
+  const search = location?.search;
+  if (search) return search;
+  const hash = location?.hash ?? '';
+  const queryIndex = hash.indexOf('?');
+  return queryIndex === -1 ? '' : hash.slice(queryIndex);
+}
+
+/**
  * Read the cross-app destination Clerk put in the query string.
  *
  * `redirect_url` is attacker-controllable (anyone can link to

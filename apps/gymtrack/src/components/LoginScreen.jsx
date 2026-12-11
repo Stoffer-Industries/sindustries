@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth.jsx';
 import { oauthProviderLabel, useOAuthRedirect } from '../lib/useOAuthRedirect.js';
-import { readExternalSignInTarget } from '../lib/externalSignInTarget.js';
+import { externalSignInSearchFrom, readExternalSignInTarget } from '../lib/externalSignInTarget.js';
 import {
   DISABLED_OAUTH_PROVIDERS,
   SUPPORTED_OAUTH_PROVIDERS
@@ -32,7 +32,10 @@ export default function LoginScreen() {
   // A visitor who came from the Tasks app or Mission Control arrives with
   // Clerk's `redirect_url`; they must land back there after signing in,
   // not in GymTrack (task ddd2f57d).
-  const externalTarget = readExternalSignInTarget(location.search);
+  // Clerk does not always put it in the ordinary query string — see
+  // externalSignInSearchFrom for the hash-route case verified live in
+  // production on 2026-12-11.
+  const externalTarget = readExternalSignInTarget(externalSignInSearchFrom(location));
   const from = fromState
     ? `${fromState.pathname ?? '/workout'}${fromState.search ?? ''}`
     : '/workout';
