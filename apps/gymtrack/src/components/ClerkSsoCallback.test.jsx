@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 vi.mock('@clerk/react', () => ({
   HandleSSOCallback: ({ navigateToApp }) => (
@@ -22,6 +22,28 @@ import ClerkSsoCallback from './ClerkSsoCallback.jsx';
 import { rememberClerkSsoDestination } from '../lib/clerkSsoDestination.js';
 
 const mockLocationAssign = vi.fn();
+
+/**
+ * Test-only harness: mounts ClerkSsoCallback plus a button that performs a
+ * same-path replace navigation, simulating Clerk's own OAuth-completion
+ * work stripping its query params from the URL \u2014 which the mocked
+ * HandleSSOCallback below invokes navigateToApp AFTER, mirroring Clerk's
+ * real async lifecycle on this page.
+ */
+function CallbackWithMutationTrigger() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <ClerkSsoCallback />
+      <button
+        type="button"
+        onClick={() => navigate('/sso-callback', { replace: true })}
+      >
+        simulate Clerk stripping its query params
+      </button>
+    </>
+  );
+}
 
 beforeEach(() => {
   window.sessionStorage.clear();
@@ -76,6 +98,30 @@ describe('ClerkSsoCallback', () => {
         </Routes>
       </MemoryRouter>
     );
+
+    fireEvent.click(screen.getByRole('button', { name: 'finish SSO' }));
+
+    expect(mockLocationAssign).toHaveBeenCalledWith('https://mission-control.sindustries.co.nz/');
+  });
+
+  it('keeps the destination captured at mount even if Clerk strips the URL before navigateToApp fires (production report, 2026-12-12 08:35 NZDT)', () => {
+    // HandleSSOCallback calls navigateToApp asynchronously, after Clerk's
+    // own OAuth completion work on this page \u2014 which can itself mutate
+    // the browser location first. Reading location.search live inside
+    // navigateToApp (instead of freezing it at mount) would see the
+    // already-stripped, query-less location by the time it runs: the
+    // exact failure shape Tom kept reproducing even after #1193/#1194/#1195
+    // all deployed.
+    render(
+      <MemoryRouter initialEntries={['/sso-callback?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F']}>
+        <Routes>
+          <Route path="/sso-callback" element={<CallbackWithMutationTrigger />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Clerk mutates the location before calling navigateToApp.
+    fireEvent.click(screen.getByRole('button', { name: 'simulate Clerk stripping its query params' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'finish SSO' }));
 
