@@ -8,7 +8,6 @@ import {
   clerkSsoCallbackUrlFor,
   rememberClerkSsoDestination
 } from './clerkSsoDestination.js';
-import { clerkRedirectUrlFor } from './externalSignInTarget.js';
 import { reportAuthError } from './browserTelemetry.js';
 
 const AUTH_REQUEST_TIMEOUT_MS = 15_000;
@@ -437,15 +436,16 @@ export function ClerkAuthProvider({ children }) {
   const startOAuthRedirect = useCallback(
     async (provider, redirectPath = '/workout') => {
       const strategy = clerkStrategyForProvider(provider);
-      // Clerk is only ever given a destination on THIS origin. A
-      // cross-app destination belongs to another origin, and Clerk refuses
-      // a redirect URL that is not on the instance's allow-list — so
-      // handing it one would fail the whole sign-in whenever that origin
-      // is not allow-listed in the Clerk dashboard. The cross-app
-      // destination travels in the SSO destination store instead, and the
-      // SSO callback sends the visitor there.
-      const redirectUrl = clerkRedirectUrlFor(redirectPath);
-      const redirectCallbackUrl = clerkSsoCallbackUrlFor(redirectPath);
+      // Clerk uses redirectUrl for a normal successful OAuth sign-in and
+      // redirectCallbackUrl only when additional requirements are needed.
+      // Both must therefore point at our callback: otherwise a normal Google
+      // sign-in skips HandleSSOCallback entirely and lands at GymTrack's
+      // local /workout route before the cross-app destination is consumed.
+      // The callback URL is same-origin; the approved external destination
+      // travels in its validated query parameter and is handled by the
+      // callback page after Clerk completes the session.
+      const redirectUrl = clerkSsoCallbackUrlFor(redirectPath);
+      const redirectCallbackUrl = redirectUrl;
       try {
         // Inside the try: the destination write is best-effort storage and
         // must never escape as an unhandled rejection (task 7e7826c5).
