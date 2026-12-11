@@ -9,12 +9,15 @@ export default function ClerkSsoCallback() {
   return (
     <HandleSSOCallback
       navigateToApp={({ decorateUrl }) => {
-        const destination = decorateUrl(consumeClerkSsoDestination(location.search));
+        const destination = consumeClerkSsoDestination(location.search);
+        // Clerk's decorateUrl helper is for destinations on this app's
+        // origin. Do not pass the cross-app target through it: doing so can
+        // turn Mission Control back into GymTrack's local /workout route.
         if (/^https?:\/\//i.test(destination)) {
           window.location.assign(destination);
           return;
         }
-        navigate(destination, { replace: true });
+        navigate(decorateUrl(destination), { replace: true });
       }}
       navigateToSignIn={() => navigate('/login', { replace: true })}
       navigateToSignUp={() => navigate('/signup', { replace: true })}

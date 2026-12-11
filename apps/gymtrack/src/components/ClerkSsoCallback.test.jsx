@@ -4,7 +4,15 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('@clerk/react', () => ({
   HandleSSOCallback: ({ navigateToApp }) => (
-    <button onClick={() => navigateToApp({ decorateUrl: (value) => value })}>
+    <button
+      onClick={() =>
+        navigateToApp({
+          // Model Clerk's helper as local-only: an external URL must never
+          // be sent through it, or the callback can fall back to GymTrack.
+          decorateUrl: (value) => (value.startsWith('http') ? '/workout' : value)
+        })
+      }
+    >
       finish SSO
     </button>
   )
