@@ -283,9 +283,20 @@ export function createSupabaseRepo({
     },
 
     async verifySupabaseUserAccessToken(accessToken) {
-      const { data, error } = await client.auth.getUser(accessToken);
-      if (error) return null;
-      return data.user ?? null;
+      // Supabase Auth getUser only accepts Supabase-issued sessions. Clerk
+      // sessions are verified by PostgREST's configured third-party JWT
+      // integration. Always use the caller-scoped client, never admin auth.
+      const { error } = await createUserClient(accessToken)
+        .from('profiles')
+        .select('id')
+        .limit(1);
+      if (error) {
+        if (['PGRST301', 'PGRST302', 'PGRST303'].includes(error.code)) return null;
+        throw error;
+      }
+      // This marker is not an identity. resolveCallerProfile below obtains
+      // identity through RLS, and rejects missing/unlinked profiles.
+      return { authenticated: true };
     }
   };
 }
