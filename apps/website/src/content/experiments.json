@@ -104,10 +104,11 @@
       "The experiment has moved from market concept to product learning: the next useful evidence is whether the live-data flows make household decisions clearer in repeated use.",
       "Stale-status review on 2026-07-25: no newer repeated-use evidence was available, so the experiment remains active but needs a fresh usage result or an explicit go/no-go decision.",
       "Paused on 2026-09-11 after a second review found no fresh repeated-use evidence. Resume only with a specific household decision to test and a measurable comparison against the current workflow.",
-      "Stale-status review on 2026-09-11 found no newer repeated-use evidence in the weekly signals. The next status decision has been routed for owner approval."
+      "Stale-status review on 2026-09-11 found no newer repeated-use evidence in the weekly signals. The next status decision has been routed for owner approval.",
+      "Akahu exchange, sync, ingest, encrypted token storage, and the native callback path are merged. Production use still waits on registering three Fly secrets and rerunning provisioning."
     ],
     "startedAt": "2026-05-28",
-    "updatedAt": "2026-09-11",
+    "updatedAt": "2026-12-11",
     "links": [],
     "image": "/brand/studio/nz-personal-banking-hero.png",
     "visibility": "published"
@@ -146,10 +147,11 @@
       "A live two-user Clerk-to-Supabase boundary test passed with one isolated workout per user. Migration acceptance still depends on harness corrections, independent review, and verified-email linking.",
       "The end-to-end suite now validates a production Clerk JWT against Supabase row-level security, proving authentication and row-level access together. A later production browser smoke exposed three sign-up and sign-in regressions; the repairs are merged, but final acceptance still depends on a clean real-account retest.",
       "Browser-error telemetry now indexes on service name, while authentication events keep only safe provider, operation, error-code, and status context. This tightens the production observability path ahead of cutover.",
-      "The Supabase fallback sign-in path now runs without Clerk-only client options, and three real-app browser tests prove that a failed telemetry export cannot break sign-in, sign-up, or authenticated navigation. The next gate is a clean real-account production retest."
+      "The Supabase fallback sign-in path now runs without Clerk-only client options, and three real-app browser tests prove that a failed telemetry export cannot break sign-in, sign-up, or authenticated navigation. The next gate is a clean real-account production retest.",
+      "GymTrack agent endpoints and the browser telemetry relay moved from Vercel to Fly in production. The remaining browser cutover waits on a deployed CORS preflight for the production origin."
     ],
     "startedAt": "2026-07-13",
-    "updatedAt": "2026-11-20",
+    "updatedAt": "2026-12-11",
     "links": [],
     "image": "/brand/studio/gymtrack-hero.jpg",
     "visibility": "published"
