@@ -28,6 +28,12 @@ const DEFAULT_ROOTS = ['apps', 'services', 'packages', 'agents/workflows', 'agen
 // Directories we never descend into. These are build outputs, vendored
 // deps, or generated artefacts where absolute paths are expected and
 // intentional.
+//
+// DIRECTORIES ONLY. This is a basename skip, so it must never be applied to
+// a FILE: a source file named `build`, `dist`, `target` or `coverage` is
+// ordinary source, not a build output. Skipping it would leave the guard
+// reporting "no offenders" over a set it never looked at — the exact
+// failure this lint exists to prevent.
 const SKIP_DIRS = new Set([
   'node_modules',
   'dist',
@@ -101,9 +107,13 @@ const PATTERNS = [
 // same), which keeps diagnostics repo-root-relative.
 const REPO_ROOT = process.cwd();
 
-function shouldSkipPath(absPath) {
+function shouldSkipPath(absPath, isDir) {
   const base = absPath.split(/[\\/]/).pop();
-  if (SKIP_DIRS.has(base)) return true;
+  // The basename set names DIRECTORIES we never descend into; it says
+  // nothing about a file that happens to carry one of those names. The
+  // path-prefixed skip below is the only mechanism that can exempt a
+  // single file, and it applies to files and directories alike.
+  if (isDir && SKIP_DIRS.has(base)) return true;
   const rel = relative(REPO_ROOT, absPath);
   return SKIP_PATH_PREFIXES.some((prefix) => rel === prefix || rel.startsWith(prefix + '/'));
 }
@@ -114,10 +124,10 @@ function* walk(dir) {
     let st;
     try { st = statSync(full); } catch { continue; }
     if (st.isDirectory()) {
-      if (shouldSkipPath(full)) continue;
+      if (shouldSkipPath(full, true)) continue;
       yield* walk(full);
     } else if (st.isFile()) {
-      if (shouldSkipPath(full)) continue;
+      if (shouldSkipPath(full, false)) continue;
       yield full;
     }
   }
