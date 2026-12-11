@@ -414,6 +414,23 @@ describe('buildPlatformSecretPayload', () => {
     );
   });
 
+  it('provisions a scoped personal-app token without OAuth secrets', () => {
+    const env = stagingEnv();
+    delete env[SOURCE_NAMES.akahuClientSecret];
+    delete env[SOURCE_NAMES.akahuRedirectUri];
+    env[SOURCE_NAMES.akahuPersonalUserAccessToken] = 'personal_user_token_fixture';
+    env[SOURCE_NAMES.akahuPersonalUserEmail] = 'tom@example.com';
+
+    const { secrets, missing } = buildPlatformSecretPayload(env);
+    const names = secrets.map((secret) => secret.name);
+    assert.deepEqual(missing, []);
+    assert.ok(names.includes('PLATFORM_BUDGET_API_AKAHU_CLIENT_ID'));
+    assert.ok(names.includes('PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN'));
+    assert.ok(names.includes('PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL'));
+    assert.ok(!names.includes('PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET'));
+    assert.ok(!names.includes('PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI'));
+  });
+
   it('rejects partial Akahu configuration', () => {
     const env = stagingEnv();
     delete env[SOURCE_NAMES.akahuClientSecret];
