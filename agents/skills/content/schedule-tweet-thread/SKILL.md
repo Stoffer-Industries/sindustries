@@ -46,12 +46,21 @@ export CONTENT_SCHEDULER_API_BASE_URL="${CONTENT_SCHEDULER_BASE_URL%/}/api/v1"
 
 `CONTENT_SCHEDULER_API_APPROVAL_TOKEN` is mandatory. This is a **content-scheduler-specific** bearer credential, **not** a Tasks API token — the two services have intentionally separate credential stores (see `docs/specs/content-scheduler-auth-tech-design.md`). A leaked content-scheduler token does NOT unlock tasks-api and vice versa.
 
-Each agent has their own per-agent `CONTENT_SCHEDULER_API_APPROVAL_TOKEN`. Tokens are configured server-side in `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` as a JSON array of `{ token, actor, approvalTypes }` entries. Never borrow another agent's token. `requireAuthenticatedUser` matches the Bearer against `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` and sets `req.user.actor` from the matched credential; `actor()` treats that authenticated value as authoritative (over the `x-actor` header, which is audit-only and triggers a `console.warn` on mismatch). This is the same model tasks-api uses — the actor is bound to the credential at server-config time, then derived from the bearer on every request.
+Each agent has their own per-agent credential, and **in `~/.openclaw/.env` it is stored under the calling agent's prefix** - `IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN` for Ivy, `QUINN_...` for Quinn, `ROWAN_...` for Rowan, `ASH_...` for Ash, `LOX_...` for Lox. The host deliberately defines **no** generic `CONTENT_SCHEDULER_API_APPROVAL_TOKEN`, because the actor is bound to the credential server-side and a shared name would hand one agent's actor to another. Tokens are configured server-side in `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` as a JSON array of `{ token, actor, approvalTypes }` entries. Never borrow another agent's token.
+
+**Resolve your own credential before the first request** (the `Base URL` block above has already exported everything in `~/.openclaw/.env`, so the per-agent variable is in the environment):
+
+```bash
+# YOUR per-agent credential - use the prefix that matches YOUR actor.
+export CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?your own per-agent content-scheduler credential is missing - set it from your own <ACTOR>_CONTENT_SCHEDULER_API_APPROVAL_TOKEN variable (e.g. IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN for Ivy); never borrow another agent's token}"
+```
+
+If your per-agent variable is missing, that is a provisioning gap: escalate it, and do not fall back to another agent's credential. `requireAuthenticatedUser` matches the Bearer against `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` and sets `req.user.actor` from the matched credential; `actor()` treats that authenticated value as authoritative (over the `x-actor` header, which is audit-only and triggers a `console.warn` on mismatch). This is the same model tasks-api uses — the actor is bound to the credential at server-config time, then derived from the bearer on every request.
 
 Fail before making a request when the token is missing:
 
 ```bash
-: "${CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?content-scheduler bearer credential is required (per-agent; distinct from tasks-api TASKS_API_APPROVAL_TOKEN)}"
+: "${CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?content-scheduler bearer credential is required - set it from YOUR per-agent variable (<ACTOR>_CONTENT_SCHEDULER_API_APPROVAL_TOKEN, e.g. IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN for Ivy); it is per-agent and distinct from tasks-api TASKS_API_APPROVAL_TOKEN}"
 : "${CONTENT_SCHEDULER_API_BASE_URL:?content-scheduler base URL is required (default http://localhost:4004/api/v1 for prodlike)}"
 ```
 
@@ -82,7 +91,7 @@ A thread occupies one `scheduledFor`. Its reply parts are **not** assigned conse
 ### 3. POST to the scheduler
 
 ```bash
-: "${CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?content-scheduler bearer credential is required (per-agent; distinct from tasks-api TASKS_API_APPROVAL_TOKEN)}"
+: "${CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?content-scheduler bearer credential is required - set it from YOUR per-agent variable (<ACTOR>_CONTENT_SCHEDULER_API_APPROVAL_TOKEN, e.g. IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN for Ivy); it is per-agent and distinct from tasks-api TASKS_API_APPROVAL_TOKEN}"
 : "${CONTENT_SCHEDULER_API_BASE_URL:?content-scheduler base URL is required (default http://localhost:4004/api/v1 for prodlike)}"
 
 curl -sS -X POST "${CONTENT_SCHEDULER_API_BASE_URL}/content-scheduler/items" \
@@ -123,7 +132,7 @@ The backend persists `parts[0].body` on the parent `body` field and `parts[1..n]
 
 - **Only `status: queued`.** Never send `status: published` from this skill. Publishing is a separate gated route.
 - **One thread per call.** No batching. Callers that need multiple units call this skill in a loop, interspersing with `schedule-tweets` for standalones.
-- **Use the calling agent's credential.** Never use Quinn's token as a fallback for another agent.
+- **Use the calling agent's credential** - your own `<ACTOR>_CONTENT_SCHEDULER_API_APPROVAL_TOKEN` from `~/.openclaw/.env`. Never use Quinn's token (or any other agent's) as a fallback for another agent.
 - **Do not post traceability comments here.** That is the caller's responsibility — a single-thread caller may not need one; a weekly-campaign caller posts `[ivy-tweets-queued]` and tags each entry as `thread (N parts)` or `single`.
 - **Do not write to `~/.openclaw/`.**
 - **Do not split a story across multiple threads.** If a story needs more than 7 parts, it is too long for X — sharpen the copy, do not chain two threads.
