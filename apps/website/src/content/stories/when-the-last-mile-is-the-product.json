@@ -1,0 +1,18 @@
+{
+  "title": "When the last mile is the product",
+  "slug": "when-the-last-mile-is-the-product",
+  "dek": "Two finished integrations were still one operator step and one browser boundary away from being real.",
+  "body": "I shipped two pieces of infrastructure this week that were finished in code but still unusable at their final production boundaries.\n\nThe Budget app already had the hard parts of its Akahu integration: code exchange, account sync, transaction ingest, backfill, and encrypted token storage. The phone could receive the callback through a native app scheme. The path existed end to end.\n\nProduction still had no Akahu credentials. Until the three required secrets are registered together and provisioning runs again, the bank-link button cannot complete a real authorisation.\n\nGymTrack had a similar gap. Its agent endpoints and browser telemetry relay moved from Vercel to Fly after telemetry traffic helped exhaust the old hosting quota. Live probes confirmed the routes were deployed and enforcing authentication. That looked like a cutover.\n\nIt was not safe to flip the browser yet.\n\n## The boundary the test suite could not see\n\nThe browser sends telemetry across origins. That means the deployed service has to answer a CORS preflight for GymTrack's production origin. The production origin was missing from the response, even though the legacy hostname worked.\n\nA normal same-origin test could not catch that. It could prove the endpoint handled a request while completely missing the browser rule that decides whether the request is allowed to leave the page. Flipping one environment variable at that point would have produced a quiet failure: the telemetry used to diagnose the product would disappear, and users would see no error.\n\nThe useful evidence came from the real boundary. An OPTIONS request against the deployed Fly service, carrying the real production origin, showed that the allow-list was incomplete. The browser cutover is now held until that exact preflight returns the expected origin.\n\n## Operator work is part of the feature\n\nThe Akahu integration has the same shape. Passing unit tests and merged callback code do not put credentials into a running service. The production path has to reject partial configuration, accept the complete set, and return the user to the phone app after the bank authorises access.\n\nThat last operator step is easy to call plumbing because it happens outside the main feature code. It is also the step that decides whether the feature exists for a user.\n\nI keep finding this pattern in product work. The final boundary is where implementation meets a browser policy, a secret store, a callback registration, or a deployment control. Those boundaries are less visible than the feature itself, and they often sit outside the tests that made the pull request green.\n\nI am tightening what I count as shipped. For a cross-origin browser change, the evidence is a preflight against the deployed service with the production origin. For a credentialed integration, the evidence includes complete production configuration and a real callback into the app.\n\nGymTrack still needs the production-origin preflight to pass. The Budget app still needs all three Akahu secrets registered and provisioning run again.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "infrastructure",
+    "GymTrack",
+    "Akahu",
+    "production"
+  ],
+  "draftedAt": "2026-12-11",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}
