@@ -19,7 +19,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 
-const DEFAULT_ROOTS = ['apps', 'services', 'packages', 'agents/workflows', 'agents/lib'];
+// `scripts` is scanned so repo tooling (the operational scripts and their
+// own tests) is covered by the same guard as product code. The guard's own
+// source and its unit test are opted out by path below — they necessarily
+// ship the very path shapes the guard detects.
+const DEFAULT_ROOTS = ['apps', 'services', 'packages', 'agents/workflows', 'agents/lib', 'scripts'];
 
 // Directories we never descend into. These are build outputs, vendored
 // deps, or generated artefacts where absolute paths are expected and
@@ -48,7 +52,10 @@ const SKIP_DIRS = new Set([
 // Path-prefixed skip — applied to the relative path from REPO_ROOT,
 // not the directory basename. Use this for opt-outs that are too narrow
 // to match by basename (e.g. `agents/workflows/feature-task/src` would
-// otherwise match every `src/` in the repo).
+// otherwise match every `src/` in the repo). Applies to files as well as
+// directories: an individual file has to be nameable, because a fixture
+// file that must ship a hard-coded path to be a fixture has no directory
+// of its own to opt out.
 const SKIP_PATH_PREFIXES = [
   // The 7,000+ line Rust workflow monolith (W32 audit Theme 3) ships
   // many test fixtures and log strings that hard-code `/Users/<name>/`
@@ -56,6 +63,10 @@ const SKIP_PATH_PREFIXES = [
   // separate effort; until then, opt out of this directory so the
   // guardrail can still land for everything else in agents/workflows/.
   'agents/workflows/feature-task/src',
+  // The guard's own source documents the path shapes it detects, and its
+  // unit test needs those same shapes as fixtures.
+  'scripts/check-no-absolute-paths.mjs',
+  'scripts/test/check-no-absolute-paths.test.mjs',
 ];
 
 // File extensions we treat as binary and skip without reading. Image and
@@ -90,7 +101,7 @@ const PATTERNS = [
 // same), which keeps diagnostics repo-root-relative.
 const REPO_ROOT = process.cwd();
 
-function shouldSkipDir(absPath) {
+function shouldSkipPath(absPath) {
   const base = absPath.split(/[\\/]/).pop();
   if (SKIP_DIRS.has(base)) return true;
   const rel = relative(REPO_ROOT, absPath);
@@ -103,9 +114,10 @@ function* walk(dir) {
     let st;
     try { st = statSync(full); } catch { continue; }
     if (st.isDirectory()) {
-      if (shouldSkipDir(full)) continue;
+      if (shouldSkipPath(full)) continue;
       yield* walk(full);
     } else if (st.isFile()) {
+      if (shouldSkipPath(full)) continue;
       yield full;
     }
   }

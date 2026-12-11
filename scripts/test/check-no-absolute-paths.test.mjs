@@ -202,3 +202,39 @@ test('does not flag generic /users/ in URL paths (lowercase, not a username)', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('skips a file whose path matches a SKIP_PATH_PREFIXES entry', () => {
+  // The guard's own source and its unit test are opted out by path. A
+  // file-level opt-out only works if the path-prefixed skip applies to
+  // files and not only to directories — a fixture file has no directory
+  // of its own to opt out.
+  const dir = makeTree({
+    'scripts/check-no-absolute-paths.mjs':
+      'const p = "/Users/quinnstoffer/sindustries";\n',
+    'scripts/other.mjs': 'const p = "/Users/quinnstoffer/sindustries";\n',
+  });
+  try {
+    const r = runScript(['scripts'], dir);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /scripts\/other\.mjs:1/);
+    assert.doesNotMatch(r.stderr, /scripts\/check-no-absolute-paths\.mjs/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('skips a directory whose path matches a SKIP_PATH_PREFIXES entry', () => {
+  const dir = makeTree({
+    'agents/workflows/feature-task/src/bad.rs':
+      'let p = "/Users/quinnstoffer/sindustries";\n',
+    'agents/workflows/feature-task/other/bad.rs':
+      'let p = "/Users/quinnstoffer/sindustries";\n',
+  });
+  try {
+    const r = runScript(['agents/workflows'], dir);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /agents\/workflows\/feature-task\/other\/bad\.rs:1/);
+    assert.doesNotMatch(r.stderr, /feature-task\/src\/bad\.rs/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
