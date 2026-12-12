@@ -56,7 +56,11 @@ vi.mock('../src/lib/prisma.ts', () => ({
 }));
 
 const { createApp } = await import('../src/app.ts');
-const { commentStartsWithPrefix } = await import('../src/routes/tasks/_workflowProjection.ts');
+const {
+  commentStartsWithPrefix,
+  CLIENT_STRIP_CHARS,
+  CLIENT_STRIP_CODEPOINTS
+} = await import('../src/routes/tasks/_workflowProjection.ts');
 
 const TASK_ID = '11111111-1111-1111-1111-111111111111';
 const OTHER_ID = '33333333-3333-3333-3333-333333333333';
@@ -310,6 +314,47 @@ describe('workflow projection', () => {
     expect(commentStartsWithPrefix('[tech-design-not-required] waived', '[tech-design]')).toBe(false);
   });
 
+  it('strips exactly the client set (review 6309288329)', () => {
+    // The reported defect: PostgreSQL E-strings have no `\v` escape, so the
+    // old `E' \t\n\r\v\f'` set stripped the LETTER 'v' and left the vertical
+    // tab in place. A literal 'v' before the marker must NOT match, and a
+    // vertical tab before it MUST.
+    expect(commentStartsWithPrefix('v[tech-design] plan', '[tech-design]')).toBe(false);
+    expect(commentStartsWithPrefix('\u000b[tech-design] plan', '[tech-design]')).toBe(true);
+    // The ASCII separators Python's `str.strip()` removes and JavaScript's
+    // `trim()` does NOT: U+001C-U+001F and NEL.
+    expect(commentStartsWithPrefix('\u001c[tech-design] plan', '[tech-design]')).toBe(true);
+    expect(commentStartsWithPrefix('\u001f[tech-design] plan', '[tech-design]')).toBe(true);
+    expect(commentStartsWithPrefix('\u0085[tech-design] plan', '[tech-design]')).toBe(true);
+    // The Unicode space separators Python's `str.strip()` removes.
+    expect(commentStartsWithPrefix('\u00a0[tech-design] plan', '[tech-design]')).toBe(true);
+    expect(commentStartsWithPrefix('\u3000[tech-design] plan', '[tech-design]')).toBe(true);
+    expect(commentStartsWithPrefix('\u202f[tech-design] plan', '[tech-design]')).toBe(true);
+    // U+FEFF (BOM) is NOT whitespace for Python 3 — `String.trim()` would
+    // strip it, so this is the case that pins the set to Python's rule
+    // rather than JavaScript's.
+    expect(commentStartsWithPrefix('\ufeff[tech-design] plan', '[tech-design]')).toBe(false);
+    // The marker must still be at the START after trimming: a body that
+    // merely contains the marker stays a non-match.
+    expect(commentStartsWithPrefix('see \u000b[tech-design] above', '[tech-design]')).toBe(false);
+  });
+
+  it('pins the client whitespace set to Python str.strip() semantics', () => {
+    // The set is the contract. It is pinned here so a future edit cannot
+    // silently narrow it (or widen it into JavaScript's `trim()`).
+    expect([...CLIENT_STRIP_CODEPOINTS]).toEqual([
+      0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x001c, 0x001d, 0x001e, 0x001f, 0x0020, 0x0085,
+      0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
+      0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000
+    ]);
+    expect([...CLIENT_STRIP_CHARS].map((char) => char.codePointAt(0))).toEqual([
+      ...CLIENT_STRIP_CODEPOINTS
+    ]);
+    // JavaScript's `trim()` set is not the client's set: it strips U+FEFF and
+    // keeps U+001C-U+001F / U+0085.
+    expect(CLIENT_STRIP_CODEPOINTS).not.toContain(0xfeff);
+  });
+
   it('derives the facts with a trim-then-startsWith SQL predicate', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     await authedRequest(createApp()).get(`/api/v1/tasks/${TASK_ID}/workflow-projection`);
@@ -321,6 +366,14 @@ describe('workflow projection', () => {
     expect(sql).toContain('LIMIT 1');
     // The booleans are EXISTS probes, not a thread load.
     expect(sql).toContain('EXISTS (');
+    // The trim character set is rendered from the same list the JS reference
+    // strips with, so the SQL cannot drift from the client's rule. The old
+    // E-string set is gone — it stripped the LETTER 'v' (PostgreSQL E-strings
+    // have no '\v' escape) and could not spell the Unicode spaces at all.
+    for (const codePoint of CLIENT_STRIP_CODEPOINTS) {
+      expect(sql).toContain(`chr(${codePoint})`);
+    }
+    expect(sql).not.toContain("E'");
     const values = (query.values ?? []).map((value) => String(value));
     for (const prefix of [
       '[tech-design]',

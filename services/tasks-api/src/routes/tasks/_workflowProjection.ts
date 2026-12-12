@@ -23,6 +23,11 @@
 //      would let a REVOKED approval read as approved.
 //   3. The comment facts match the client's TRIM-then-startsWith rule
 //      (`_comment_texts` -> `strip()` -> `lstrip()` -> `startswith()`).
+//      "Trim" here means Python's `str.strip()` set EXACTLY — see
+//      `CLIENT_STRIP_CODEPOINTS`. The SQL and the JS reference are rendered
+//      from that one list, and the client's rule is narrowed to nothing:
+//      a comment the Python queue classifies as carrying a marker is one the
+//      API classifies the same way.
 //   4. "Last" means the detail route's own order — `(createdAt asc, id asc)`,
 //      last match wins — so the server orders `createdAt DESC, id DESC` and
 //      takes one row. The two comment fields are returned WHOLE: a truncated
@@ -50,6 +55,54 @@ export const DELIVERY_TAGS = ['[implementer-prs]', '[rowan-prs]'];
 export const PROGRESS_TAGS = ['[feature-task-progress-checklist]', '[code-task-progress-checklist]'];
 
 /**
+ * The CLIENT's whitespace set — the exact characters Python's `str.strip()`
+ * removes (CPython's `Py_UNICODE_ISSPACE`): ASCII whitespace, the four ASCII
+ * separators U+001C-U+001F, NEL (U+0085), NBSP (U+00A0) and the Unicode space
+ * separators. Python 3 does NOT treat U+FEFF (BOM) as whitespace.
+ *
+ * This is Python's set, NOT JavaScript's. `String.prototype.trim()` removes
+ * U+FEFF and does NOT remove U+001C-U+001F or U+0085, so using `trim()` as
+ * the reference drifts from the Python queue in BOTH directions — the drift
+ * caught in review 6309288329, where the old `E' \t\n\r\v\f'` set stripped the
+ * LETTER 'v' because PostgreSQL E-strings have no `\v` escape.
+ *
+ * One list, two consumers: the JS reference strips with it and the SQL binds
+ * the same set as `btrim`'s character set, so the two cannot disagree.
+ */
+export const CLIENT_STRIP_CODEPOINTS: readonly number[] = [
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, // \t \n \v \f \r
+  0x001c, 0x001d, 0x001e, 0x001f, // file / group / record / unit separator
+  0x0020, // space
+  0x0085, // NEL
+  0x00a0, // NBSP
+  0x1680, // OGHAM SPACE MARK
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+  0x2028, 0x2029, // line / paragraph separator
+  0x202f, // narrow no-break space
+  0x205f, // medium mathematical space
+  0x3000 // ideographic space
+];
+
+/** The same set as a string — `btrim`'s second argument. */
+export const CLIENT_STRIP_CHARS = CLIENT_STRIP_CODEPOINTS.map((codePoint) =>
+  String.fromCodePoint(codePoint)
+).join('');
+
+const CLIENT_STRIP_SET = new Set(CLIENT_STRIP_CODEPOINTS);
+
+/**
+ * Strip the client's whitespace set from both ends — the JS spelling of
+ * Python's `str.strip()`.
+ */
+export function stripClientWhitespace(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && CLIENT_STRIP_SET.has(text.charCodeAt(start))) start += 1;
+  while (end > start && CLIENT_STRIP_SET.has(text.charCodeAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+/**
  * The client's matching rule, in JS: strip the text, then test the prefix.
  *
  * The SQL below implements the same rule with `btrim` + `starts_with`. This
@@ -60,18 +113,27 @@ export const PROGRESS_TAGS = ['[feature-task-progress-checklist]', '[code-task-p
  */
 export function commentStartsWithPrefix(text: unknown, prefix: string): boolean {
   if (typeof text !== 'string') return false;
-  return text.trim().startsWith(prefix);
+  return stripClientWhitespace(text).startsWith(prefix);
 }
 
 /**
- * `btrim(body, <whitespace>)` strips the same whitespace Python's
- * `str.strip()` strips, so `starts_with(btrim(body, ws), prefix)` is the SQL
- * spelling of `commentStartsWithPrefix(body, prefix)`.
+ * `btrim(body, characters)` strips the CLIENT's whitespace set — the same
+ * characters Python's `str.strip()` removes — so
+ * `starts_with(btrim(body, <set>), prefix)` is the SQL spelling of
+ * `commentStartsWithPrefix(body, prefix)`.
+ *
+ * The set is rendered as `chr()` terms from `CLIENT_STRIP_CODEPOINTS`, the
+ * same list the JS reference strips with, so the two cannot drift. `chr()`
+ * terms are used rather than an E-string because PostgreSQL E-strings have no
+ * `\v` escape (the letter 'v' would be trimmed) and cannot spell the Unicode
+ * space separators at all.
  *
  * `starts_with` (not `LIKE 'prefix%'`) avoids wildcard semantics entirely:
  * the prefixes contain no `%` or `_`, but a future marker might.
  */
-const TRIMMED_BODY_SQL = Prisma.raw(`btrim(c."body", E' \\t\\n\\r\\v\\f')`);
+const TRIMMED_BODY_SQL = Prisma.raw(
+  `btrim(c."body", ${CLIENT_STRIP_CODEPOINTS.map((codePoint) => `chr(${codePoint})`).join(' || ')})`
+);
 
 type WorkflowFactsRow = {
   hasTechDesign: boolean;
