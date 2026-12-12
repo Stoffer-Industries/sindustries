@@ -77,6 +77,38 @@ def _writes():
     }
 
 
+def _admissibility(path: pathlib.Path):
+    """A queue-projection admissibility artifact for the same derived window.
+
+    The fill refuses the after row unless BOTH instruments admit it: the
+    projection-admissibility artifact (the projection ledger's per-hour
+    completed runs) and the omission ledger below.  This artifact is the
+    projection side, admitted, so the omission instrument is the one under
+    test in each case.
+    """
+    hours = []
+    for index in range(24):
+        hours.append(
+            {
+                "hour": _stamp(START + timedelta(hours=index)),
+                "admissible": True,
+                "completedRuns": 1,
+                "maxOmissionCount": 0,
+                "agents": ["Rowan"],
+            }
+        )
+    artifact = {
+        "window": {"from": AFTER_FROM, "to": AFTER_TO},
+        "hours": hours,
+        "admissible": True,
+        "omissionCountTotal": 0,
+        "completedRunCount": 24,
+        "reasons": [],
+    }
+    path.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def _ledger(path: pathlib.Path, omission_hour=None, missing=()):
     lines = []
     for index in range(24):
@@ -124,6 +156,7 @@ class OmissionInstrumentTest(unittest.TestCase):
         read_path.write_text(json.dumps(_read()), encoding="utf-8")
         writes_path = self.tmp / "writes.json"
         writes_path.write_text(json.dumps(_writes()), encoding="utf-8")
+        admissibility_path = _admissibility(self.tmp / "projection_admissibility.json")
         out_path = self.tmp / "out.md"
         result = subprocess.run(
             [
@@ -135,6 +168,8 @@ class OmissionInstrumentTest(unittest.TestCase):
                 str(writes_path),
                 "--row",
                 "after",
+                "--projection-admissibility",
+                str(admissibility_path),
             ],
             capture_output=True,
             text=True,
