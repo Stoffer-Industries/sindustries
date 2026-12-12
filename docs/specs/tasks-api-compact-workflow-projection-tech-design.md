@@ -194,8 +194,16 @@ and this document differ, the answer wins; the deltas are recorded here.
    detail route's derived value reused, not restated. A slimmed approvals shape would let a REVOKED
    approval read as approved client-side.
 3. **The comment facts match the client's TRIM-then-startsWith rule** (`_comment_texts` -> `strip()` ->
-   `lstrip()` -> `startswith()`). Implemented as `starts_with(btrim(body, <whitespace>), prefix)` — a
-   plain `LIKE 'prefix%'` on the raw column is NOT equivalent.
+   `lstrip()` -> `startswith()`). Implemented as `starts_with(btrim(body, <client set>), prefix)` — a
+   plain `LIKE 'prefix%'` on the raw column is NOT equivalent. **The trim set is Python's
+   `str.strip()` set exactly** (ASCII whitespace, U+001C-U+001F, NEL U+0085, NBSP U+00A0 and the
+   Unicode space separators; Python 3 does not strip U+FEFF), rendered into the SQL as `chr()` terms
+   from the same code-point list the JS reference strips with. It is deliberately NOT JavaScript's
+   `trim()` set (`trim()` strips U+FEFF and keeps U+001C-U+001F/U+0085) and NOT an ASCII-only set:
+   an ASCII-only SQL set would disagree with the Python client on NBSP-prefixed markers, and
+   narrowing the client instead would change the queue's own classifications. The contract is
+   therefore stated as parity with the client, not as "ASCII whitespace". A PostgreSQL E-string cannot
+   spell this set (`E'\v'` is the LETTER 'v' — there is no `\v` escape), which is why `chr()` is used.
 4. **"Last" is the detail route's own order** — `(createdAt asc, id asc)`, last match wins — so the query
    orders `createdAt DESC, id DESC` and takes one row. **The two comment fields are returned whole: no
    truncation.** A truncated delivery comment reads client-side as "no delivery posted" and inverts a
