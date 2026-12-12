@@ -10,6 +10,7 @@ Scope: discover the one QA/verification action Ash may take. Detailed evidence r
 - Concurrency: evidence reads may be parallel; approval/block/defer mutation is serialized after all ACs are evaluated.
 - Exhaustion: report a bounded skip, never an approval based on partial evidence.
 - Final output: preserve the QA result marker and task comment as Ash-owned output; return HEARTBEAT_OK only when no candidate is actionable.
+- Run summary budget: the `record_result` summary is validated on INPUT against a 2000-character schema cap, so an over-long summary is rejected BEFORE the call runs and never reaches run history or `lastError`. Measure `len(summary)` before sending and keep it <=1400 characters. If it is over, cut it and send ONCE; never resend an unchanged payload, because the rejection is deterministic on input length and an identical retry can never succeed. Keep the summary to the finding plus a pointer to the per-pass evidence file (agents/ash/memory/YYYY-MM-DD.md); per-AC detail, PR body character counts, gate derivations and comment ids belong there.
 
 ## Unit: qa-gate
 **Purpose:** verify the current Ash-owned QA gate from fresh delivery evidence.
