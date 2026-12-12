@@ -11,15 +11,17 @@ clean, and "no report" is not "no omission".
 The fixture is the record itself: the after row's window is derived from the
 deploy instant the record already carries, so these tests exercise the same
 derivation the real after read will.
+
+Run with: python -m unittest discover -s tests -p 'test_*.py'
 """
 
 import json
 import pathlib
 import subprocess
 import sys
+import tempfile
+import unittest
 from datetime import datetime, timedelta, timezone
-
-import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 FILL = REPO_ROOT / "scripts" / "fill_record.py"
@@ -97,100 +99,96 @@ def _ledger(path: pathlib.Path, omission_hour=None, missing=()):
     return path
 
 
-def _doc(tmp_path: pathlib.Path, drop_rule=False) -> pathlib.Path:
-    doc = DOC.read_text(encoding="utf-8")
-    ledger = tmp_path / "omission-ledger.jsonl"
-    doc = doc.replace(LEDGER_PATH, str(ledger))
-    if drop_rule:
-        start = doc.index("<!-- instrument-rule: after -->")
-        end = doc.index("<!-- instrument-result: after -->")
-        doc = doc[:start] + doc[end:]
-    path = tmp_path / "record.md"
-    path.write_text(doc, encoding="utf-8")
-    return path
+class OmissionInstrumentTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.ledger = self.tmp / "omission-ledger.jsonl"
 
+    def _doc(self, drop_rule=False):
+        doc = DOC.read_text(encoding="utf-8")
+        self.assertIn(LEDGER_PATH, doc)
+        doc = doc.replace(LEDGER_PATH, str(self.ledger))
+        if drop_rule:
+            start = doc.index("<!-- instrument-rule: after -->")
+            end = doc.index("<!-- instrument-result: after -->")
+            doc = doc[:start] + doc[end:]
+        path = self.tmp / "record.md"
+        path.write_text(doc, encoding="utf-8")
+        return path
 
-def _run(tmp_path: pathlib.Path, ledger: pathlib.Path, drop_rule=False):
-    doc_path = _doc(tmp_path, drop_rule=drop_rule)
-    read_path = tmp_path / "read.json"
-    read_path.write_text(json.dumps(_read()), encoding="utf-8")
-    writes_path = tmp_path / "writes.json"
-    writes_path.write_text(json.dumps(_writes()), encoding="utf-8")
-    out_path = tmp_path / "out.md"
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(FILL),
-            str(read_path),
-            str(doc_path),
-            str(out_path),
-            str(writes_path),
-            "--row",
-            "after",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    return result, out_path
+    def _run(self, drop_rule=False):
+        doc_path = self._doc(drop_rule=drop_rule)
+        read_path = self.tmp / "read.json"
+        read_path.write_text(json.dumps(_read()), encoding="utf-8")
+        writes_path = self.tmp / "writes.json"
+        writes_path.write_text(json.dumps(_writes()), encoding="utf-8")
+        out_path = self.tmp / "out.md"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(FILL),
+                str(read_path),
+                str(doc_path),
+                str(out_path),
+                str(writes_path),
+                "--row",
+                "after",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return result, out_path
 
+    def test_a_clean_instrumented_window_is_written(self):
+        _ledger(self.ledger)
+        result, out_path = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = out_path.read_text(encoding="utf-8")
+        body = written.split("<!-- instrument-result: after -->", 1)[1]
+        body = body.split("```json", 1)[1].split("```", 1)[0]
+        instrument = json.loads(body)
+        self.assertEqual(len(instrument["hours"]), 24)
+        self.assertEqual(instrument["max_omission_count"], 0)
+        self.assertTrue(all(hour["covered"] for hour in instrument["hours"]))
+        self.assertTrue(all(hour["max_omission_count"] == 0 for hour in instrument["hours"]))
+        self.assertIn("24 h instrumented and clean", written)
+        row = [ln for ln in written.splitlines() if ln.startswith("| Projection-omission instrument")]
+        self.assertEqual(len(row), 1)
+        self.assertNotIn("_pending", row[0])
 
-def test_a_clean_instrumented_window_is_written(tmp_path):
-    ledger = _ledger(tmp_path / "omission-ledger.jsonl")
-    result, out_path = _run(tmp_path, ledger)
-    assert result.returncode == 0, result.stderr
-    written = out_path.read_text(encoding="utf-8")
-    body = written.split("<!-- instrument-result: after -->", 1)[1]
-    body = body.split("```json", 1)[1].split("```", 1)[0]
-    instrument = json.loads(body)
-    assert instrument["status"] if "status" in instrument else True
-    assert len(instrument["hours"]) == 24
-    assert instrument["max_omission_count"] == 0
-    assert all(hour["covered"] for hour in instrument["hours"])
-    assert all(hour["max_omission_count"] == 0 for hour in instrument["hours"])
-    assert "24 h instrumented and clean" in written
-    # The row beside the after row carries the summary.
-    row = [ln for ln in written.splitlines() if ln.startswith("| Projection-omission instrument")]
-    assert len(row) == 1
-    assert "_pending" not in row[0]
+    def test_an_omission_hour_refuses_the_after_row(self):
+        _ledger(self.ledger, omission_hour=7)
+        result, out_path = self._run()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("REFUSING TO WRITE:"))
+        self.assertIn("projection omission", result.stderr)
+        self.assertFalse(out_path.exists())
 
+    def test_an_uncovered_hour_refuses_the_after_row(self):
+        _ledger(self.ledger, missing=(3,))
+        result, out_path = self._run()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("REFUSING TO WRITE:"))
+        self.assertIn("no instrument coverage", result.stderr)
+        self.assertFalse(out_path.exists())
 
-def test_an_omission_hour_refuses_the_after_row(tmp_path):
-    ledger = _ledger(tmp_path / "omission-ledger.jsonl", omission_hour=7)
-    result, out_path = _run(tmp_path, ledger)
-    assert result.returncode == 1
-    assert result.stderr.startswith("REFUSING TO WRITE:")
-    assert "projection omission" in result.stderr
-    assert not out_path.exists()
+    def test_a_missing_ledger_refuses_the_after_row(self):
+        result, out_path = self._run()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("REFUSING TO WRITE:"))
+        self.assertIn("does not exist", result.stderr)
+        self.assertFalse(out_path.exists())
 
-
-def test_an_uncovered_hour_refuses_the_after_row(tmp_path):
-    ledger = _ledger(tmp_path / "omission-ledger.jsonl", missing=(3,))
-    result, out_path = _run(tmp_path, ledger)
-    assert result.returncode == 1
-    assert result.stderr.startswith("REFUSING TO WRITE:")
-    assert "no instrument coverage" in result.stderr
-    assert not out_path.exists()
-
-
-def test_a_missing_ledger_refuses_the_after_row(tmp_path):
-    ledger = tmp_path / "omission-ledger.jsonl"
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    # The ledger path the doc names does not exist at all.
-    result, out_path = _run(tmp_path, ledger)
-    assert result.returncode == 1
-    assert result.stderr.startswith("REFUSING TO WRITE:")
-    assert "does not exist" in result.stderr
-    assert not out_path.exists()
-
-
-def test_a_document_without_the_instrument_rule_refuses(tmp_path):
-    ledger = _ledger(tmp_path / "omission-ledger.jsonl")
-    result, out_path = _run(tmp_path, ledger, drop_rule=True)
-    assert result.returncode == 1
-    assert result.stderr.startswith("REFUSING TO WRITE:")
-    assert "instrument-rule: after" in result.stderr
-    assert not out_path.exists()
+    def test_a_document_without_the_instrument_rule_refuses(self):
+        _ledger(self.ledger)
+        result, out_path = self._run(drop_rule=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("REFUSING TO WRITE:"))
+        self.assertIn("instrument-rule: after", result.stderr)
+        self.assertFalse(out_path.exists())
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__]))
+    unittest.main()
