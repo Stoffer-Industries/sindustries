@@ -98,18 +98,36 @@ def build_artifact(events: list[dict[str, Any]], start: datetime, end: datetime)
             ids = complete_event.get("omittedTaskIds") or []
             if not isinstance(ids, list):
                 raise ValueError(f"run {run_id} carries non-list omittedTaskIds")
+            # A completion emitted before schema v2 has no proof that the lane
+            # hydrated any tasks. Treat that legacy/missing field as zero so an
+            # old vacuous pass cannot admit a post-change measurement hour.
+            hydrated_count = complete_event.get("hydratedTaskCount", 0)
+            if not isinstance(hydrated_count, int) or hydrated_count < 0:
+                raise ValueError(
+                    f"run {run_id} carries invalid hydratedTaskCount: {hydrated_count!r}"
+                )
             omitted_ids.update(str(task_id) for task_id in ids)
             covered_run_ids.add(run_id)
             completed_rows.append({
                 "runId": run_id,
                 "agent": complete_event.get("agent"),
+                "hydratedTaskCount": hydrated_count,
                 "omissionCount": count,
             })
 
         max_count = max((row["omissionCount"] for row in completed_rows), default=None)
-        admissible = bool(completed_rows) and not incomplete_rows and max_count == 0
+        non_vacuous_rows = [row for row in completed_rows if row["hydratedTaskCount"] > 0]
+        max_hydrated_count = max(
+            (row["hydratedTaskCount"] for row in completed_rows), default=None
+        )
+        admissible = bool(non_vacuous_rows) and not incomplete_rows and max_count == 0
         if not completed_rows:
             reasons.append(f"{fmt_ts(hour_start)} has no completed projection pass")
+        elif not non_vacuous_rows:
+            reasons.append(
+                f"{fmt_ts(hour_start)} has no completed projection pass with a "
+                "non-zero hydrated task count"
+            )
         if incomplete_rows:
             reasons.append(f"{fmt_ts(hour_start)} has {len(incomplete_rows)} incomplete projection pass(es)")
         if max_count not in (None, 0):
@@ -119,7 +137,9 @@ def build_artifact(events: list[dict[str, Any]], start: datetime, end: datetime)
             "to": fmt_ts(hour_end),
             "admissible": admissible,
             "completedRuns": len(completed_rows),
+            "nonVacuousRuns": len(non_vacuous_rows),
             "incompleteRuns": incomplete_rows,
+            "maxHydratedTaskCount": max_hydrated_count,
             "maxOmissionCount": max_count,
             "omittedTaskIds": sorted(omitted_ids),
             "agents": sorted({str(row["agent"]) for row in completed_rows if row.get("agent")}),
@@ -129,7 +149,7 @@ def build_artifact(events: list[dict[str, Any]], start: datetime, end: datetime)
         int(completes[run_id].get("omissionCount", 0)) for run_id in covered_run_ids
     )
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "window": {"from": fmt_ts(start), "to": fmt_ts(end)},
         "ledger": str(DEFAULT_LEDGER),
         "admissible": not reasons,
@@ -157,7 +177,7 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         reason = f"projection ledger could not be evaluated: {exc}"
         artifact = {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "window": {"from": args.from_ts, "to": args.to_ts},
             "ledger": str(ledger),
             "admissible": False,

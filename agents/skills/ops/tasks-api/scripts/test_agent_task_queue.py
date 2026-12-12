@@ -2700,6 +2700,23 @@ class GoldenClassificationTest(unittest.TestCase):
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):
             self.assertFalse(agent_task_queue._projection_enabled())
 
+    def test_projected_task_records_successful_hydration(self):
+        base = "https://tasks.example.test/api/v1"
+        projection = {"id": "abc", "title": "Projected"}
+
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            with patch.object(
+                agent_task_queue.tasks_api_client,
+                "get_workflow_projection",
+                return_value=projection,
+            ):
+                agent_task_queue.reset_task_detail_cache()
+                hydrated = agent_task_queue._task_detail(base, "abc")
+
+        self.assertEqual(hydrated, projection)
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_HYDRATED_IDS, {"abc"})
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, set())
+
     def test_projected_task_omits_an_empty_projection_without_detail_fallback(self):
         """An archived task cannot crash the pass or trigger the same failing route twice."""
         base = "https://tasks.example.test/api/v1"

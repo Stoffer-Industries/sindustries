@@ -17,7 +17,10 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
     start = datetime(2026, 12, 12, 11, tzinfo=timezone.utc)
     end = start + timedelta(hours=24)
 
-    def events(self, *, omit_hour=None, incomplete_hour=None, missing_hour=None):
+    def events(
+        self, *, omit_hour=None, incomplete_hour=None, missing_hour=None,
+        vacuous_hour=None, legacy_hour=None,
+    ):
         events = []
         for hour in range(24):
             if hour == missing_hour:
@@ -33,7 +36,7 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
             if hour == incomplete_hour:
                 continue
             count = 1 if hour == omit_hour else 0
-            events.append({
+            complete = {
                 "event": "complete",
                 "runId": run_id,
                 "agent": "Rowan",
@@ -41,7 +44,10 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
                 "completedAt": checker.fmt_ts(started + timedelta(minutes=10)),
                 "omissionCount": count,
                 "omittedTaskIds": ["task-a"] if count else [],
-            })
+            }
+            if hour != legacy_hour:
+                complete["hydratedTaskCount"] = 0 if hour == vacuous_hour else 5
+            events.append(complete)
         return events
 
     def test_clean_24_hour_window_is_admissible(self):
@@ -68,6 +74,19 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
         self.assertFalse(artifact["admissible"])
         self.assertEqual(artifact["hours"][11]["completedRuns"], 0)
         self.assertIn("no completed projection pass", " ".join(artifact["reasons"]))
+
+    def test_vacuous_completed_pass_does_not_cover_its_hour(self):
+        artifact = checker.build_artifact(self.events(vacuous_hour=0), self.start, self.end)
+        self.assertFalse(artifact["admissible"])
+        self.assertEqual(artifact["hours"][0]["completedRuns"], 1)
+        self.assertEqual(artifact["hours"][0]["nonVacuousRuns"], 0)
+        self.assertEqual(artifact["hours"][0]["maxHydratedTaskCount"], 0)
+        self.assertIn("non-zero hydrated task count", " ".join(artifact["reasons"]))
+
+    def test_legacy_completed_pass_without_count_is_vacuous(self):
+        artifact = checker.build_artifact(self.events(legacy_hour=0), self.start, self.end)
+        self.assertFalse(artifact["admissible"])
+        self.assertEqual(artifact["hours"][0]["nonVacuousRuns"], 0)
 
     def test_cli_writes_inadmissible_artifact_before_failing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,6 +156,15 @@ class FillRecordProjectionAdmissibilityTest(unittest.TestCase):
         artifact = checker.build_artifact(
             ProjectionAdmissibilityTest().events(omit_hour=4), self.start, self.end
         )
+        with self.assertRaises(SystemExit):
+            fill_record.validate_projection_admissibility(
+                artifact, checker.fmt_ts(self.start), checker.fmt_ts(self.end)
+            )
+
+    def test_forged_vacuous_hour_is_refused_even_if_artifact_claims_admissible(self):
+        artifact = self.clean_artifact()
+        artifact["hours"][0]["nonVacuousRuns"] = 0
+        artifact["hours"][0]["maxHydratedTaskCount"] = 0
         with self.assertRaises(SystemExit):
             fill_record.validate_projection_admissibility(
                 artifact, checker.fmt_ts(self.start), checker.fmt_ts(self.end)
