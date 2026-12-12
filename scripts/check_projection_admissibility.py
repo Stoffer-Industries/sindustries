@@ -155,7 +155,20 @@ def main() -> int:
         artifact = build_artifact(load_events(ledger), parse_ts(args.from_ts), parse_ts(args.to_ts))
         artifact["ledger"] = str(ledger)
     except Exception as exc:  # noqa: BLE001
-        print(f"REFUSING: {exc}", file=sys.stderr)
+        reason = f"projection ledger could not be evaluated: {exc}"
+        artifact = {
+            "schemaVersion": 1,
+            "window": {"from": args.from_ts, "to": args.to_ts},
+            "ledger": str(ledger),
+            "admissible": False,
+            "reasons": [reason],
+            "hours": [],
+            "completedRunCount": 0,
+            "omissionCountTotal": None,
+            "evaluationError": True,
+        }
+        Path(args.out).write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+        print(f"REFUSING: {reason}", file=sys.stderr)
         return 1
     Path(args.out).write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
     if not artifact["admissible"]:
