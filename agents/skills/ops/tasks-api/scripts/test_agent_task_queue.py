@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -2690,6 +2691,63 @@ class GoldenClassificationTest(unittest.TestCase):
             rows = [json.loads(line) for line in ledger.read_text().splitlines()]
             self.assertEqual([row["event"] for row in rows], ["start", "complete"])
             self.assertEqual(oct(ledger.stat().st_mode & 0o777), "0o600")
+
+    def test_projection_ledger_refuses_the_live_path_from_a_test_run(self):
+        """A test run must never write to the shared, live projection ledger."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = pathlib.Path(tmp) / "live-projection.jsonl"
+            with patch.dict(
+                os.environ,
+                {"TASKS_QUEUE_PROJECTION": "1"},
+                clear=False,
+            ):
+                os.environ.pop(agent_task_queue.PROJECTION_LEDGER_ENV, None)
+                with patch.object(agent_task_queue, "DEFAULT_PROJECTION_LEDGER", live):
+                    with self.assertRaises(RuntimeError) as caught:
+                        agent_task_queue._append_projection_ledger(
+                            {"event": "start", "runId": "run-live", "agent": "Rowan"}
+                        )
+            self.assertIn(agent_task_queue.PROJECTION_LEDGER_ENV, str(caught.exception))
+            self.assertFalse(live.exists())
+
+    def test_projection_ledger_append_holds_an_exclusive_lock(self):
+        """The writer takes the same lock the repair holds, so a mid-repair write survives."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = pathlib.Path(tmp) / "projection.jsonl"
+            observed = {}
+            real_write = os.write
+
+            def probing_write(fd, payload):
+                probe = os.open(ledger, os.O_RDWR)
+                try:
+                    try:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        observed["locked"] = False
+                        fcntl.flock(probe, fcntl.LOCK_UN)
+                    except OSError:
+                        observed["locked"] = True
+                finally:
+                    os.close(probe)
+                return real_write(fd, payload)
+
+            with patch.dict(
+                os.environ,
+                {
+                    "TASKS_QUEUE_PROJECTION": "1",
+                    agent_task_queue.PROJECTION_LEDGER_ENV: str(ledger),
+                },
+                clear=False,
+            ):
+                with patch.object(os, "write", probing_write):
+                    agent_task_queue._append_projection_ledger(
+                        {"event": "start", "runId": "run-lock", "agent": "Rowan"}
+                    )
+            self.assertTrue(observed.get("locked"))
+            rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+            self.assertEqual([row["event"] for row in rows], ["start"])
+
+    def test_a_test_run_is_detected_as_a_test_context(self):
+        self.assertTrue(agent_task_queue._in_test_context())
 
     def test_projection_hydration_is_off_by_default(self):
         with patch.dict(os.environ, {}, clear=False):

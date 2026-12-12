@@ -128,6 +128,129 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
             self.assertEqual(artifact["hours"], [])
             self.assertIn("invalid JSON on ledger line 1", artifact["reasons"][0])
 
+    TORN_FRAGMENT = (
+        '{"agent":"Rowan","completedAt":"2026-12-12T11:05:00.000000Z","event":"complete",'
+        '"omissionCount":0,"omittedTaskIds":[],"runId":"run-torn","startedAt":"2026-12-12T11:05:00'
+    )
+
+    def torn_ledger(self, tmp, fragment=None):
+        ledger = Path(tmp) / "ledger.jsonl"
+        body = "\n".join(json.dumps(row) for row in self.events()) + "\n"
+        ledger.write_text(body + (self.TORN_FRAGMENT if fragment is None else fragment))
+        return ledger
+
+    def test_torn_trailing_line_is_evidence_and_poisons_its_hour(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            events, torn = checker.read_ledger(ledger)
+            self.assertIsNotNone(torn)
+            self.assertEqual(torn["reason"], "torn trailing write")
+            self.assertEqual(torn["lineNumber"], 49)
+            self.assertEqual(torn["recoveredTimestamp"], "2026-12-12T11:05:00.000000Z")
+            artifact = checker.build_artifact(events, self.start, self.end, torn=torn)
+            self.assertFalse(artifact["admissible"])
+            self.assertFalse(artifact["hours"][0]["admissible"])
+            self.assertTrue(artifact["hours"][0]["tornWrite"])
+            self.assertIn("torn trailing ledger write", " ".join(artifact["reasons"]))
+            self.assertEqual(artifact["tornWrite"]["lineNumber"], 49)
+
+    def test_torn_trailing_line_without_a_timestamp_refuses_the_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp, fragment='{"event":"comp')
+            events, torn = checker.read_ledger(ledger)
+            self.assertIsNone(torn["recoveredTimestamp"])
+            artifact = checker.build_artifact(events, self.start, self.end, torn=torn)
+            self.assertFalse(artifact["admissible"])
+            self.assertIn("cannot be attributed to an hour", " ".join(artifact["reasons"]))
+
+    def test_cli_records_the_torn_write_and_refuses_the_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            out = Path(tmp) / "artifact.json"
+            with patch(
+                "sys.argv",
+                [
+                    str(MODULE_PATH),
+                    "--from", checker.fmt_ts(self.start),
+                    "--to", checker.fmt_ts(self.end),
+                    "--ledger", str(ledger),
+                    "--out", str(out),
+                ],
+            ):
+                self.assertEqual(checker.main(), 1)
+            artifact = json.loads(out.read_text())
+            self.assertFalse(artifact["admissible"])
+            self.assertEqual(artifact["tornWrite"]["reason"], "torn trailing write")
+            self.assertFalse(artifact["hours"][0]["admissible"])
+
+    def test_repair_truncates_the_torn_line_and_keeps_the_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            before = ledger.read_bytes()
+            result = checker.repair_torn_ledger(ledger)
+            self.assertTrue(result["repaired"])
+            self.assertEqual(result["removedBytes"], len(before) - before.rfind(b"\n") - 1)
+            backup = Path(result["backup"])
+            self.assertTrue(backup.exists())
+            self.assertEqual(backup.read_bytes(), before)
+            self.assertTrue(ledger.read_bytes().endswith(b"\n"))
+            events, torn = checker.read_ledger(ledger)
+            self.assertIsNone(torn)
+            self.assertEqual(len(events), 48)
+
+    def test_repair_is_a_no_op_on_a_clean_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            body = "\n".join(json.dumps(row) for row in self.events()) + "\n"
+            ledger.write_text(body)
+            result = checker.repair_torn_ledger(ledger)
+            self.assertFalse(result["repaired"])
+            self.assertEqual(ledger.read_text(), body)
+            self.assertEqual(list(Path(tmp).glob("*.bak")), [])
+
+    def test_repair_refuses_to_truncate_a_ledger_that_grew(self):
+        """A write that lands mid-repair must survive the repair, not be cut away."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            size_before = ledger.stat().st_size
+            original_write_bytes = Path.write_bytes
+            state = {"grown": False}
+
+            def write_backup_then_grow(self, data):
+                original_write_bytes(self, data)
+                if not state["grown"]:
+                    state["grown"] = True
+                    # A writer that does not take the lock appends to the
+                    # ledger itself, between the backup write and the truncate.
+                    with open(ledger, "ab") as handle:
+                        handle.write(b'{"event":"complete","runId":"run-late"}\n')
+
+            with patch.object(Path, "write_bytes", write_backup_then_grow):
+                result = checker.repair_torn_ledger(ledger)
+
+            self.assertFalse(result["repaired"])
+            self.assertIn("grew", result["reason"])
+            body = ledger.read_bytes()
+            self.assertIn(b'"runId":"run-late"', body)
+            self.assertIn(self.TORN_FRAGMENT.encode(), body)
+            # The late write is glued to the tear (the tear had no newline), so
+            # the ledger is deliberately left un-truncated and still needs a
+            # repair -- what matters is that the new bytes were not cut away.
+            self.assertGreaterEqual(len(body), size_before)
+            self.assertTrue(result.get("backup"))
+
+    def test_cli_repair_truncates_the_torn_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            with patch(
+                "sys.argv",
+                [str(MODULE_PATH), "--ledger", str(ledger), "--repair"],
+            ):
+                self.assertEqual(checker.main(), 0)
+            events, torn = checker.read_ledger(ledger)
+            self.assertIsNone(torn)
+            self.assertEqual(len(events), 48)
+
 
 FILL_PATH = Path(__file__).parents[1] / "scripts" / "fill_record.py"
 FILL_SPEC = importlib.util.spec_from_file_location("fill_record_projection_test", FILL_PATH)
