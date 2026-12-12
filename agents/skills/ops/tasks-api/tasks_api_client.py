@@ -288,6 +288,22 @@ def get_task(task_id: str, base_url: str | None = None) -> dict:
     return resp if isinstance(resp, dict) else {}
 
 
+def get_workflow_projection(task_id: str, base_url: str | None = None) -> dict:
+    """Fetch the compact workflow projection for one task.
+
+    Returns the projection dict; unwraps API 'data'. The projection is the
+    detail route's strict subset with the comment thread replaced by the
+    derived facts an automation client reads, so a client that only needs
+    those facts does not have to pull the thread (task f597a4a3).
+    """
+    base = base_url or get_base_url()
+    resp = api_request("GET", base, f"/tasks/{task_id}/workflow-projection")
+    if isinstance(resp, dict) and "data" in resp:
+        data = resp["data"]
+        return data if isinstance(data, dict) else {}
+    return resp if isinstance(resp, dict) else {}
+
+
 def list_tasks(
     limit: int = 20,
     status: str | list[str] | None = None,

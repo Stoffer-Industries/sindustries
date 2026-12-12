@@ -2368,3 +2368,302 @@ class GhTokenProbeFallbackTest(unittest.TestCase):
                 agent_task_queue._gh_api("~/.config/gh-rowan", self.TOKEN_ENV, "/y")
         probes = [call for call in calls if call["probe"]]
         self.assertEqual(len(probes), 1)
+
+
+# --- golden classification ---------------------------------------------------
+#
+# The compact workflow projection replaces a task's comment thread with the
+# derived facts the queue reads. A lane that hydrates through the projection
+# must classify the board exactly as a lane that hydrates through the detail
+# route does. The corpus below is the seeded board: for every task in it, the
+# detail-hydrated classification, the projection-hydrated classification, the
+# extracted delivery URLs and the top attention owner must all be equal.
+#
+# This is the regression that matters most for the lane switch (task
+# f597a4a3): without it, the projection is only "an endpoint that answers",
+# not "a route that classifies like the detail route".
+
+GOLDEN_DESIGN = "[tech-design] https://example.test/design"
+GOLDEN_WAIVER = "[tech-design-not-required] small enough to ship as is"
+GOLDEN_CHECKLIST_MISSING = (
+    "[code-task-progress-checklist]\n- missing `[implementer-prs]`\n"
+)
+GOLDEN_CHECKLIST_OK = "[code-task-progress-checklist]\n- all steps done\n"
+GOLDEN_DELIVERY_42 = "[implementer-prs] https://github.com/acme/repo/pull/42"
+GOLDEN_DELIVERY_43 = "[rowan-prs] https://github.com/acme/repo/pull/43"
+GOLDEN_MARKER_NOT_AT_START = "see the [implementer-prs] note in the thread"
+
+
+def golden_comment(text, **overrides):
+    value = {
+        "id": overrides.pop("id", "00000000-0000-0000-0000-0000000000aa"),
+        "author": "Rowan",
+        "text": text,
+        "createdAt": "2026-12-11T00:00:00.000Z",
+    }
+    value.update(overrides)
+    return value
+
+
+def golden_projection(detail_task):
+    """The projection the API returns for a detail-hydrated task.
+
+    Mirrors the server's facts (``loadWorkflowFacts``): the marker booleans
+    are ``EXISTS`` over the trimmed body with ``startsWith``, and the two
+    comments are the LAST comment carrying the marker, ordered by createdAt
+    then id -- the same ordering the detail route uses.
+    """
+    comments = detail_task.get("comments") or []
+
+    def body(entry):
+        return str(entry.get("text") or entry.get("body") or "").lstrip()
+
+    def last_with(prefixes):
+        for entry in reversed(comments):
+            if any(body(entry).startswith(prefix) for prefix in prefixes):
+                return entry
+        return None
+
+    delivery = last_with(agent_task_queue.DELIVERY_TAGS)
+    progress = last_with(agent_task_queue.PROGRESS_TAGS)
+    projection = {
+        key: value for key, value in detail_task.items() if key != "comments"
+    }
+    projection["hasTechDesign"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_TAG) for entry in comments
+    )
+    projection["hasTechDesignWaiver"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_WAIVER_TAG)
+        for entry in comments
+    )
+    projection["hasDeliveryMarker"] = delivery is not None
+    projection["latestDeliveryComment"] = golden_projection_comment(delivery)
+    projection["latestProgressComment"] = golden_projection_comment(progress)
+    return projection
+
+
+def golden_projection_comment(entry):
+    if entry is None:
+        return None
+    return {
+        "id": entry.get("id"),
+        "author": entry.get("author"),
+        "text": str(entry.get("text") or entry.get("body") or ""),
+        "createdAt": entry.get("createdAt"),
+        "updatedAt": entry.get("updatedAt"),
+    }
+
+
+def golden_corpus():
+    """The seeded board: every branch the classifier can take."""
+    design = golden_comment(GOLDEN_DESIGN, id="c-design")
+    waiver = golden_comment(GOLDEN_WAIVER, id="c-waiver")
+    checklist_missing = golden_comment(GOLDEN_CHECKLIST_MISSING, id="c-missing")
+    checklist_ok = golden_comment(GOLDEN_CHECKLIST_OK, id="c-ok")
+    delivery_42 = golden_comment(GOLDEN_DELIVERY_42, id="c-42")
+    delivery_43 = golden_comment(GOLDEN_DELIVERY_43, id="c-43")
+    marker_mid = golden_comment(GOLDEN_MARKER_NOT_AT_START, id="c-mid")
+    approved = [{"type": "tech_design", "state": "approved", "owner": "Quinn"}]
+    pending = [{"type": "tech_design", "state": "pending", "owner": "Quinn"}]
+    return [
+        # open, no tech design at all -> actionable
+        task(id="g01", status="open", comments=[]),
+        # open, tech design posted but not approved -> waiting
+        task(id="g02", status="open", comments=[design], approvals=pending),
+        # open, tech design approved -> waiting for promotion
+        task(id="g03", status="open", comments=[design], approvals=approved),
+        # open, waived instead of designed -> waiting
+        task(id="g04", status="open", comments=[waiver], approvals=pending),
+        # ready, no tech design -> the defensive branch
+        task(id="g05", status="ready", comments=[]),
+        # ready, tech design approved -> waiting for promotion
+        task(id="g06", status="ready", comments=[design], approvals=approved),
+        # doing, stale checklist says the delivery is missing -> actionable
+        task(
+            id="g07",
+            status="doing",
+            comments=[design, checklist_missing],
+            approvals=approved,
+        ),
+        # doing, checklist is fine but no delivery was posted -> actionable
+        task(
+            id="g08",
+            status="doing",
+            comments=[design, checklist_ok],
+            approvals=approved,
+        ),
+        # doing, delivery posted -> classified from live PR state
+        task(
+            id="g09",
+            status="doing",
+            comments=[design, checklist_missing, delivery_42],
+            approvals=approved,
+        ),
+        # doing, two delivery comments: the LAST one wins
+        task(
+            id="g10",
+            status="doing",
+            comments=[design, checklist_missing, delivery_42, delivery_43],
+            approvals=approved,
+        ),
+        # doing, the marker is not at the start of the comment -> not delivery
+        task(
+            id="g11",
+            status="doing",
+            comments=[design, checklist_ok, marker_mid],
+            approvals=approved,
+        ),
+        # doing, delivery posted for a PR the queue cannot resolve
+        task(
+            id="g12",
+            status="doing",
+            comments=[design, delivery_43],
+            approvals=approved,
+        ),
+        # doing, blocked by a dependency
+        task(
+            id="g13",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            dependencyBlocked=True,
+        ),
+        # doing, explicitly blocked
+        task(
+            id="g14",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            blocked=True,
+        ),
+        # doing, an active handoff this agent owns
+        task(
+            id="g15",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            workflowGates=[{"gate": "qa_agent", "state": "outstanding", "owner": "Rowan"}],
+        ),
+        # doing, content type -> outside the implementation branches
+        task(id="g16", status="doing", taskType="content", comments=[design]),
+        # doing, untyped task
+        task(id="g17", status="doing", taskType=None, comments=[]),
+        # acceptance, delivery posted -> waiting
+        task(
+            id="g18",
+            status="acceptance",
+            comments=[design, delivery_42],
+            approvals=approved,
+        ),
+        # acceptance, no delivery -> waiting
+        task(id="g19", status="acceptance", comments=[design], approvals=approved),
+        # an attention owner on the stack
+        task(
+            id="g20",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            attentionOwners=["Tom", "Rowan"],
+        ),
+    ]
+
+
+class GoldenClassificationTest(unittest.TestCase):
+    """The projection must classify the seeded board like the detail route."""
+
+    def setUp(self):
+        self.delivery_prs = {
+            "https://github.com/acme/repo/pull/42": pull_request(
+                number=42,
+                html_url="https://github.com/acme/repo/pull/42",
+                state="open",
+                reviews=[],
+                check_runs=[{"status": "completed", "conclusion": "success"}],
+            ),
+            "https://github.com/acme/repo/pull/43": pull_request(
+                number=43,
+                html_url="https://github.com/acme/repo/pull/43",
+                state="open",
+                reviews=[],
+                check_runs=[{"status": "completed", "conclusion": "success"}],
+            ),
+        }
+
+    def test_projection_classifies_the_seeded_board_like_the_detail_route(self):
+        corpus = golden_corpus()
+        self.assertGreaterEqual(len(corpus), 20)
+        for detail_task in corpus:
+            projection_task = golden_projection(detail_task)
+            expected = agent_task_queue.classify_task(detail_task, self.delivery_prs)
+            actual = agent_task_queue.classify_task(projection_task, self.delivery_prs)
+            self.assertEqual(
+                actual,
+                expected,
+                f"task {detail_task.get('id')} classifies differently "
+                "when hydrated through the projection",
+            )
+
+    def test_projection_extracts_the_same_delivery_urls(self):
+        for detail_task in golden_corpus():
+            projection_task = golden_projection(detail_task)
+            self.assertEqual(
+                agent_task_queue._delivery_urls(
+                    agent_task_queue._comment_texts(projection_task)
+                ),
+                agent_task_queue._delivery_urls(
+                    agent_task_queue._comment_texts(detail_task)
+                ),
+                f"task {detail_task.get('id')} yields different delivery URLs",
+            )
+
+    def test_projection_keeps_the_same_top_attention_owner(self):
+        for detail_task in golden_corpus():
+            projection_task = golden_projection(detail_task)
+            self.assertEqual(
+                agent_task_queue.top_attention_owner(projection_task),
+                agent_task_queue.top_attention_owner(detail_task),
+                f"task {detail_task.get('id')} has a different top attention owner",
+            )
+
+    def test_the_corpus_is_not_vacuous(self):
+        """The corpus must exercise more than one classification."""
+        seen = {
+            agent_task_queue.classify_task(detail_task, self.delivery_prs)[0]
+            for detail_task in golden_corpus()
+        }
+        self.assertGreaterEqual(len(seen), 4)
+
+    def test_projection_hydration_is_off_by_default(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TASKS_QUEUE_PROJECTION", None)
+            self.assertFalse(agent_task_queue._projection_enabled())
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            self.assertTrue(agent_task_queue._projection_enabled())
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):
+            self.assertFalse(agent_task_queue._projection_enabled())
+
+    def test_projected_task_falls_back_to_the_detail_route(self):
+        """A lane that cannot read the projection keeps classifying the task."""
+        base = "https://tasks.example.test/api/v1"
+
+        def fake_projection(task_id, base_url=None):
+            return {}
+
+        def fake_detail(task_id, base_url=None):
+            return task(id=task_id, comments=[golden_comment(GOLDEN_DESIGN)])
+
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            with patch.object(
+                agent_task_queue.tasks_api_client,
+                "get_workflow_projection",
+                fake_projection,
+            ), patch.object(
+                agent_task_queue.tasks_api_client, "get_task", fake_detail
+            ):
+                agent_task_queue.reset_task_detail_cache()
+                hydrated = agent_task_queue._task_detail(base, "abc")
+        self.assertEqual(hydrated.get("id"), "abc")
+        self.assertTrue(agent_task_queue._has_prefix(
+            agent_task_queue._comment_texts(hydrated),
+            (agent_task_queue.TECH_DESIGN_TAG,),
+        ))
