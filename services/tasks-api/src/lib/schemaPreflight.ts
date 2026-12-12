@@ -163,6 +163,51 @@ export function schemaNameFromDatabaseUrl(databaseUrl: string | undefined | null
 }
 
 /**
+ * The schema the tasks-api tables live in.
+ *
+ * WHY THIS IS A SHARED RESOLVER (task `bd3fafe0`, 2026-12-12):
+ * an unqualified relation name is resolved through the Postgres SESSION
+ * `search_path`, and the session path is NOT the schema Prisma uses — the
+ * DSN's `?schema=tasks_api` tells PRISMA which schema to qualify its own
+ * model queries with, it does not set the session `search_path`. Production's
+ * session path is `"$user", public` (task `f6131c8e`), so an unqualified
+ * relation raises `42P01 relation "X" does not exist` in production while
+ * local and CI sessions resolve it silently.
+ *
+ * Two raw queries hit that class of defect (`e8427ad2` for `"TaskComment"`,
+ * `bd3fafe0` for `"FeatureTaskAnalyticsEvent"`). The authority for "what
+ * schema does Prisma use" is the same in both cases, so the resolver lives
+ * HERE — next to `schemaNameFromDatabaseUrl`, which is that authority — and
+ * every call site imports it. A second copy of the identifier guard would be
+ * a second source of truth for a security-relevant check.
+ *
+ * The schema is never hard-coded: it comes from the datasource URL and falls
+ * back to `public` (Prisma's own default) when the URL carries no
+ * `?schema=` parameter. The identifier guard refuses a value that is not a
+ * plain SQL identifier, so a malformed or hostile `DATABASE_URL` cannot
+ * inject SQL into a qualified name.
+ */
+export function tasksSchemaName(): string {
+  const schema = schemaNameFromDatabaseUrl(process.env.DATABASE_URL) ?? 'public';
+  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema)) {
+    throw new Error(`tasks-api: refusing to use an unsafe schema name from DATABASE_URL: ${schema}`);
+  }
+  return schema;
+}
+
+/**
+ * A schema-qualified relation name, so the session `search_path` is
+ * irrelevant. The relation name is guarded by the same identifier rule as
+ * the schema: only a plain SQL identifier is accepted.
+ */
+export function qualifiedRelation(relationName: string): Prisma.Sql {
+  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(relationName)) {
+    throw new Error(`tasks-api: refusing to use an unsafe relation name: ${relationName}`);
+  }
+  return Prisma.raw(`"${tasksSchemaName()}"."${relationName}"`);
+}
+
+/**
  * Resolve the schema the generated client will actually read from.
  *
  * Priority: the configured Prisma datasource (`?schema=` on DATABASE_URL),

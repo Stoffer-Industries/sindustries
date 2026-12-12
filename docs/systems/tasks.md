@@ -799,6 +799,21 @@ Tasks API using the same local Monday convention as Mission Control and passed
 to Postgres as parameters, so the response remains identical to the previous
 JavaScript aggregation for the same fixture data.
 
+That aggregation's `LEFT JOIN` names the `FeatureTaskAnalyticsEvent` relation
+**schema-qualified**. An unqualified relation name is resolved through the
+Postgres SESSION `search_path`, not through the schema Prisma uses: the
+datasource's `?schema=` qualifies Prisma's own model queries and does not set
+the session path, so production's `"$user", public` session could not resolve
+the unqualified name and the route returned `500` with `42P01 relation
+"FeatureTaskAnalyticsEvent" does not exist` (task `bd3fafe0`). Every raw query
+in the service qualifies its relation the same way, through the one resolver in
+`services/tasks-api/src/lib/schemaPreflight.ts` (`tasksSchemaName()` /
+`qualifiedRelation()`), which reads the schema from the datasource and falls
+back to `public`. `scripts/check-no-unqualified-raw-relation.mjs` fails CI
+when a raw query across `tasks-api`, `budget-api` or `content-scheduler-api`
+names a quoted relation unqualified; the incident runbook is
+`infra/runbooks/tasks-api-unqualified-relation-search-path-2026-12-12.md`.
+
 ##### CLI replay
 
 `feature-task analytics replay --task-id <uuid>` prints a chronological

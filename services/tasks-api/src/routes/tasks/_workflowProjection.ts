@@ -44,7 +44,7 @@ import { mapTask, mapTaskComment } from './_mapper.ts';
 import { mapTaskOptionsFor } from './_deps.ts';
 import { dependencyInclude } from './_constants.ts';
 import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
-import { schemaNameFromDatabaseUrl } from '../../lib/schemaPreflight.ts';
+import { qualifiedRelation } from '../../lib/schemaPreflight.ts';
 
 // The six client prefixes. These mirror the queue script's constants
 // (agents/skills/ops/tasks-api/scripts/agent_task_queue.py). They are the
@@ -152,17 +152,11 @@ export function commentStartsWithPrefix(text: unknown, prefix: string): boolean 
  * hard-coded schema name, and the integration test pins the session
  * `search_path` to production's shape.
  */
-export function tasksSchemaName(): string {
-  const schema = schemaNameFromDatabaseUrl(process.env.DATABASE_URL) ?? 'public';
-  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema)) {
-    throw new Error(`tasks-api: refusing to use an unsafe schema name from DATABASE_URL: ${schema}`);
-  }
-  return schema;
-}
+export { tasksSchemaName } from '../../lib/schemaPreflight.ts';
 
 /** The comment relation, schema-qualified so the session `search_path` is irrelevant. */
 export function taskCommentRelation(): Prisma.Sql {
-  return Prisma.raw(`"${tasksSchemaName()}"."TaskComment"`);
+  return qualifiedRelation('TaskComment');
 }
 
 const TRIMMED_BODY_SQL = Prisma.raw(

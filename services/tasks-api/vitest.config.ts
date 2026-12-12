@@ -10,6 +10,7 @@ export default defineConfig({
       'test/taskAttentionOwnersPositionMove.test.ts',
       'test/dedupeAttentionOwnersScript.test.ts',
       'test/featureTaskAnalyticsBudget.integration.test.ts',
+      'test/feature-task-analytics.integration.test.ts',
       'test/schemaPreflight.integration.test.ts',
       'test/startupPreflight.integration.test.ts',
       'test/task-list-revision.integration.test.ts',
