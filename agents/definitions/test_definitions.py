@@ -58,13 +58,28 @@ class AshDefinitionContractTest(unittest.TestCase):
 class AttentionOwnerActionContractTest(unittest.TestCase):
     """The attention-owner contract must stay stated in the definitions.
 
-    This test was born red. The commit that added it (`154aeb4f`,
-    "docs(agents): make attention owners active unblock handoffs") also
-    rewrote the two definition files it reads, and five of the seven phrases
-    it asserted were never present in either file at that revision or any
-    earlier one -- so the expectation described wording that had never
-    existed. `agents/definitions` was also absent from CI's unittest discover
-    list, so the red never gated a merge and nobody saw it for three months.
+    This test was green when it landed, and it was right. The commit that
+    added it (`154aeb4f`, "docs(agents): make attention owners active unblock
+    handoffs") also rewrote the two definition files it reads; at that
+    revision all seven clauses it asserted were present -- five in
+    `quinn/HEARTBEAT.md`, two in `rowan/WORKFLOW.md` -- and the suite ran
+    4 tests, OK.
+
+    It went red on 2026-11-25, in `34158ebe` ("docs(quinn): regenerate
+    heartbeat with incident skill"), which regenerated `quinn/HEARTBEAT.md`
+    and dropped five of the seven clauses -- the five Quinn owns -- while
+    leaving Rowan's two in place. The contract drifted out from under a
+    correct guard. Nobody noticed for 17 days, because
+    `agents/definitions` was absent from CI's unittest discover list: a
+    directory whose tests never run cannot report that its own contract
+    stopped matching.
+
+    Reading this history needs the same normalisation the assertion uses.
+    These clauses are line-wrapped in the definition files and the test
+    matches on whitespace-normalised text, so a literal `git log -S "<clause>"`
+    or `grep "<clause>"` over the raw file reports a clause as absent even at
+    the revision that introduced it -- the string is split across lines. Read
+    history under the normalisation, not with a raw line match.
 
     The clauses below are the current wording of that same contract, asserted
     per file rather than against one concatenated blob: a clause that moves
