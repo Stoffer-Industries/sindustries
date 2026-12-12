@@ -713,20 +713,24 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
     """Hydrate one task from the compact workflow projection.
 
     The projection is the detail route's strict subset with the comment
-    thread replaced by the derived facts the queue reads. When the
-    projection cannot be read this falls back to the detail route, so the
-    lane keeps classifying the task correctly, and it says so on stderr: a
-    silently missing projection would let a lane measure the detail route
-    while the record named the projection.
+    thread replaced by the derived facts the queue reads. A task can be
+    archived or deleted between the list call and hydration, and transport
+    failures can affect either route identically. Any projection failure
+    therefore degrades to ``{}`` instead of crashing the whole queue pass or
+    retrying the same unavailable task through the detail route.
     """
-    projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
-    if projection.get("id"):
-        return projection
-    _log(
-        f"projection hydration unavailable for task {task_id}; "
-        "falling back to the detail route"
-    )
-    return tasks_api_client.get_task(task_id, base_url=base) or {}
+    try:
+        projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
+        if projection.get("id"):
+            return projection
+        _log(f"projection hydration unavailable for task {task_id}; omitting it")
+        return {}
+    except Exception as error:
+        _log(
+            f"projection hydration failed for task {task_id}; omitting it: "
+            f"{type(error).__name__}: {error}"
+        )
+        return {}
 
 
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
