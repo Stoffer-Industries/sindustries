@@ -87,6 +87,28 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
                 self.assertEqual(checker.main(), 1)
             self.assertFalse(json.loads(out.read_text())["admissible"])
 
+    def test_cli_writes_evidence_artifact_for_malformed_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_text('{"event":"start"\n')
+            out = Path(tmp) / "artifact.json"
+            with patch(
+                "sys.argv",
+                [
+                    str(MODULE_PATH),
+                    "--from", checker.fmt_ts(self.start),
+                    "--to", checker.fmt_ts(self.end),
+                    "--ledger", str(ledger),
+                    "--out", str(out),
+                ],
+            ):
+                self.assertEqual(checker.main(), 1)
+            artifact = json.loads(out.read_text())
+            self.assertFalse(artifact["admissible"])
+            self.assertTrue(artifact["evaluationError"])
+            self.assertEqual(artifact["hours"], [])
+            self.assertIn("invalid JSON on ledger line 1", artifact["reasons"][0])
+
 
 FILL_PATH = Path(__file__).parents[1] / "scripts" / "fill_record.py"
 FILL_SPEC = importlib.util.spec_from_file_location("fill_record_projection_test", FILL_PATH)
