@@ -56,20 +56,50 @@ class AshDefinitionContractTest(unittest.TestCase):
 
 
 class AttentionOwnerActionContractTest(unittest.TestCase):
+    """The attention-owner contract must stay stated in the definitions.
+
+    This test was born red. The commit that added it (`154aeb4f`,
+    "docs(agents): make attention owners active unblock handoffs") also
+    rewrote the two definition files it reads, and five of the seven phrases
+    it asserted were never present in either file at that revision or any
+    earlier one -- so the expectation described wording that had never
+    existed. `agents/definitions` was also absent from CI's unittest discover
+    list, so the red never gated a merge and nobody saw it for three months.
+
+    The clauses below are the current wording of that same contract, asserted
+    per file rather than against one concatenated blob: a clause that moves
+    between the two files now names the file that lost it, instead of being
+    silently satisfied by whichever file happens to mention it.
+    """
+
+    QUINN_CLAUSES = (
+        "A later Quinn slot is not actionable",
+        "Quinn must not add herself as a dormant tail",
+        "investigate the blocker, take one concrete unblock action",
+        "remove Quinn while preserving genuine later slots",
+    )
+
+    ROWAN_CLAUSES = (
+        "Every position-0 owner is an active blocker owner",
+        "not a passive watch state",
+        "must investigate and take a concrete unblock action on its next heartbeat",
+        "route Quinn to position 0 only when Quinn owns the current OpenClaw/runtime blocker",
+        "never place Quinn in a later dormant slot as a reviewer or future convenience",
+        "remove or advance itself when resolved",
+        "Use the PR review request mechanism for review work",
+    )
+
     def test_quinn_attention_owner_is_active_unblock_not_passive_review(self):
-        quinn_heartbeat = (DEFINITIONS / "quinn" / "HEARTBEAT.md").read_text()
-        rowan_workflow = (DEFINITIONS / "rowan" / "WORKFLOW.md").read_text()
-        docs = " ".join(f"{quinn_heartbeat}\n{rowan_workflow}".split())
-        for phrase in (
-            "an active unblock handoff, not a watchlist",
-            "must only be added at position 0",
-            "Never add Quinn as a later dormant slot",
-            "On this heartbeat, investigate the blocker",
-            "remove Quinn from the ordered stack immediately",
-            "Every position-0 owner is an active blocker owner",
-            "Use the PR review request mechanism for review work",
-        ):
-            self.assertIn(phrase, docs)
+        documents = (
+            ("quinn/HEARTBEAT.md", DEFINITIONS / "quinn" / "HEARTBEAT.md", self.QUINN_CLAUSES),
+            ("rowan/WORKFLOW.md", DEFINITIONS / "rowan" / "WORKFLOW.md", self.ROWAN_CLAUSES),
+        )
+        for label, path, clauses in documents:
+            # Normalised: a clause that wraps across lines is still a clause.
+            text = " ".join(path.read_text().split())
+            for phrase in clauses:
+                with self.subTest(file=label, phrase=phrase):
+                    self.assertIn(phrase, text)
 
 
 class UnifiedQueuePathContractTest(unittest.TestCase):
