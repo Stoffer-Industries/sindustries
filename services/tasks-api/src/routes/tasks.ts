@@ -26,6 +26,7 @@ import {
 import { decodeCursor, encodeCursor } from './tasks/_pagination.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
 import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
+import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
   buildListEtag,
   ifNoneMatchMatches,
@@ -563,6 +564,33 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
     }
 
     return res.status(200).json({ data: mapTask(task, mapTaskOptionsFor(task)) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Compact workflow projection for automation clients (task f597a4a3, slice 2).
+//
+// Additive: the detail route above is untouched and every existing client
+// keeps working unchanged. This route exists so an automation client can
+// hydrate a task WITHOUT pulling its whole comment thread — the fleet's
+// detail traffic is the bulk of AC1's measured egress, and the queue reads
+// seven comment-derived facts, not the thread.
+//
+// The projection is derived by the same helpers as the detail payload, from
+// the same rows, so its `workflowGates`, `approvals` and `attentionOwners`
+// are identical to the detail route's for the same task.
+tasksRouter.get('/tasks/:id/workflow-projection', async (req, res, next) => {
+  try {
+    const id = parseTaskId(req.params.id);
+    if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
+
+    const projection = await loadWorkflowProjection(id);
+    if (!projection) {
+      return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+    }
+
+    return res.status(200).json({ data: projection });
   } catch (error) {
     return next(error);
   }
