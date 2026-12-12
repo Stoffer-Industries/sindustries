@@ -44,6 +44,7 @@ import { mapTask, mapTaskComment } from './_mapper.ts';
 import { mapTaskOptionsFor } from './_deps.ts';
 import { dependencyInclude } from './_constants.ts';
 import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
+import { schemaNameFromDatabaseUrl } from '../../lib/schemaPreflight.ts';
 
 // The six client prefixes. These mirror the queue script's constants
 // (agents/skills/ops/tasks-api/scripts/agent_task_queue.py). They are the
@@ -131,6 +132,39 @@ export function commentStartsWithPrefix(text: unknown, prefix: string): boolean 
  * `starts_with` (not `LIKE 'prefix%'`) avoids wildcard semantics entirely:
  * the prefixes contain no `%` or `_`, but a future marker might.
  */
+/**
+ * The schema the task tables live in, and the schema-qualified name of the
+ * comment relation this module's raw SQL reads.
+ *
+ * WHY THIS IS NEEDED (production 500 on every task id, 2026-12-12T02:42Z):
+ * the raw query below named the relation UNQUALIFIED (`"TaskComment"`). An
+ * unqualified relation name is resolved through the Postgres SESSION
+ * `search_path`, and the session path is NOT the schema Prisma uses — the
+ * DSN's `?schema=tasks_api` tells PRISMA which schema to qualify its own
+ * model queries with, it does not set the session `search_path`. Production's
+ * session path is `"$user", public` (task `f6131c8e`), so the query raised
+ * `42P01 relation "TaskComment" does not exist` and the route returned 500.
+ *
+ * The unit suite mocks the Prisma client, and local/CI sessions resolve the
+ * unqualified name, so no test could see it. The relation is therefore
+ * qualified with the SAME authority Prisma uses — the `?schema=` parameter of
+ * `DATABASE_URL`, falling back to `public` (Prisma's own default) — never a
+ * hard-coded schema name, and the integration test pins the session
+ * `search_path` to production's shape.
+ */
+export function tasksSchemaName(): string {
+  const schema = schemaNameFromDatabaseUrl(process.env.DATABASE_URL) ?? 'public';
+  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema)) {
+    throw new Error(`tasks-api: refusing to use an unsafe schema name from DATABASE_URL: ${schema}`);
+  }
+  return schema;
+}
+
+/** The comment relation, schema-qualified so the session `search_path` is irrelevant. */
+export function taskCommentRelation(): Prisma.Sql {
+  return Prisma.raw(`"${tasksSchemaName()}"."TaskComment"`);
+}
+
 const TRIMMED_BODY_SQL = Prisma.raw(
   `btrim(c."body", ${CLIENT_STRIP_CODEPOINTS.map((codePoint) => `chr(${codePoint})`).join(' || ')})`
 );
@@ -157,17 +191,24 @@ type WorkflowFactsRow = {
  * delivery comment exists, which is the same probe that returns the latest
  * one.
  */
-export async function loadWorkflowFacts(taskId: string): Promise<WorkflowFactsRow> {
-  const rows = await prisma.$queryRaw<WorkflowFactsRow[]>(Prisma.sql`
+export type WorkflowFactsClient = {
+  $queryRaw<T = unknown>(query: Prisma.Sql): Promise<T>;
+};
+
+export async function loadWorkflowFacts(
+  taskId: string,
+  client: WorkflowFactsClient = prisma
+): Promise<WorkflowFactsRow> {
+  const rows = await client.$queryRaw<WorkflowFactsRow[]>(Prisma.sql`
     SELECT
       EXISTS (
-        SELECT 1 FROM "TaskComment" c
-        WHERE c."taskId" = ${taskId}
+        SELECT 1 FROM ${taskCommentRelation()} c
+        WHERE c."taskId" = CAST(${taskId} AS uuid)
           AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_TAG})
       ) AS "hasTechDesign",
       EXISTS (
-        SELECT 1 FROM "TaskComment" c
-        WHERE c."taskId" = ${taskId}
+        SELECT 1 FROM ${taskCommentRelation()} c
+        WHERE c."taskId" = CAST(${taskId} AS uuid)
           AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
       ) AS "hasTechDesignWaiver",
       d."id" AS "deliveryId",
@@ -183,8 +224,8 @@ export async function loadWorkflowFacts(taskId: string): Promise<WorkflowFactsRo
     FROM (SELECT 1) AS anchor
     LEFT JOIN LATERAL (
       SELECT c."id", c."body", c."author", c."createdAt", c."updatedAt"
-      FROM "TaskComment" c
-      WHERE c."taskId" = ${taskId}
+      FROM ${taskCommentRelation()} c
+      WHERE c."taskId" = CAST(${taskId} AS uuid)
         AND (
           starts_with(${TRIMMED_BODY_SQL}, ${DELIVERY_TAGS[0]})
           OR starts_with(${TRIMMED_BODY_SQL}, ${DELIVERY_TAGS[1]})
@@ -194,8 +235,8 @@ export async function loadWorkflowFacts(taskId: string): Promise<WorkflowFactsRo
     ) d ON true
     LEFT JOIN LATERAL (
       SELECT c."id", c."body", c."author", c."createdAt", c."updatedAt"
-      FROM "TaskComment" c
-      WHERE c."taskId" = ${taskId}
+      FROM ${taskCommentRelation()} c
+      WHERE c."taskId" = CAST(${taskId} AS uuid)
         AND (
           starts_with(${TRIMMED_BODY_SQL}, ${PROGRESS_TAGS[0]})
           OR starts_with(${TRIMMED_BODY_SQL}, ${PROGRESS_TAGS[1]})
