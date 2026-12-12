@@ -12,7 +12,8 @@ export default defineConfig({
       'test/featureTaskAnalyticsBudget.integration.test.ts',
       'test/schemaPreflight.integration.test.ts',
       'test/startupPreflight.integration.test.ts',
-      'test/task-list-revision.integration.test.ts'
+      'test/task-list-revision.integration.test.ts',
+      'test/workflow-projection.integration.test.ts'
     ],
     setupFiles: ['./test/setup.ts']
   }
