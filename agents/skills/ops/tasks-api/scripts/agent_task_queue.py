@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import importlib.util
 import json
 import os
@@ -721,6 +722,11 @@ def _append_projection_ledger(event: dict[str, Any]) -> None:
     A start without a matching completion is evidence that the queue died
     mid-pass. The AC1 admissibility checker treats that hour as invalid rather
     than letting a partial, artificially cheap pass flatter the egress result.
+
+    The append is taken under an exclusive lock on the ledger itself, so the
+    repair path (``--repair``) cannot truncate a write that lands while it
+    holds the lock: flock is advisory, so it only coordinates writers that
+    take it too.
     """
     if not _projection_enabled():
         return
@@ -734,7 +740,11 @@ def _append_projection_ledger(event: dict[str, Any]) -> None:
     payload = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
-        os.write(fd, payload)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.write(fd, payload)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
