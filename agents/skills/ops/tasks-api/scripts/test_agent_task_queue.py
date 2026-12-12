@@ -2642,28 +2642,40 @@ class GoldenClassificationTest(unittest.TestCase):
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):
             self.assertFalse(agent_task_queue._projection_enabled())
 
-    def test_projected_task_falls_back_to_the_detail_route(self):
-        """A lane that cannot read the projection keeps classifying the task."""
+    def test_projected_task_omits_an_empty_projection_without_detail_fallback(self):
+        """An archived task cannot crash the pass or trigger the same failing route twice."""
         base = "https://tasks.example.test/api/v1"
-
-        def fake_projection(task_id, base_url=None):
-            return {}
-
-        def fake_detail(task_id, base_url=None):
-            return task(id=task_id, comments=[golden_comment(GOLDEN_DESIGN)])
 
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
             with patch.object(
                 agent_task_queue.tasks_api_client,
                 "get_workflow_projection",
-                fake_projection,
+                return_value={},
             ), patch.object(
-                agent_task_queue.tasks_api_client, "get_task", fake_detail
-            ):
+                agent_task_queue.tasks_api_client, "get_task"
+            ) as get_task:
                 agent_task_queue.reset_task_detail_cache()
                 hydrated = agent_task_queue._task_detail(base, "abc")
-        self.assertEqual(hydrated.get("id"), "abc")
-        self.assertTrue(agent_task_queue._has_prefix(
-            agent_task_queue._comment_texts(hydrated),
-            (agent_task_queue.TECH_DESIGN_TAG,),
-        ))
+
+        self.assertEqual(hydrated, {})
+        get_task.assert_not_called()
+
+    def test_projected_task_omits_any_projection_failure(self):
+        """HTTP errors and timeouts degrade to an empty task instead of aborting the lane."""
+        base = "https://tasks.example.test/api/v1"
+
+        for error in (RuntimeError("500"), TimeoutError("timed out")):
+            with self.subTest(error=type(error).__name__):
+                with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+                    with patch.object(
+                        agent_task_queue.tasks_api_client,
+                        "get_workflow_projection",
+                        side_effect=error,
+                    ), patch.object(
+                        agent_task_queue.tasks_api_client, "get_task"
+                    ) as get_task:
+                        agent_task_queue.reset_task_detail_cache()
+                        hydrated = agent_task_queue._task_detail(base, "abc")
+
+                self.assertEqual(hydrated, {})
+                get_task.assert_not_called()
