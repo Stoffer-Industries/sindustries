@@ -707,6 +707,72 @@ def _append_projection_ledger(event: dict[str, Any]) -> None:
         os.write(fd, payload)
     finally:
         os.close(fd)
+# The per-hour projection-omission ledger (task f597a4a3, AC1).
+#
+# An hour in which the projection omitted a task is an hour in which this
+# lane's reads were SMALLER than the traffic really was, so the hour's Neon
+# egress is smaller than the change's real traffic: read in the record's
+# hours-normalised ratio, such an hour reads as a BIGGER reduction.  The
+# measurement record therefore needs a per-hour instrument, and the cheapest
+# possible one -- the omission count is ALREADY computed here, so every pass
+# appends ONE line to a ledger and the instrument costs no extra API call
+# and no extra traffic.
+#
+# The ledger is append-only JSONL: one line per pass.  Every projection lane
+# writes to the same file, so a line is written with a single append-mode
+# write and one lane's line is never interleaved with another's.
+OMISSION_LEDGER_ENV = "TASKS_QUEUE_OMISSION_LEDGER"
+OMISSION_LEDGER_DEFAULT = "/Volumes/WD1/ac1-instrument/omission-ledger.jsonl"
+
+
+def omission_ledger_path() -> str | None:
+    """The ledger this pass appends its omission count to, or None.
+
+    The path comes from the environment when it is set, and otherwise from
+    the default durable location -- but only when that location exists, so a
+    host without it never writes a ledger nobody reads.
+    """
+    path = (os.getenv(OMISSION_LEDGER_ENV) or "").strip() or OMISSION_LEDGER_DEFAULT
+    directory = os.path.dirname(path)
+    if directory and not os.path.isdir(directory):
+        return None
+    return path
+
+
+def append_omission_ledger(lane: str) -> tuple[str | None, str | None]:
+    """Append this pass's projection omission count to the ledger.
+
+    Returns ``(path, error)``.  A ledger that cannot be written is REPORTED
+    to the caller and surfaces in the queue JSON -- it is never swallowed,
+    because an instrument that silently stopped recording is worse than no
+    instrument at all: it is indistinguishable from a clean run.
+
+    The line is written whether or not this lane hydrates through the
+    projection, and it says which of the two this pass was.  A lane that is
+    NOT on the projection reads MORE bytes, so its omission count of zero
+    is not evidence of a clean hour -- the record's instrument reads only
+    the lines whose pass ran on the projection.
+    """
+    path = omission_ledger_path()
+    if not path:
+        return None, None
+    line = json.dumps(
+        {
+            "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "lane": lane,
+            "projection": _projection_enabled(),
+            "omission_count": len(_TASK_PROJECTION_OMITTED_IDS),
+            "degraded": bool(_TASK_PROJECTION_OMITTED_IDS),
+            "omitted_task_ids": sorted(_TASK_PROJECTION_OMITTED_IDS),
+        },
+        ensure_ascii=False,
+    )
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as error:
+        return path, f"{type(error).__name__}: {error}"
+    return path, None
 
 
 def _task_detail(base: str, task_id: str) -> dict[str, Any]:
@@ -1720,6 +1786,19 @@ def main() -> None:
         "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
         "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
     })
+    # The per-hour instrument (task f597a4a3, AC1): every pass records its
+    # omission count in the ledger the measurement record's per-hour
+    # instrument reads, so the record can prove which hours were clean.  A
+    # ledger that cannot be written is surfaced HERE -- an instrument that
+    # stopped recording looks exactly like a clean run, and the record must
+    # be able to tell those two states apart.
+    ledger_path, ledger_error = append_omission_ledger(args.assignee)
+    if ledger_path:
+        queue["taskProjectionOmissionLedger"] = {
+            "path": ledger_path,
+            "recorded": ledger_error is None,
+            "error": ledger_error,
+        }
     # Report which repositories were projected, and how each one fared. An
     # empty PR collection is only meaningful next to this: "no PRs" and "that
     # repo failed to project" are different states, and only one of them is

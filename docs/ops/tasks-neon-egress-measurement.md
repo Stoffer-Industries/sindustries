@@ -479,8 +479,48 @@ The counter row is a **named sanity band**, not a second window and not a differ
 | --- | --- | --- |
 | Deploy gap | the wall-clock distance from the before-window's close (the close the before row's own authority records — the ruled close, or the re-anchored window's close if the before row was re-anchored) to the change's first live traffic | _pending — measured at deploy time; not knowable at record time (§3.0 reason 2). Written by the fill from the same floored instant the window is derived from, so the gap and the window cannot disagree; the cell also states the exact distance to the recorded instant, because the floor understates it by up to one hour_ |
 | Before→after separation | `deploy gap + 48 h` — the distance between the two windows' midpoints (the after window is the one defined in the `ruled-window: after` block above) | _pending — derived from the deploy gap. Written by the fill, from the same instant_ |
+| Projection-omission instrument (per hour) | the per-hour maximum `taskProjectionOmissionCount` reported by the five projection lanes in each hour of the after window — the instrument that catches an hour whose traffic was smaller than the change's real traffic (§3.4) | _pending — written by the fill from the ledger the projection lanes append to, one line per pass; the fill REFUSES the after row unless every hour of the derived window is instrumented and clean (§3.4)_ |
 | Confound band | the spread of comparable 24-hour totals in the same series, and the shape difference at matched hours | daily totals **−25.6 % / +29.5 %** around the mid-series figure, max/min ratio **1.7398** across the 23 adjacent 24-bucket windows; matched **closed** hours `08:00Z → 16:00Z` **2.0737×** (`1 005 696 759 B` on 2026-12-10 vs `484 987 074 B` on 2026-12-09) |
 
 A measured reduction is therefore read as a band, never as a point estimate: a level difference between two full 24-hour windows partly cancels, a shape difference does not, and the two windows are separated by the deploy gap plus a further 24 h.
 
 Raw Neon console readings are recorded as aggregate numbers only — no DSNs, no task bodies, no user tokens.
+
+### 3.4 The per-hour projection-omission instrument (the after window)
+
+**An omission hour is an hour whose Neon egress is SMALLER than the change's real traffic, so §3.2's hours-normalised ratio reads it as a BIGGER reduction.** The projection replaces the full task thread with a compact projection, and when that projection cannot be read the lane omits the task and reads less: a queue pass whose eight actionable tasks are all omitted returns **25 254 B** where the same pass returns **166 869 B** with them. The number in §3.3 is a Neon egress figure, so an hour in which the projection degraded is an hour in which the measured traffic is smaller than the traffic the change would really have carried — the reduction reads bigger than it is, and the failure is flattered. **This section is the instrument that makes that impossible to miss, and its rule is fixed HERE, before the after window's first hour (`2026-12-12T11:00:00Z`), so it cannot be picked after the fact.**
+
+**The rule lives in ONE authoritative place — the one the fill reads it from.** The ledger path, the lanes, the hour count and the rule are in one fenced JSON block, never in a flag and never in a cell the fill rewrites, so the instrument cannot be pointed at another file, or at another set of hours, after the read:
+
+<!-- instrument-rule: after -->
+
+```json
+{
+  "ledger": "/Volumes/WD1/ac1-instrument/omission-ledger.jsonl",
+  "lanes": ["Ash", "Ivy", "Lox", "Quinn", "Rowan"],
+  "hours": 24,
+  "rule": "an hour's value is the MAXIMUM taskProjectionOmissionCount reported by the projection lanes in that hour",
+  "inadmissible_hour": "an hour whose maximum is above zero (the projection omitted a task), or an hour no projection lane reported (unmeasured)",
+  "response": "an inadmissible hour is excluded or re-measured: it is not usable in the comparison, and the after row is refused until a derived window is fully instrumented and clean"
+}
+```
+
+**What writes the ledger, and what it costs.** The five lanes that opted into the compact workflow projection (`agents/definitions/{ash,ivy,lox,quinn,rowan}/HEARTBEAT.md`) run `agent_task_queue.py` with `TASKS_QUEUE_PROJECTION=1`, and that script already computes `taskProjectionOmissionCount` on every pass. The instrument therefore costs **no extra API call and no extra traffic**: each pass appends ONE line to the ledger carrying the pass's instant, its lane, whether the pass ran on the projection, and the omission count. The ledger is append-only JSONL, so two lanes writing at the same moment never lose or interleave a line. The ledger's location is documented in `/Volumes/WD1/README.md`; it is durable storage, not scratch, and it outlives the task's own scratch directory because the measurement outlives the pass that set it up.
+
+**What the fill does with it.** `scripts/fill_record.py` refuses to write the after row unless EVERY hour of the derived window is instrumented and clean:
+
+- an hour whose **maximum is above zero** is **refused** — it is the hour the instrument exists to catch;
+- an hour with **no coverage** is **refused** too — an unmeasured hour cannot be shown to have been clean, and "no report" is not "no omission". The lanes are the same traffic seen from different angles, so one lane's omission is every lane's omission for that task, and the hour's value is the maximum over the lanes that reported.
+
+Both refusals carry the tool's own `REFUSING TO WRITE:` prefix and write nothing. The per-hour values are then written beside the after row — the `Projection-omission instrument (per hour)` cell in §3.3 and the block below — so a reader sees the instrument's per-hour evidence next to the number it qualifies, not in a separate file.
+
+**The before window needs no instrument.** The projection reached production at `2026-12-11T11:12:48Z` (§3.3), after the before window closed at `2026-12-11T08:00:00Z`, so no projection — and therefore no omission — could have degraded any hour of window A. The instrument covers the window the change actually produced.
+
+<!-- instrument-result: after -->
+
+```json
+{
+  "status": "PENDING",
+  "note": "Placeholder — the after-row fill replaces this block with the per-hour instrument: one row per hour of the derived after window, each with that hour's maximum taskProjectionOmissionCount across the projection lanes, the lanes that reported, and the number of passes that reported. The fill refuses the after row unless every hour is instrumented and clean, so a block that is still PENDING means the after row was NOT written."
+}
+```

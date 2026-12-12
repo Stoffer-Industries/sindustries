@@ -53,6 +53,15 @@ It refuses to write anything unless every assertion holds:
     exact same 24-hour window, all 24 hourly rows are admissible, every hour
     has at least one completed queue pass, and every omission count is zero
   * the task-write count file exists, and its window == the read's window
+  * for the AFTER row the PER-HOUR PROJECTION-OMISSION INSTRUMENT certifies
+    the window: every hour of the derived window is instrumented (at least
+    one projection lane reported for it) and clean (every lane that reported
+    carried no omission).  An hour with an omission is refused, because an
+    omission hour's Neon egress is smaller than the change's real traffic
+    and the hours-normalised ratio would read it as a BIGGER reduction; an
+    hour with no coverage is refused too, because an unmeasured hour cannot
+    be shown to have been clean.  The rule and the ledger path live in the
+    document's `instrument-rule: after` block, never in a flag
   * the count file carries a parseable `measured_at` (the snapshot instant)
   * the lag (measured_at - window close) is NOT negative
   * after filling, NO cell of the filled row is still pending
@@ -88,6 +97,24 @@ RULED_ANCHOR_RE = re.compile(
 )
 PROJECTION_ADMISSIBILITY_ANCHOR_RE = re.compile(
     r"(?m)^<!--\s*projection-admissibility:\s*after\s*-->\s*$"
+)
+
+# The per-hour projection-omission instrument (task f597a4a3, AC1).
+#
+# The rule lives in ONE authoritative place -- a fenced JSON block anchored
+# `<!-- instrument-rule: after -->` -- and the fill reads the ledger path from
+# THERE: never from a flag, never from a cell the fill rewrites.  A guard
+# that takes its input from a place the operator can change after the read
+# is not a guard.
+INSTRUMENT_RULE_ANCHOR_RE = re.compile(
+    r"(?m)^<!--\s*instrument-rule:\s*(?P<name>after)\s*-->\s*$"
+)
+
+# The block the instrument's RESULTS are written into.  It is a different
+# block from the rule: the rule is fixed in advance and is never rewritten,
+# the result is this fill's output.
+INSTRUMENT_RESULT_ANCHOR_RE = re.compile(
+    r"(?m)^<!--\s*instrument-result:\s*(?P<name>after)\s*-->\s*$"
 )
 
 FENCE_RE = re.compile(r"```json\n(?P<body>.*?)\n```", re.S)
@@ -297,6 +324,123 @@ def validate_projection_admissibility(artifact: dict, window_from: str, window_t
         if not isinstance(hour.get("completedRuns"), int) or hour["completedRuns"] < 1:
             fail(f"projection-admissibility hour {index} has no completed queue pass")
     return hours
+def anchored_block(doc: str, pattern, name: str, label: str):
+    """The fenced JSON block anchored to `label`, and its span in the doc."""
+    anchors = [a for a in pattern.finditer(doc) if a.group("name") == name]
+    if len(anchors) != 1:
+        fail(f"expected exactly 1 '{label}' anchor, found {len(anchors)}")
+    fences = [f for f in FENCE_RE.finditer(doc) if f.start() > anchors[0].end()]
+    if not fences:
+        fail(f"no fenced JSON block follows the '{label}' anchor")
+    return fences[0]
+
+
+def instrument_rule(doc: str) -> dict:
+    """The instrument's rule and ledger path, read from the document.
+
+    The rule is fixed in advance, in the one place the fill reads it from,
+    so the instrument cannot be pointed at another file -- or at another set
+    of hours -- after the read.
+    """
+    fence = anchored_block(doc, INSTRUMENT_RULE_ANCHOR_RE, "after", "instrument-rule: after")
+    try:
+        body = json.loads(fence.group("body"))
+    except Exception as exc:  # noqa: BLE001
+        fail(f"the 'instrument-rule: after' block is not valid JSON: {exc}")
+    if not isinstance(body, dict):
+        fail("the 'instrument-rule: after' block is not an object")
+    ledger = body.get("ledger")
+    if not ledger or not isinstance(ledger, str):
+        fail(
+            "the 'instrument-rule: after' block names no ledger -- the "
+            "instrument's ledger path must be fixed in advance, in the one "
+            "place the fill reads it from"
+        )
+    return body
+
+
+def read_omission_ledger(path: str) -> list[dict]:
+    """The ledger's lines: one pass's omission count each."""
+    if not os.path.exists(path):
+        fail(
+            f"the instrument ledger {path} does not exist -- the after window "
+            "cannot be certified without the per-hour instrument, and an "
+            "ABSENT ledger is not a clean run: it is an UNMEASURED one"
+        )
+    entries = []
+    with open(path, encoding="utf-8") as handle:
+        for number, raw in enumerate(handle, start=1):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except Exception as exc:  # noqa: BLE001
+                fail(f"the instrument ledger's line {number} is not valid JSON: {exc}")
+            if not isinstance(entry, dict):
+                fail(f"the instrument ledger's line {number} is not an object")
+            entries.append(entry)
+    return entries
+
+
+def instrument_hours(entries: list[dict], window_from: str, window_to: str) -> list[dict]:
+    """The per-hour maximum omission count across the projection lanes.
+
+    An hour's value is the MAXIMUM over the lanes that reported in it: the
+    lanes are the same traffic seen from different angles, so one lane's
+    omission is every lane's omission for that task.  An hour no lane
+    reported is UNCOVERED -- and uncovered is not clean.
+    """
+    start = parse_ts(window_from)
+    end = parse_ts(window_to)
+    hours: list[datetime] = []
+    cursor = start
+    while cursor < end:
+        hours.append(cursor)
+        cursor = cursor + timedelta(hours=1)
+    rows = {
+        hour: {
+            "hour": fmt_ts(hour),
+            "max_omission_count": 0,
+            "lanes_reporting": [],
+            "passes": 0,
+            "covered": False,
+        }
+        for hour in hours
+    }
+    for entry in entries:
+        if not entry.get("projection"):
+            # A lane that did not run on the projection reads MORE bytes, so
+            # its zero is not evidence of a clean hour.
+            continue
+        instant = entry.get("recorded_at")
+        if not isinstance(instant, str):
+            fail(
+                "the instrument ledger carries a line with no 'recorded_at' -- "
+                "every line must say when the pass ran, because the hour the "
+                "line belongs to is what the instrument measures"
+            )
+        try:
+            recorded = parse_ts(instant)
+        except Exception as exc:  # noqa: BLE001
+            fail(
+                f"the instrument ledger's 'recorded_at' ({instant!r}) is not a "
+                f"UTC timestamp: {exc}"
+            )
+        count = entry.get("omission_count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            fail(f"the instrument ledger carries an 'omission_count' that is not a count: {count!r}")
+        hour = recorded.replace(minute=0, second=0, microsecond=0)
+        row = rows.get(hour)
+        if row is None:
+            continue
+        row["covered"] = True
+        row["passes"] += 1
+        row["max_omission_count"] = max(row["max_omission_count"], count)
+        lane = entry.get("lane")
+        if isinstance(lane, str) and lane and lane not in row["lanes_reporting"]:
+            row["lanes_reporting"].append(lane)
+    return [rows[hour] for hour in hours]
 
 
 def allowed_fallbacks(ruled: dict, name: str):
@@ -806,6 +950,62 @@ def main() -> None:
         )
     elif args.projection_admissibility:
         fail("--projection-admissibility is only valid with --row after")
+    # --- the per-hour projection-omission instrument ----------------------
+    # An hour in which the projection omitted a task is an hour whose Neon
+    # egress is SMALLER than the change's real traffic, so the record's
+    # hours-normalised ratio reads that hour as a BIGGER reduction: the
+    # measurement would flatter the failure.  The after row is therefore
+    # written only when every hour of its window is INSTRUMENTED and CLEAN --
+    # at least one projection lane reported for the hour, and every lane that
+    # reported carried no omission.
+    instrument_rows: list[dict] = []
+    instrument_lanes: list[str] = []
+    instrument_rule_body: dict = {}
+    if args.row == "after":
+        instrument_rule_body = instrument_rule(doc)
+        entries = read_omission_ledger(instrument_rule_body["ledger"])
+        instrument_rows = instrument_hours(entries, eff_from, eff_to)
+        ruled_hours = instrument_rule_body.get("hours")
+        if ruled_hours is not None:
+            try:
+                ruled_hours = int(ruled_hours)
+            except (TypeError, ValueError):
+                fail(
+                    "the 'instrument-rule: after' block's 'hours' is not a number: "
+                    f"{ruled_hours!r}"
+                )
+            if ruled_hours != len(instrument_rows):
+                fail(
+                    f"the 'instrument-rule: after' block rules {ruled_hours} "
+                    f"instrumented hour(s) and the derived window has "
+                    f"{len(instrument_rows)} -- the instrument must cover the window "
+                    "it certifies"
+                )
+        degraded = [row for row in instrument_rows if row["max_omission_count"] > 0]
+        uncovered = [row for row in instrument_rows if not row["covered"]]
+        if degraded:
+            worst = max(degraded, key=lambda row: row["max_omission_count"])
+            fail(
+                f"the after window carries a projection omission in {len(degraded)} of "
+                f"its {len(instrument_rows)} hours (worst: {worst['hour']}, "
+                f"{worst['max_omission_count']} task(s) omitted) -- an hour in which "
+                "the projection omitted a task is an hour whose Neon egress is SMALLER "
+                "than the change's real traffic, so the hours-normalised ratio reads "
+                "it as a BIGGER reduction. The after row is refused: that hour is "
+                "inadmissible and must be excluded or re-measured (the record's named "
+                "response)"
+            )
+        if uncovered:
+            hours = ", ".join(row["hour"] for row in uncovered[:4])
+            more = ", ..." if len(uncovered) > 4 else ""
+            fail(
+                f"the after window carries {len(uncovered)} of its "
+                f"{len(instrument_rows)} hours with no instrument coverage "
+                f"({hours}{more}) -- an hour no projection lane reported is UNMEASURED, "
+                "and an unmeasured hour is not a clean hour: it cannot be shown to "
+                "have been free of omissions. The after row is refused until the "
+                "instrument covers the window"
+            )
 
     # The block's own bucket count IS enforced here -- but AFTER the window
     # check, so a read that is both the wrong window AND a different length
@@ -1039,6 +1239,45 @@ def main() -> None:
             "between the two windows' midpoints"
         )
         doc = doc.replace(sep_row, "| " + " | ".join(sep_cells) + " |", 1)
+        # The instrument is WRITTEN beside the after row: the block carries
+        # every hour's value, and the row carries the summary a reader sees.
+        instrument_lanes = sorted(
+            {lane for row in instrument_rows for lane in row["lanes_reporting"]}
+        )
+        result = anchored_block(
+            doc, INSTRUMENT_RESULT_ANCHOR_RE, "after", "instrument-result: after"
+        )
+        if not is_pending(result.group("body")):
+            fail(
+                "the 'instrument-result: after' block is not the PENDING placeholder "
+                "-- the per-hour instrument has already been written into it"
+            )
+        body = json.dumps(
+            {
+                "window": {"from": eff_from, "to": eff_to},
+                "ledger": instrument_rule_body.get("ledger"),
+                "rule": instrument_rule_body.get("rule"),
+                "hours": instrument_rows,
+                "max_omission_count": max(
+                    (row["max_omission_count"] for row in instrument_rows), default=0
+                ),
+                "lanes_reporting": instrument_lanes,
+                "admissible": True,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        doc = doc[: result.start()] + "```json\n" + body + "\n```" + doc[result.end():]
+        inst_row, inst_cells = confound_row(
+            doc, "| Projection-omission instrument (per hour)"
+        )
+        inst_cells[2] = (
+            f"{len(instrument_rows)} h instrumented and clean -- every hour's maximum "
+            f"omission count is 0, across {len(instrument_lanes)} projection lane(s) "
+            f"({', '.join(instrument_lanes)}); the per-hour values are in the "
+            "'after-window-omission-instrument' block below"
+        )
+        doc = doc.replace(inst_row, "| " + " | ".join(inst_cells) + " |", 1)
 
     # --- verify what was actually written ----------------------------------
     # The series is the record's retained witness; the tool must not report a
@@ -1074,6 +1313,28 @@ def main() -> None:
             fail(f"the written projection-admissibility block is invalid JSON: {exc}")
         if written_projection_artifact != projection_artifact:
             fail("the written projection-admissibility block does not match its source artifact")
+        written_inst = anchored_block(
+            written, INSTRUMENT_RESULT_ANCHOR_RE, "after", "instrument-result: after"
+        )
+        written_inst_body = written_inst.group("body")
+        if is_pending(written_inst_body):
+            fail(
+                "the 'instrument-result: after' block is still PENDING in the written "
+                "document"
+            )
+        try:
+            parsed_inst = json.loads(written_inst_body)
+        except Exception as exc:  # noqa: BLE001
+            fail(
+                "the 'instrument-result: after' block is not valid JSON after the "
+                f"write: {exc}"
+            )
+        if len(parsed_inst.get("hours") or []) != len(instrument_rows):
+            fail(
+                "the written instrument block carries "
+                f"{len(parsed_inst.get('hours') or [])} hour(s), expected the window's "
+                f"{len(instrument_rows)}"
+            )
 
     open(args.out_path, "w", encoding="utf-8").write(written)
 
