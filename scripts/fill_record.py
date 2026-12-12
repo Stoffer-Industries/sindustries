@@ -9,6 +9,7 @@ from the reads that produced them.
 Usage:
   python3 scripts/fill_record.py <read.json> <doc.md> <out.md> <taskwrites.json>
                                  [--row before|after] [--allow-lag-mismatch]
+                                 [--projection-admissibility <artifact.json>]
 
 `--row after` fills the After row (used for the after-window read, after the
 deploy). For that row the count's lag must MATCH the lag the before-row
@@ -48,6 +49,9 @@ It refuses to write anything unless every assertion holds:
   * the block belonging to the row being filled is the PENDING placeholder
   * the block belonging to the OTHER row is left alone (before: still
     PENDING; after: already filled)
+  * for the after row, a projection-admissibility artifact exists for the
+    exact same 24-hour window, all 24 hourly rows are admissible, every hour
+    has at least one completed queue pass, and every omission count is zero
   * the task-write count file exists, and its window == the read's window
   * the count file carries a parseable `measured_at` (the snapshot instant)
   * the lag (measured_at - window close) is NOT negative
@@ -81,6 +85,9 @@ ANCHOR_RE = re.compile(r"<!--\s*series-block:\s*(?P<name>[a-z0-9-]+)\s*-->")
 # The document anchor that binds the AUTHORITATIVE ruled window to a row.
 RULED_ANCHOR_RE = re.compile(
     r"(?m)^<!--\s*ruled-window:\s*(?P<name>before|after)\s*-->\s*$"
+)
+PROJECTION_ADMISSIBILITY_ANCHOR_RE = re.compile(
+    r"(?m)^<!--\s*projection-admissibility:\s*after\s*-->\s*$"
 )
 
 FENCE_RE = re.compile(r"```json\n(?P<body>.*?)\n```", re.S)
@@ -239,6 +246,57 @@ def ruled_block(doc: str, name: str):
     if not isinstance(body, dict):
         fail(f"the 'ruled-window: {name}' block is not an object")
     return body
+
+
+def projection_admissibility_span(doc: str):
+    """The fenced JSON evidence block for the after-window queue instrument."""
+    anchors = list(PROJECTION_ADMISSIBILITY_ANCHOR_RE.finditer(doc))
+    if len(anchors) != 1:
+        fail(
+            "expected exactly 1 '<!-- projection-admissibility: after -->' "
+            f"anchor, found {len(anchors)}"
+        )
+    fences = [f for f in FENCE_RE.finditer(doc) if f.start() > anchors[0].end()]
+    if not fences:
+        fail("no fenced JSON block follows the projection-admissibility anchor")
+    return fences[0]
+
+
+def validate_projection_admissibility(artifact: dict, window_from: str, window_to: str):
+    """Refuse any after-window artifact that could hide a blind queue hour."""
+    if not isinstance(artifact, dict):
+        fail("the projection-admissibility artifact is not an object")
+    window = artifact.get("window") or {}
+    if window.get("from") != window_from or window.get("to") != window_to:
+        fail(
+            "the projection-admissibility artifact covers "
+            f"{window.get('from')} -> {window.get('to')}, expected "
+            f"{window_from} -> {window_to}"
+        )
+    hours = artifact.get("hours")
+    if not isinstance(hours, list) or len(hours) != 24:
+        fail("the projection-admissibility artifact must carry exactly 24 hourly rows")
+    if artifact.get("admissible") is not True:
+        fail(
+            "the projection-admissibility artifact marks the after window inadmissible: "
+            + "; ".join(str(reason) for reason in (artifact.get("reasons") or []))
+        )
+    if artifact.get("omissionCountTotal") != 0:
+        fail(
+            "the projection-admissibility artifact carries a non-zero omission total: "
+            f"{artifact.get('omissionCountTotal')}"
+        )
+    for index, hour in enumerate(hours):
+        if not isinstance(hour, dict) or hour.get("admissible") is not True:
+            fail(f"projection-admissibility hour {index} is not admissible")
+        if hour.get("maxOmissionCount") != 0:
+            fail(
+                f"projection-admissibility hour {index} has max omission count "
+                f"{hour.get('maxOmissionCount')}"
+            )
+        if not isinstance(hour.get("completedRuns"), int) or hour["completedRuns"] < 1:
+            fail(f"projection-admissibility hour {index} has no completed queue pass")
+    return hours
 
 
 def allowed_fallbacks(ruled: dict, name: str):
@@ -611,6 +669,10 @@ def main() -> None:
     ap.add_argument("writes_path")
     ap.add_argument("--row", choices=("before", "after"), default="before")
     ap.add_argument("--allow-lag-mismatch", action="store_true")
+    ap.add_argument(
+        "--projection-admissibility",
+        help="JSON artifact from scripts/check_projection_admissibility.py (required for --row after)",
+    )
     args = ap.parse_args()
 
     read = json.load(open(args.read_path))
@@ -713,6 +775,37 @@ def main() -> None:
             "cannot catch it, because the count is taken over the same window "
             "as the read and the two are wrong together. " + hint
         )
+
+    projection_artifact = None
+    projection_span = None
+    projection_body_before = None
+    if args.row == "after":
+        if not args.projection_admissibility:
+            fail(
+                "--row after requires --projection-admissibility; a window with no "
+                "queue-instrument evidence cannot be recorded"
+            )
+        if not os.path.exists(args.projection_admissibility):
+            fail(
+                "no projection-admissibility artifact at "
+                f"{args.projection_admissibility}"
+            )
+        projection_artifact = json.load(open(args.projection_admissibility))
+        validate_projection_admissibility(projection_artifact, eff_from, eff_to)
+        projection_span = projection_admissibility_span(doc)
+        projection_body_before = projection_span.group("body")
+        if not is_pending(projection_body_before):
+            fail("the projection-admissibility block is not the PENDING placeholder")
+        projection_text = json.dumps(projection_artifact, indent=2, ensure_ascii=False)
+        doc = (
+            doc[: projection_span.start()]
+            + "```json\n"
+            + projection_text
+            + "\n```"
+            + doc[projection_span.end() :]
+        )
+    elif args.projection_admissibility:
+        fail("--projection-admissibility is only valid with --row after")
 
     # The block's own bucket count IS enforced here -- but AFTER the window
     # check, so a read that is both the wrong window AND a different length
@@ -973,6 +1066,15 @@ def main() -> None:
     if other_body_now != other_body_before:
         fail(f"the '{other_name}' block was modified — only the filled row's block may change")
 
+    if args.row == "after":
+        written_projection = projection_admissibility_span(written)
+        try:
+            written_projection_artifact = json.loads(written_projection.group("body"))
+        except Exception as exc:  # noqa: BLE001
+            fail(f"the written projection-admissibility block is invalid JSON: {exc}")
+        if written_projection_artifact != projection_artifact:
+            fail("the written projection-admissibility block does not match its source artifact")
+
     open(args.out_path, "w", encoding="utf-8").write(written)
 
     print(
@@ -1004,6 +1106,16 @@ def main() -> None:
                 "series_objects_written": len(parsed),
                 "series_block_untouched": other_name,
                 "series_block_verified": True,
+                "projection_admissibility": (
+                    {
+                        "path": args.projection_admissibility,
+                        "admissible": projection_artifact.get("admissible"),
+                        "completed_run_count": projection_artifact.get("completedRunCount"),
+                        "omission_count_total": projection_artifact.get("omissionCountTotal"),
+                    }
+                    if projection_artifact is not None
+                    else None
+                ),
             },
             indent=2,
         )
