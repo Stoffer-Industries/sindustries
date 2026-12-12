@@ -2691,6 +2691,27 @@ class GoldenClassificationTest(unittest.TestCase):
             self.assertEqual([row["event"] for row in rows], ["start", "complete"])
             self.assertEqual(oct(ledger.stat().st_mode & 0o777), "0o600")
 
+    def test_projection_ledger_refuses_the_live_path_from_a_test_run(self):
+        """A test run must never write to the shared, live projection ledger."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = pathlib.Path(tmp) / "live-projection.jsonl"
+            with patch.dict(
+                os.environ,
+                {"TASKS_QUEUE_PROJECTION": "1"},
+                clear=False,
+            ):
+                os.environ.pop(agent_task_queue.PROJECTION_LEDGER_ENV, None)
+                with patch.object(agent_task_queue, "DEFAULT_PROJECTION_LEDGER", live):
+                    with self.assertRaises(RuntimeError) as caught:
+                        agent_task_queue._append_projection_ledger(
+                            {"event": "start", "runId": "run-live", "agent": "Rowan"}
+                        )
+            self.assertIn(agent_task_queue.PROJECTION_LEDGER_ENV, str(caught.exception))
+            self.assertFalse(live.exists())
+
+    def test_a_test_run_is_detected_as_a_test_context(self):
+        self.assertTrue(agent_task_queue._in_test_context())
+
     def test_projection_hydration_is_off_by_default(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TASKS_QUEUE_PROJECTION", None)

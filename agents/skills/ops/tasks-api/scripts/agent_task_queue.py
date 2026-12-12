@@ -692,6 +692,29 @@ def _projection_ledger_path() -> pathlib.Path:
     return pathlib.Path(configured).expanduser() if configured else DEFAULT_PROJECTION_LEDGER
 
 
+def _in_test_context() -> bool:
+    """Whether this process is a test run that must not touch the live ledger.
+
+    The projection ledger is a shared, append-only evidence file: every lane
+    writes to it and the AC1 measurement reads it. A test that writes there
+    pollutes the very evidence it is meant to test, so a test run may only
+    write to a ledger path it configured itself. The signals are deliberately
+    narrow -- a lane that merely imports unittest is not a test run.
+    """
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return True
+    argv0 = pathlib.Path((sys.argv[0] if sys.argv else "") or ".").name
+    if argv0 in {"pytest", "py.test"} or argv0.startswith("test_"):
+        return True
+    main_module = sys.modules.get("__main__")
+    if getattr(main_module, "__package__", "") == "unittest":
+        return True
+    main_file = getattr(main_module, "__file__", "") or ""
+    if pathlib.Path(main_file).name.startswith("test_"):
+        return True
+    return False
+
+
 def _append_projection_ledger(event: dict[str, Any]) -> None:
     """Append one atomic, pass-local projection audit event.
 
@@ -702,6 +725,11 @@ def _append_projection_ledger(event: dict[str, Any]) -> None:
     if not _projection_enabled():
         return
     path = _projection_ledger_path()
+    if path == DEFAULT_PROJECTION_LEDGER and _in_test_context():
+        raise RuntimeError(
+            "refusing to write the projection ledger to the live path "
+            f"{path} from a test run; point {PROJECTION_LEDGER_ENV} at a temporary file"
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
