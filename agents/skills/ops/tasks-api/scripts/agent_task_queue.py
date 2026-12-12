@@ -212,10 +212,56 @@ GITHUB_PR_URL_RE = re.compile(
 
 
 def _comment_texts(task: dict[str, Any]) -> list[str]:
-    return [
-        str(comment.get("text") or comment.get("body") or "").strip()
-        for comment in task.get("comments") or []
-    ]
+    """The comment texts the classifier reads.
+
+    A detail-hydrated task carries the whole thread. A projection-hydrated
+    task carries the thread's derived facts instead, so the texts are
+    rebuilt from them. The server computes those facts from the same rows,
+    with the same prefixes and the same ordering, that the detail route
+    uses, so both paths select the same markers and the same comments.
+    """
+    if "comments" in task:
+        return [
+            str(comment.get("text") or comment.get("body") or "").strip()
+            for comment in task.get("comments") or []
+        ]
+    return _projection_texts(task)
+
+
+def _projection_texts(projection: dict[str, Any]) -> list[str]:
+    """Rebuild the comment texts the queue reads from a workflow projection.
+
+    The projection replaces the thread with five facts: a boolean for the
+    tech design marker, one for its waiver, one for the delivery evidence,
+    and the text of the latest progress and delivery comments. The marker
+    booleans are the projection's ``EXISTS`` over the same prefixes
+    ``_has_prefix`` reads, and the two comments are the same comments
+    ``_latest_tagged_comment`` would pick from the thread.
+    """
+    texts: list[str] = []
+    if projection.get("hasTechDesign"):
+        texts.append(TECH_DESIGN_TAG)
+    if projection.get("hasTechDesignWaiver"):
+        texts.append(TECH_DESIGN_WAIVER_TAG)
+    delivery = _projection_comment_text(projection.get("latestDeliveryComment"))
+    if delivery:
+        texts.append(delivery)
+    elif projection.get("hasDeliveryMarker"):
+        # Delivery evidence is present but the comment itself is not
+        # readable, so the marker stands in for it: the evidence is there,
+        # the URLs inside it are not.
+        texts.append(DELIVERY_TAGS[0])
+    progress = _projection_comment_text(projection.get("latestProgressComment"))
+    if progress:
+        texts.append(progress)
+    return texts
+
+
+def _projection_comment_text(comment: Any) -> str:
+    """The text of one projection comment, or "" when the projection has none."""
+    if not isinstance(comment, dict):
+        return ""
+    return str(comment.get("text") or comment.get("body") or "").strip()
 
 
 def _has_prefix(texts: list[str], prefixes: tuple[str, ...]) -> bool:
@@ -637,13 +683,50 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
     an empty task is served from the cache instead of being re-read on every
     bucket that touches it -- without the guard, a None detail would defeat
     the cache entirely.
+
+    A lane that opted into the compact workflow projection hydrates from the
+    projection route instead of the detail route; the payload shape the
+    classifier sees is the same either way.
     """
     key = (base.rstrip("/"), str(task_id))
     detail = _TASK_DETAIL_CACHE.get(key)
     if detail is None:
-        detail = tasks_api_client.get_task(task_id, base_url=base) or {}
+        if _projection_enabled():
+            detail = _projected_task(base, task_id)
+        else:
+            detail = tasks_api_client.get_task(task_id, base_url=base) or {}
         _TASK_DETAIL_CACHE[key] = detail
     return detail
+
+
+def _projection_enabled() -> bool:
+    """Whether this lane hydrates through the compact workflow projection.
+
+    Default OFF. A lane opts in by setting ``TASKS_QUEUE_PROJECTION=1`` in
+    its own lane definition, so one lane can flip without touching another
+    (task f597a4a3, rollout step 3).
+    """
+    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() == "1"
+
+
+def _projected_task(base: str, task_id: str) -> dict[str, Any]:
+    """Hydrate one task from the compact workflow projection.
+
+    The projection is the detail route's strict subset with the comment
+    thread replaced by the derived facts the queue reads. When the
+    projection cannot be read this falls back to the detail route, so the
+    lane keeps classifying the task correctly, and it says so on stderr: a
+    silently missing projection would let a lane measure the detail route
+    while the record named the projection.
+    """
+    projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
+    if projection.get("id"):
+        return projection
+    _log(
+        f"projection hydration unavailable for task {task_id}; "
+        "falling back to the detail route"
+    )
+    return tasks_api_client.get_task(task_id, base_url=base) or {}
 
 
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
