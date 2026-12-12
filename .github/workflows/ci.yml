@@ -921,6 +921,24 @@ jobs:
       - name: Run no-absolute-paths lint unit tests
         run: node --test scripts/test/check-no-absolute-paths.test.mjs
 
+      - name: Run unqualified raw relation lint
+        # Task bd3fafe0: `GET /api/v1/feature-task-analytics/weekly` returned
+        # HTTP 500 in production because a raw query named its relation
+        # UNQUALIFIED, so Postgres resolved it through the session
+        # `search_path` ("$user", public) instead of the schema Prisma uses.
+        # The same class shipped twice in one day (e8427ad2, f6131c8e) and
+        # was invisible to every test, because the unit suite mocks the
+        # Prisma client. This lint makes the class detectable instead of
+        # incident-driven. Read-only; the roots are the three platform
+        # services' src trees.
+        run: node scripts/check-no-unqualified-raw-relation.mjs
+
+      - name: Run unqualified raw relation lint unit tests
+        # The detector's own tests pin the rule AND its allow-list, including
+        # the case where it must go red — a detector that cannot fail is not
+        # a detector.
+        run: node --test scripts/test/check-no-unqualified-raw-relation.test.mjs
+
   typecheck-gate-tests:
     # Task 876114be: self-test for scripts/typecheck-gate.mjs, the shared
     # ratcheting compiler-gate tool used by the tasks-api, budget-api and

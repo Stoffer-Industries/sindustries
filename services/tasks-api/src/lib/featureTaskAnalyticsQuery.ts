@@ -1,4 +1,5 @@
 import { Prisma } from '../../generated/prisma/index.js';
+import { qualifiedRelation } from './schemaPreflight.ts';
 
 export async function fetchWeeklyAnalyticsCounts(prismaClient, buckets) {
   if (buckets.length === 0) return [];
@@ -22,7 +23,7 @@ export async function fetchWeeklyAnalyticsCounts(prismaClient, buckets) {
         WHERE e."eventType" = 'gate_failure' AND e."cause" = 'quality'
       ) AS "qualityFailureCount"
     FROM (VALUES ${Prisma.join(values)}) AS b(bucket_index, start_at, end_at)
-    LEFT JOIN "FeatureTaskAnalyticsEvent" e
+    LEFT JOIN ${qualifiedRelation('FeatureTaskAnalyticsEvent')} e
       ON e."occurredAt" >= b.start_at
       AND e."occurredAt" < b.end_at
     GROUP BY b.bucket_index
