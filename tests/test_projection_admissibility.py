@@ -208,6 +208,31 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
             self.assertEqual(ledger.read_text(), body)
             self.assertEqual(list(Path(tmp).glob("*.bak")), [])
 
+    def test_repair_refuses_to_truncate_a_ledger_that_grew(self):
+        """A write that lands mid-repair must survive the repair, not be cut away."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = self.torn_ledger(tmp)
+            original_write_bytes = Path.write_bytes
+            state = {"grown": False}
+
+            def write_backup_then_grow(self, data):
+                original_write_bytes(self, data)
+                if not state["grown"]:
+                    state["grown"] = True
+                    with open(self, "ab") as handle:
+                        handle.write(b'{"event":"complete","runId":"run-late"}\n')
+
+            with patch.object(Path, "write_bytes", write_backup_then_grow):
+                result = checker.repair_torn_ledger(ledger)
+
+            self.assertFalse(result["repaired"])
+            self.assertIn("grew", result["reason"])
+            body = ledger.read_bytes()
+            self.assertIn(b'"runId":"run-late"', body)
+            self.assertIn(self.TORN_FRAGMENT.encode(), body)
+            events, torn = checker.read_ledger(ledger)
+            self.assertIsNotNone(torn)
+
     def test_cli_repair_truncates_the_torn_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = self.torn_ledger(tmp)
