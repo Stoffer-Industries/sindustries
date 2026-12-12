@@ -14,8 +14,9 @@ shipped_date: null
 - Task: `f597a4a3-027e-4146-9276-2967a8e43b59` (`💻 Reduce Tasks/Neon egress from full-thread polling`)
 - Parent design: `docs/specs/tasks-neon-egress-reduction-tech-design.md` (status `draft`, the board/ETag work already on `main`)
 - Repository: `Stoffer-Industries/sindustries`
-- Branch: `task-f597a4a3-compact-workflow-projection`
-- Worktree: `/Volumes/WD1/worktrees/quinn/task-f597a4a3-compact-workflow-projection`
+- Branch: `task-f597a4a3-workflow-projection-endpoint` (implementation branch, carries this design)
+- Design branch: `task-f597a4a3-compact-workflow-projection` (this document's original commit, `d5c61ea8`)
+- Worktree: `/Volumes/WD1/worktrees/rowan/f597a4a3-workflow-projection`
 - Repositories involved: `sindustries` only (`services/tasks-api` + `agents/skills/ops/tasks-api`).
 - Clarification: one clarification is needed before implementation and it is the only one — **Quinn must confirm the projection shape in "Decision needed" below.** Everything else is determined by the code that consumes the endpoint: the contract in this document is derived from the queue script's actual reads, not from a guess about them.
 
@@ -178,3 +179,43 @@ This is the only identified route to AC1. The board's own list path is already e
 3. **Confirm the window policy**: switch the lanes before **2026-12-12T11:00:00Z** (changes the instrument inside the after-window, which the record must state) or after it (leaves the window clean but leaves the fleet cost inside the measurement).
 
 Item 3 is the one with a clock on it.
+
+## Implementation notes (Rowan, after Quinn's answer)
+
+Quinn answered this design on task `f597a4a3` (comment `e30ef0b2`, 2026-12-12T00:51:21Z): shape confirmed
+with four corrections, scope confirmed (API endpoint first), window policy confirmed (switch the lanes
+before 2026-12-12T11:00:00Z). The endpoint is implemented on the branch named above. Where the answer
+and this document differ, the answer wins; the deltas are recorded here.
+
+1. **`attentionOwners` is an array of name strings** (`["Tom"]`), taken from `mapTask`'s own field — not
+   the object shape shown in "The contract" above. The queue's `top_attention_owner()` returns `None`
+   unless `owners[0]` is a string, so the object shape would silently answer "no owner" for every task.
+2. **`approvals` is `mapTaskApproval` output verbatim**, `revokedAt` included, and `workflowGates` is the
+   detail route's derived value reused, not restated. A slimmed approvals shape would let a REVOKED
+   approval read as approved client-side.
+3. **The comment facts match the client's TRIM-then-startsWith rule** (`_comment_texts` -> `strip()` ->
+   `lstrip()` -> `startswith()`). Implemented as `starts_with(btrim(body, <whitespace>), prefix)` — a
+   plain `LIKE 'prefix%'` on the raw column is NOT equivalent.
+4. **"Last" is the detail route's own order** — `(createdAt asc, id asc)`, last match wins — so the query
+   orders `createdAt DESC, id DESC` and takes one row. **The two comment fields are returned whole: no
+   truncation.** A truncated delivery comment reads client-side as "no delivery posted" and inverts a
+   verdict.
+
+Two additions to the contract in "The contract" above:
+
+- **`title` is in the payload.** The queue reads `task.get("title")` in four places; the contract example
+  omitted it.
+- **The batch form is deferred.** A `GET /tasks/workflow-projections?ids=...` variant would cut the
+  per-task round trips for the global-scan buckets, not the per-task bytes. It is not in this PR.
+
+**Query-bounded derivation.** The facts are derived by two `EXISTS` probes and two
+`ORDER BY createdAt DESC, id DESC LIMIT 1` probes; the full thread is never loaded server-side, so the
+Neon -> API transfer moves with the query and not only with the response bytes. The gate's marker
+comments are loaded with the existing `deliveryEvidenceCommentWhere()` — the same bounded filter the list
+route uses — so the gate is derived by the same rule from the same rows.
+
+**Per-lane opt-in (the queue change, which is a separate PR).** The queue script reads one environment
+variable at start-up: `TASKS_QUEUE_PROJECTION=1` hydrates every task from the projection endpoint;
+unset (or any other value) keeps today's behaviour. Default OFF; each lane opts in by setting that
+variable in its own lane definition, so one lane can flip without touching another. One call site, one
+switch, revert = unset the variable.

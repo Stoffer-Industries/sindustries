@@ -1,0 +1,367 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { authedRequest } from './helpers/auth';
+
+// Task f597a4a3, slice 2 — contract tests for
+// `GET /api/v1/tasks/:id/workflow-projection`.
+//
+// The four parity rules these tests exist to hold (Quinn, task comment
+// e30ef0b2):
+//
+//   1. `attentionOwners` is an array of NAME STRINGS.
+//   2. `approvals` is `mapTaskApproval` output verbatim, `revokedAt` included.
+//   3. The comment facts match the client's TRIM-then-startsWith rule.
+//   4. "Last" is the detail route's own order, and the two comment fields
+//      are never truncated.
+
+const prismaMock = {
+  task: {
+    findMany: vi.fn(),
+    findFirst: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn()
+  },
+  taskDependency: {
+    findFirst: vi.fn(),
+    deleteMany: vi.fn(),
+    createMany: vi.fn()
+  },
+  taskComment: {
+    findMany: vi.fn(),
+    findFirst: vi.fn(),
+    create: vi.fn()
+  },
+  taskApproval: {
+    findUnique: vi.fn(),
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn()
+  },
+  taskTag: {
+    deleteMany: vi.fn(),
+    createMany: vi.fn()
+  },
+  tag: {
+    findMany: vi.fn(),
+    upsert: vi.fn()
+  },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
+  taskListRevision: { findUnique: vi.fn() },
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn()
+};
+
+vi.mock('../src/lib/prisma.ts', () => ({
+  prisma: prismaMock
+}));
+
+const { createApp } = await import('../src/app.ts');
+const { commentStartsWithPrefix } = await import('../src/routes/tasks/_workflowProjection.ts');
+
+const TASK_ID = '11111111-1111-1111-1111-111111111111';
+const OTHER_ID = '33333333-3333-3333-3333-333333333333';
+
+const DELIVERY_EVIDENCE_MARKERS = [
+  '[lobster-state]',
+  '[implementer-prs]',
+  '[rowan-prs]',
+  '[feature-task-progress-checklist]',
+  '[code-task-progress-checklist]',
+  '[feature-task-blocked]',
+  '[code-task-blocked]',
+  '[qa-agent-blocked]',
+  '[qa-agent-deferred]'
+];
+
+function comment(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '22222222-2222-2222-2222-222222222222',
+    taskId: TASK_ID,
+    author: 'Quinn',
+    body: '[tech-design] a design',
+    createdAt: new Date('2026-12-10T00:00:00.000Z'),
+    updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    ...overrides
+  };
+}
+
+function approval(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '44444444-4444-4444-4444-444444444444',
+    taskId: TASK_ID,
+    type: 'accepted',
+    owner: 'Tom',
+    state: 'approved',
+    approvedAt: new Date('2026-12-10T00:00:00.000Z'),
+    revokedAt: new Date('2026-12-11T00:00:00.000Z'),
+    note: null,
+    verifiedPrNumber: null,
+    verifiedPrHeadSha: null,
+    verifiedAcSectionDigest: null,
+    createdAt: new Date('2026-12-10T00:00:00.000Z'),
+    updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    ...overrides
+  };
+}
+
+function task(overrides: Record<string, unknown> = {}) {
+  return {
+    id: TASK_ID,
+    title: 'Reduce Tasks/Neon egress',
+    description: 'a description',
+    status: 'doing',
+    statusChangedAt: new Date('2026-12-10T00:00:00.000Z'),
+    priority: 'urgent',
+    dueAt: null,
+    completedAt: null,
+    assignee: 'Rowan',
+    archivedAt: null,
+    blocked: false,
+    specChecksum: null,
+    taskType: 'code',
+    workflowHandoffRoleId: null,
+    workflowHandoffGate: null,
+    workflowHandoffReason: null,
+    createdAt: new Date('2026-12-10T00:00:00.000Z'),
+    updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    tags: [],
+    dependencies: [],
+    comments: [],
+    approvals: [],
+    attentionOwners: [],
+    ...overrides
+  };
+}
+
+/** Emulate `deliveryEvidenceCommentWhere()` — the list route's bounded filter. */
+function markerComments(comments: ReturnType<typeof comment>[]) {
+  return comments.filter((row) =>
+    DELIVERY_EVIDENCE_MARKERS.some((marker) => String(row.body).includes(marker))
+  );
+}
+
+function factsRow(overrides: Record<string, unknown> = {}) {
+  return {
+    hasTechDesign: false,
+    hasTechDesignWaiver: false,
+    deliveryId: null,
+    deliveryBody: null,
+    deliveryAuthor: null,
+    deliveryCreatedAt: null,
+    deliveryUpdatedAt: null,
+    progressId: null,
+    progressBody: null,
+    progressAuthor: null,
+    progressCreatedAt: null,
+    progressUpdatedAt: null,
+    ...overrides
+  };
+}
+
+describe('workflow projection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+    prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+  });
+
+  it('404s for a task that does not exist', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(null);
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${OTHER_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it('400s for a malformed task id', async () => {
+    const response = await authedRequest(createApp()).get('/api/v1/tasks/not-a-uuid/workflow-projection');
+    expect(response.status).toBe(400);
+  });
+
+  it('returns attentionOwners as name strings, not objects (rule 1)', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(
+      task({
+        attentionOwners: [
+          {
+            id: '55555555-5555-5555-5555-555555555555',
+            taskId: TASK_ID,
+            owner: 'Tom',
+            addedBy: 'Quinn',
+            note: null,
+            position: 0,
+            createdAt: new Date('2026-12-10T00:00:00.000Z')
+          }
+        ]
+      })
+    );
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    expect(response.body.data.attentionOwners).toEqual(['Tom']);
+    for (const owner of response.body.data.attentionOwners) {
+      expect(typeof owner).toBe('string');
+    }
+  });
+
+  it('returns approvals verbatim, revokedAt included (rule 2)', async () => {
+    const row = approval();
+    prismaMock.task.findFirst.mockResolvedValue(task({ approvals: [row] }));
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    const projected = response.body.data.approvals[0];
+    expect(projected.revokedAt).toBe(row.revokedAt.toISOString());
+    expect(projected.state).toBe('approved');
+    // A revoked approval must not be able to read as "not revoked".
+    expect('revokedAt' in projected).toBe(true);
+  });
+
+  it('derives the same workflowGates as the detail route (rule: gate parity)', async () => {
+    const comments = [
+      comment({
+        id: 'c0000001-0000-0000-0000-000000000001',
+        body: '[lobster-state]\n```json\n{"failureFingerprint":"abc123"}\n```',
+        createdAt: new Date('2026-12-10T01:00:00.000Z')
+      }),
+      comment({
+        id: 'c0000002-0000-0000-0000-000000000002',
+        body: '[code-task-progress-checklist] - not done',
+        createdAt: new Date('2026-12-10T02:00:00.000Z')
+      }),
+      comment({
+        id: 'c0000003-0000-0000-0000-000000000003',
+        body: 'unrelated chatter, no marker here',
+        createdAt: new Date('2026-12-10T03:00:00.000Z')
+      })
+    ];
+    // The detail route loads the WHOLE thread; the projection loads only the
+    // marker comments. The gates must come out identical.
+    prismaMock.task.findFirst
+      .mockResolvedValueOnce(task({ comments }))
+      .mockResolvedValueOnce(task({ comments: markerComments(comments) }));
+
+    const app = createApp();
+    const detail = await authedRequest(app).get(`/api/v1/tasks/${TASK_ID}`);
+    const projection = await authedRequest(app).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(detail.status).toBe(200);
+    expect(projection.status).toBe(200);
+    expect(projection.body.data.workflowGates).toEqual(detail.body.data.workflowGates);
+    expect(projection.body.data.approvals).toEqual(detail.body.data.approvals);
+    expect(projection.body.data.attentionOwners).toEqual(detail.body.data.attentionOwners);
+  });
+
+  it('exposes the comment facts in place of the thread', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    prismaMock.$queryRaw.mockResolvedValue([
+      factsRow({
+        hasTechDesign: true,
+        hasTechDesignWaiver: false,
+        deliveryId: 'c0000009-0000-0000-0000-000000000009',
+        deliveryBody: '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1202',
+        deliveryAuthor: 'Rowan',
+        deliveryCreatedAt: new Date('2026-12-11T00:00:00.000Z'),
+        deliveryUpdatedAt: new Date('2026-12-11T00:00:00.000Z'),
+        progressId: 'c0000008-0000-0000-0000-000000000008',
+        progressBody: '[code-task-progress-checklist] AC1 done',
+        progressAuthor: 'Rowan',
+        progressCreatedAt: new Date('2026-12-11T01:00:00.000Z'),
+        progressUpdatedAt: new Date('2026-12-11T01:00:00.000Z')
+      })
+    ]);
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    const data = response.body.data;
+    expect(data.hasTechDesign).toBe(true);
+    expect(data.hasTechDesignWaiver).toBe(false);
+    expect(data.hasDeliveryMarker).toBe(true);
+    expect(data.latestDeliveryComment.text).toContain('/pull/1202');
+    expect(data.latestProgressComment.text).toContain('AC1 done');
+    // The thread itself never crosses the wire.
+    expect(data.comments).toBeUndefined();
+  });
+
+  it('reports no delivery marker when there is no delivery comment', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    const data = response.body.data;
+    expect(data.hasTechDesign).toBe(false);
+    expect(data.hasTechDesignWaiver).toBe(false);
+    expect(data.hasDeliveryMarker).toBe(false);
+    expect(data.latestDeliveryComment).toBeNull();
+    expect(data.latestProgressComment).toBeNull();
+  });
+
+  it('matches the client trim-then-startsWith rule (rule 3)', () => {
+    // Merely CONTAINING the marker must not match.
+    expect(commentStartsWithPrefix('please see [tech-design] above', '[tech-design]')).toBe(false);
+    // Starting with whitespace then the marker MUST match — the client's
+    // `_comment_texts` strips before matching.
+    expect(commentStartsWithPrefix('  \n\t[tech-design] a design', '[tech-design]')).toBe(true);
+    expect(commentStartsWithPrefix('[tech-design] a design', '[tech-design]')).toBe(true);
+    // A different marker must not match.
+    expect(commentStartsWithPrefix('[tech-design-not-required] waived', '[tech-design]')).toBe(false);
+  });
+
+  it('derives the facts with a trim-then-startsWith SQL predicate', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    await authedRequest(createApp()).get(`/api/v1/tasks/${TASK_ID}/workflow-projection`);
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+    const query = prismaMock.$queryRaw.mock.calls[0][0];
+    const sql = String(query.sql ?? query.text ?? '');
+    expect(sql).toContain('starts_with(btrim(c."body"');
+    expect(sql).toContain('ORDER BY c."createdAt" DESC, c."id" DESC');
+    expect(sql).toContain('LIMIT 1');
+    // The booleans are EXISTS probes, not a thread load.
+    expect(sql).toContain('EXISTS (');
+    const values = (query.values ?? []).map((value) => String(value));
+    for (const prefix of [
+      '[tech-design]',
+      '[tech-design-not-required]',
+      '[implementer-prs]',
+      '[rowan-prs]',
+      '[feature-task-progress-checklist]',
+      '[code-task-progress-checklist]'
+    ]) {
+      expect(values).toContain(prefix);
+    }
+  });
+
+  it('keeps the payload small even for a long thread (size test)', async () => {
+    const comments = Array.from({ length: 500 }, (_, index) =>
+      comment({
+        id: `c${String(index).padStart(8, '0')}-0000-0000-0000-000000000000`,
+        body: `[implementer-prs] https://example.invalid/pr/${index}`,
+        createdAt: new Date('2026-12-10T00:00:00.000Z')
+      })
+    );
+    prismaMock.task.findFirst.mockResolvedValue(task({ comments }));
+    prismaMock.$queryRaw.mockResolvedValue([
+      factsRow({
+        hasTechDesign: true,
+        deliveryId: comments[499].id,
+        deliveryBody: comments[499].body,
+        deliveryAuthor: 'Rowan',
+        deliveryCreatedAt: comments[499].createdAt,
+        deliveryUpdatedAt: comments[499].updatedAt,
+        progressId: comments[498].id,
+        progressBody: comments[498].body,
+        progressAuthor: 'Rowan',
+        progressCreatedAt: comments[498].createdAt,
+        progressUpdatedAt: comments[498].updatedAt
+      })
+    ]);
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(response.body.data).length).toBeLessThan(16 * 1024);
+  });
+});
