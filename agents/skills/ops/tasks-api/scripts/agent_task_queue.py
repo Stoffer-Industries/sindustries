@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 import time
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 # Bootstrap `agents.lib` so `from agents.lib import safe_run` works under plain
@@ -677,6 +679,34 @@ def reset_task_detail_cache() -> None:
 def _record_task_projection_omission(task_id: str) -> None:
     """Record one task omitted because its compact projection was unreadable."""
     _TASK_PROJECTION_OMITTED_IDS.add(str(task_id))
+
+
+PROJECTION_LEDGER_ENV = "TASKS_QUEUE_PROJECTION_LEDGER"
+DEFAULT_PROJECTION_LEDGER = pathlib.Path.home() / ".openclaw" / "state" / "task-projection-runs.jsonl"
+
+
+def _projection_ledger_path() -> pathlib.Path:
+    configured = (os.getenv(PROJECTION_LEDGER_ENV) or "").strip()
+    return pathlib.Path(configured).expanduser() if configured else DEFAULT_PROJECTION_LEDGER
+
+
+def _append_projection_ledger(event: dict[str, Any]) -> None:
+    """Append one atomic, pass-local projection audit event.
+
+    A start without a matching completion is evidence that the queue died
+    mid-pass. The AC1 admissibility checker treats that hour as invalid rather
+    than letting a partial, artificially cheap pass flatter the egress result.
+    """
+    if not _projection_enabled():
+        return
+    path = _projection_ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
 
 
 def _task_detail(base: str, task_id: str) -> dict[str, Any]:
@@ -1595,6 +1625,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    projection_run_id = str(uuid.uuid4())
+    projection_started_at = datetime.now(timezone.utc)
+    _append_projection_ledger({
+        "event": "start",
+        "runId": projection_run_id,
+        "agent": args.assignee,
+        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
+    })
     global _VERBOSE, _GH_API_CALL_COUNT
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
@@ -1673,6 +1711,15 @@ def main() -> None:
             "reason": "projection-hydration-omitted",
             "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
         }
+    _append_projection_ledger({
+        "event": "complete",
+        "runId": projection_run_id,
+        "agent": args.assignee,
+        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
+        "completedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
+        "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
+    })
     # Report which repositories were projected, and how each one fared. An
     # empty PR collection is only meaningful next to this: "no PRs" and "that
     # repo failed to project" are different states, and only one of them is

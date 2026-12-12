@@ -2,10 +2,12 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -2662,6 +2664,32 @@ class GoldenClassificationTest(unittest.TestCase):
             for detail_task in golden_corpus()
         }
         self.assertGreaterEqual(len(seen), 4)
+
+    def test_projection_ledger_appends_atomic_json_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = pathlib.Path(tmp) / "projection.jsonl"
+            with patch.dict(
+                os.environ,
+                {
+                    "TASKS_QUEUE_PROJECTION": "1",
+                    agent_task_queue.PROJECTION_LEDGER_ENV: str(ledger),
+                },
+                clear=False,
+            ):
+                agent_task_queue._append_projection_ledger(
+                    {"event": "start", "runId": "run-1", "agent": "Rowan"}
+                )
+                agent_task_queue._append_projection_ledger(
+                    {
+                        "event": "complete",
+                        "runId": "run-1",
+                        "agent": "Rowan",
+                        "omissionCount": 0,
+                    }
+                )
+            rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+            self.assertEqual([row["event"] for row in rows], ["start", "complete"])
+            self.assertEqual(oct(ledger.stat().st_mode & 0o777), "0o600")
 
     def test_projection_hydration_is_off_by_default(self):
         with patch.dict(os.environ, {}, clear=False):
