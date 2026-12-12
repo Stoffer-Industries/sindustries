@@ -2,6 +2,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -73,7 +74,7 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
             ledger = Path(tmp) / "ledger.jsonl"
             ledger.write_text("\n".join(json.dumps(row) for row in self.events(omit_hour=1)) + "\n")
             out = Path(tmp) / "artifact.json"
-            with unittest.mock.patch(
+            with patch(
                 "sys.argv",
                 [
                     str(MODULE_PATH),
@@ -85,6 +86,44 @@ class ProjectionAdmissibilityTest(unittest.TestCase):
             ):
                 self.assertEqual(checker.main(), 1)
             self.assertFalse(json.loads(out.read_text())["admissible"])
+
+
+FILL_PATH = Path(__file__).parents[1] / "scripts" / "fill_record.py"
+FILL_SPEC = importlib.util.spec_from_file_location("fill_record_projection_test", FILL_PATH)
+fill_record = importlib.util.module_from_spec(FILL_SPEC)
+assert FILL_SPEC.loader is not None
+FILL_SPEC.loader.exec_module(fill_record)
+
+
+class FillRecordProjectionAdmissibilityTest(unittest.TestCase):
+    start = datetime(2026, 12, 12, 11, tzinfo=timezone.utc)
+    end = start + timedelta(hours=24)
+
+    def clean_artifact(self):
+        return checker.build_artifact(
+            ProjectionAdmissibilityTest().events(), self.start, self.end
+        )
+
+    def test_clean_artifact_is_accepted(self):
+        artifact = self.clean_artifact()
+        hours = fill_record.validate_projection_admissibility(
+            artifact, checker.fmt_ts(self.start), checker.fmt_ts(self.end)
+        )
+        self.assertEqual(len(hours), 24)
+
+    def test_nonzero_artifact_is_refused(self):
+        artifact = checker.build_artifact(
+            ProjectionAdmissibilityTest().events(omit_hour=4), self.start, self.end
+        )
+        with self.assertRaises(SystemExit):
+            fill_record.validate_projection_admissibility(
+                artifact, checker.fmt_ts(self.start), checker.fmt_ts(self.end)
+            )
+
+    def test_record_contains_pending_projection_block(self):
+        doc = (Path(__file__).parents[1] / "docs" / "ops" / "tasks-neon-egress-measurement.md").read_text()
+        span = fill_record.projection_admissibility_span(doc)
+        self.assertTrue(fill_record.is_pending(span.group("body")))
 
 
 if __name__ == "__main__":
