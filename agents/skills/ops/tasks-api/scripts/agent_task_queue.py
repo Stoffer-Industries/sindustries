@@ -665,11 +665,18 @@ def build_queue(
 # data across passes. Within a pass each task resource is read once and
 # reused. Task ``f597a4a3`` tracks the production Neon egress this causes.
 _TASK_DETAIL_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_TASK_PROJECTION_OMITTED_IDS: set[str] = set()
 
 
 def reset_task_detail_cache() -> None:
-    """Drop every memoised task detail (start of a pass, or between tests)."""
+    """Drop pass-local task details and projection omission evidence."""
     _TASK_DETAIL_CACHE.clear()
+    _TASK_PROJECTION_OMITTED_IDS.clear()
+
+
+def _record_task_projection_omission(task_id: str) -> None:
+    """Record one task omitted because its compact projection was unreadable."""
+    _TASK_PROJECTION_OMITTED_IDS.add(str(task_id))
 
 
 def _task_detail(base: str, task_id: str) -> dict[str, Any]:
@@ -723,9 +730,11 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
         projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
         if projection.get("id"):
             return projection
+        _record_task_projection_omission(task_id)
         _log(f"projection hydration unavailable for task {task_id}; omitting it")
         return {}
     except Exception as error:
+        _record_task_projection_omission(task_id)
         _log(
             f"projection hydration failed for task {task_id}; omitting it: "
             f"{type(error).__name__}: {error}"
@@ -1658,6 +1667,12 @@ def main() -> None:
     # PRs" — see infra/runbooks/agent-github-identity-profile-unprovisioned.md.
     if _PR_HYDRATION_DEGRADE_REASON is not None:
         queue["prHydrationDegraded"] = _PR_HYDRATION_DEGRADE_REASON
+    queue["taskProjectionOmissionCount"] = len(_TASK_PROJECTION_OMITTED_IDS)
+    if _TASK_PROJECTION_OMITTED_IDS:
+        queue["taskProjectionDegraded"] = {
+            "reason": "projection-hydration-omitted",
+            "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
+        }
     # Report which repositories were projected, and how each one fared. An
     # empty PR collection is only meaningful next to this: "no PRs" and "that
     # repo failed to project" are different states, and only one of them is

@@ -1616,6 +1616,7 @@ class IdentityDegradeTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         agent_task_queue._PR_HYDRATION_DEGRADE_REASON = None
+        agent_task_queue.reset_task_detail_cache()
 
     @staticmethod
     def _patched_main(fetch_github_prs_side_effect=None):
@@ -1815,6 +1816,35 @@ class IdentityDegradeTest(unittest.TestCase):
             agent_task_queue.main()
             queue = agent_task_queue.build_work_queue.return_value
             self.assertNotIn("prHydrationDegraded", queue)
+
+    def test_main_emits_zero_projection_omissions_when_healthy(self):
+        with self._patched_main():
+            agent_task_queue.main()
+            queue = agent_task_queue.build_work_queue.return_value
+            self.assertEqual(queue["taskProjectionOmissionCount"], 0)
+            self.assertNotIn("taskProjectionDegraded", queue)
+
+    def test_main_emits_projection_omission_count_and_ids(self):
+        def _omit_two(_assignee):
+            agent_task_queue._record_task_projection_omission("task-b")
+            agent_task_queue._record_task_projection_omission("task-a")
+            agent_task_queue._record_task_projection_omission("task-b")
+            return []
+
+        with self._patched_main():
+            with patch.object(
+                agent_task_queue, "fetch_agent_tasks", side_effect=_omit_two
+            ):
+                agent_task_queue.main()
+            queue = agent_task_queue.build_work_queue.return_value
+            self.assertEqual(queue["taskProjectionOmissionCount"], 2)
+            self.assertEqual(
+                queue["taskProjectionDegraded"],
+                {
+                    "reason": "projection-hydration-omitted",
+                    "omittedTaskIds": ["task-a", "task-b"],
+                },
+            )
 
     def test_main_exposes_credential_source_and_reason_in_the_envelope(self):
         """AC4: the envelope must say which credential was used, and why not.
@@ -2658,6 +2688,7 @@ class GoldenClassificationTest(unittest.TestCase):
                 hydrated = agent_task_queue._task_detail(base, "abc")
 
         self.assertEqual(hydrated, {})
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
         get_task.assert_not_called()
 
     def test_projected_task_omits_any_projection_failure(self):
@@ -2678,4 +2709,5 @@ class GoldenClassificationTest(unittest.TestCase):
                         hydrated = agent_task_queue._task_detail(base, "abc")
 
                 self.assertEqual(hydrated, {})
+                self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
                 get_task.assert_not_called()
