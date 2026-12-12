@@ -668,12 +668,14 @@ def build_queue(
 # reused. Task ``f597a4a3`` tracks the production Neon egress this causes.
 _TASK_DETAIL_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _TASK_PROJECTION_OMITTED_IDS: set[str] = set()
+_TASK_PROJECTION_HYDRATED_IDS: set[str] = set()
 
 
 def reset_task_detail_cache() -> None:
     """Drop pass-local task details and projection omission evidence."""
     _TASK_DETAIL_CACHE.clear()
     _TASK_PROJECTION_OMITTED_IDS.clear()
+    _TASK_PROJECTION_HYDRATED_IDS.clear()
 
 
 def _record_task_projection_omission(task_id: str) -> None:
@@ -759,6 +761,7 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
     try:
         projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
         if projection.get("id"):
+            _TASK_PROJECTION_HYDRATED_IDS.add(str(projection["id"]))
             return projection
         _record_task_projection_omission(task_id)
         _log(f"projection hydration unavailable for task {task_id}; omitting it")
@@ -1717,6 +1720,7 @@ def main() -> None:
         "agent": args.assignee,
         "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
         "completedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "hydratedTaskCount": len(_TASK_PROJECTION_HYDRATED_IDS),
         "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
         "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
     })

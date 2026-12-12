@@ -296,6 +296,18 @@ def validate_projection_admissibility(artifact: dict, window_from: str, window_t
             )
         if not isinstance(hour.get("completedRuns"), int) or hour["completedRuns"] < 1:
             fail(f"projection-admissibility hour {index} has no completed queue pass")
+        if not isinstance(hour.get("nonVacuousRuns"), int) or hour["nonVacuousRuns"] < 1:
+            fail(
+                f"projection-admissibility hour {index} has no completed projection "
+                "pass with a non-zero hydrated task count"
+            )
+        if (
+            not isinstance(hour.get("maxHydratedTaskCount"), int)
+            or hour["maxHydratedTaskCount"] < 1
+        ):
+            fail(
+                f"projection-admissibility hour {index} has no positive hydrated task count"
+            )
     return hours
 
 
