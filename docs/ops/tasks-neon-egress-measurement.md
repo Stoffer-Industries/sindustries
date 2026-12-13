@@ -12,11 +12,19 @@ This document is the measurement record. It has two halves: a deterministic lab 
 
 | Source | Window | Value | Notes |
 | --- | --- | --- | --- |
-| Production Neon consumption (Lox) | 2026-12-01 → 2027-01-01 | `5.53 GB` | Dominated by the visible Tasks board polling the full task list every 3 seconds. Staging and recovery-cutover traffic were negligible. |
-| Extrapolated run rate (Lox) | same window | `~21.6 GB/month` | The figure the task quotes. |
+| Production Neon consumption (Lox) | launch billing period `2026-12-08T17:59:50Z` → read hour `2026-12-10T17:00:00Z` (**2.000 d**) | `5 531 371 392 B` (`5.53 GB`) | Dominated by the visible Tasks board polling the full task list every 3 seconds. Staging and recovery-cutover traffic were negligible. |
+| Extrapolated run rate (Lox) | same period | `83.0 GB/month` (`2.766 GB/day`) | The defensible rate. The task description quotes `~21.6 GB/month`; that is these **same bytes over 7.68 d** — see the correction below. |
 | Design-time read of Neon consumption | 2026-12-09 (design pass) | `data_transfer_bytes = 1_677_477_162` | A point-in-time corroboration only. Its exact billing window is not recorded, so it is **not** used as the before/after result. |
 
 The production baseline above is the number the candidate has to beat. The lab comparison below is what proves the *shape* of the win; the production windows are what prove it on the real traffic mix.
+
+**Correction — the scope label and the run rate (2026-12-14).** Both were wrong; the bytes were not. This is the same measurement with the right scope and the right divisor.
+
+- **Scope.** The figure is the **branch counter** (`GET /v2/projects/odd-breeze-32823209/branches/{branch_id}` → `data_transfer_bytes`), whose scope at the read was the launch plan's **billing period** (`period_start 2026-12-08T17:59:50Z`) — **not** a "2026-12-01 → 2027-01-01" window. The counter reached 5 531 371 392 B in the hour starting `2026-12-10T17:00:00Z`, exactly **48.00 h** after period start (at 48 h it stood at 5 532 668 032 B; the 1 266 640 B difference sits inside one hour's bucket). The measured period is therefore **2.000 d**.
+- **Rate.** `5.53 GB ÷ 2.000 d = 2.766 GB/day = 83.0 GB/month`. The retired `~21.6 GB/month` is these **same bytes over 7.68 d** (`5.53 × 30 / 7.68`) — a wrong divisor, not a different measurement.
+- **The baseline and the before row now agree.** The before row (`2026-12-10T08:00:00Z` → `2026-12-11T08:00:00Z`) is `3 093 050 220 B / 24 h = 3.093 GB/day = 92.79 GB/month` — **1.118×** this baseline, **inside** this record's own band for comparable 24-hour totals (**−25.6 % / +29.5 %**, §3.1). Before this correction the two figures differed by **4.3×**, and that gap was this divisor error, not a property of the traffic.
+- **What this does not change.** AC1's ceiling is **5.00 GB/month** — an absolute figure, not a multiple of the baseline. Every measured decomposition of the two reads is over it (shared 20 h **21.440 GB/mo = 4.288×**, the `15:00Z`-close after-window **24.855 GB/mo = 4.971×**, the `11:00Z`-close after-window **19.523 GB/mo = 3.905×**; §3.4), so **AC1 still fails on either window: this correction moves the baseline, not the verdict.** The reduction figures are unchanged and are **conservative** — measured against this baseline they are larger, not smaller.
+- **Provenance.** Lox's original artefacts (the branch counter, the recovered `read_at`, the per-day series) delivered 2026-12-13; Quinn's derivation and her withdrawal of the 4.3× reading are on `f597a4a3` (comment `6e2673a1`, 2026-12-13T16:21:54Z). The scope label and the rate are corrected here because the record's owner makes them.
 
 ## 2. Deterministic lab comparison (repeatable)
 
