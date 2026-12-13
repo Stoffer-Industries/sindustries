@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "pretest:integration": "prisma generate",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration": "vitest run --config vitest.integration.config.ts --no-file-parallelism",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
     "prisma:migrate:dev": "prisma migrate dev",
@@ -20,7 +20,8 @@
     "prisma:validate": "prisma validate",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:gate": "node ../../scripts/typecheck-gate.mjs --service tasks-api",
-    "typecheck:baseline": "node ../../scripts/typecheck-gate.mjs --service tasks-api --write-baseline"
+    "typecheck:baseline": "node ../../scripts/typecheck-gate.mjs --service tasks-api --write-baseline",
+    "measure:list-egress": "tsx scripts/measure-list-egress.mjs"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

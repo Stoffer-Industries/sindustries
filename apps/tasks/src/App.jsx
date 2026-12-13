@@ -160,10 +160,13 @@ export function App() {
     updateTask: patchTaskRequest,
     archiveTask: archiveTaskRequest,
     createTaskComment: createTaskCommentRequest,
-    refreshTask
+    refreshTask,
+    hydratedTaskIds
   } = useTasks(apiFilters, {
     pauseAutoRefresh: selectedId !== null,
-    refreshIntervalMs: 3000,
+    // The visible board polls at 30s. Every poll is a conditional read, so
+    // an unchanged board answers `304` without transferring a payload.
+    refreshIntervalMs: 30000,
     getDirtyTaskIds: () => dirtyTaskIdsRef.current,
     // The board opens a long-lived SSE connection in the browser. Unit tests
     // do not open one (the change-stream hook is unit tested on its own), so
@@ -771,7 +774,7 @@ export function App() {
                             toggleTask(task.id, isSelected);
                           }}
                         />
-                      ) : (
+                      ) : hydratedTaskIds.has(String(task.id)) ? (
                         <TaskEditor
                           draft={draft}
                           task={task}
@@ -801,6 +804,10 @@ export function App() {
                           onTaskRefresh={refreshTask}
                           isSubmittingComment={submittingCommentForTaskId === task.id}
                         />
+                      ) : (
+                        <p className="small" role="status" aria-label="Loading task">
+                          Loading task...
+                        </p>
                       )}
                     </Card>
                   </li>
@@ -865,7 +872,7 @@ export function App() {
                                     toggleTask(task.id, isSelected);
                                   }}
                                 />
-                              ) : (
+                              ) : hydratedTaskIds.has(String(task.id)) ? (
                                 <TaskEditor
                                   draft={draft}
                                   task={task}
@@ -895,6 +902,10 @@ export function App() {
                                   onTaskRefresh={refreshTask}
                                   isSubmittingComment={submittingCommentForTaskId === task.id}
                                 />
+                              ) : (
+                                <p className="small" role="status" aria-label="Loading task">
+                                  Loading task...
+                                </p>
                               )}
                             </Card>
                           </li>

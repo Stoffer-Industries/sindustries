@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clerkSsoCallbackUrlFor,
   clearClerkSsoDestination,
   consumeClerkSsoDestination,
   rememberClerkSsoDestination
@@ -46,6 +47,25 @@ describe('clerkSsoDestination', () => {
     // sends the visitor to the app that started the flow.
     rememberClerkSsoDestination('https://tasks.sindustries.co.nz/board');
     expect(consumeClerkSsoDestination()).toBe('https://tasks.sindustries.co.nz/board');
+  });
+
+  it('puts a validated destination on the callback URL as a storage-independent fallback', () => {
+    expect(clerkSsoCallbackUrlFor(
+      'https://mission-control.sindustries.co.nz/',
+      'https://gymtrack.sindustries.co.nz'
+    )).toBe(
+      'https://gymtrack.sindustries.co.nz/sso-callback?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F'
+    );
+  });
+
+  it('consumes the callback URL destination before consulting storage', () => {
+    rememberClerkSsoDestination('/workout');
+    expect(
+      consumeClerkSsoDestination(
+        '?destination=https%3A%2F%2Fmission-control.sindustries.co.nz%2F'
+      )
+    ).toBe('https://mission-control.sindustries.co.nz/');
+    expect(consumeClerkSsoDestination()).toBe('/workout');
   });
 
   it('rejects a cross-app destination on an origin that is not allow-listed', () => {

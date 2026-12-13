@@ -1,0 +1,351 @@
+// Compact workflow projection for automation clients (task f597a4a3, slice 2).
+//
+// The agent queue hydrates every task it scans from `GET /tasks/:id`, and that
+// route loads the task's ENTIRE comment thread. For the two hottest tasks in
+// the fleet that thread is 100-580 KB, and the fleet's detail traffic is the
+// bulk of AC1's measured egress (docs/ops/tasks-neon-egress-measurement.md).
+//
+// This module derives the facts the queue actually reads from a comment thread
+// — and only those — at the database, so the thread never crosses the wire.
+// The derivation is query-bounded: two `EXISTS` probes for the booleans and
+// two `ORDER BY createdAt DESC, id DESC LIMIT 1` probes for the two comments.
+// The full thread is never loaded server-side, so the Neon -> API transfer
+// moves with the query and not only with the response bytes.
+//
+// Parity rules this module must not break (Quinn, task comment e30ef0b2):
+//
+//   1. `attentionOwners` is the detail contract's array of NAME STRINGS. The
+//      queue's `top_attention_owner()` takes `owners[0]` and returns `None`
+//      unless it is a string, so the object shape would silently answer
+//      "no owner" for every task.
+//   2. `approvals` is `mapTaskApproval` output VERBATIM, `revokedAt`
+//      included. The client reads only `type` + `state`, so a slimmed shape
+//      would let a REVOKED approval read as approved.
+//   3. The comment facts match the client's TRIM-then-startsWith rule
+//      (`_comment_texts` -> `strip()` -> `lstrip()` -> `startswith()`).
+//      "Trim" here means Python's `str.strip()` set EXACTLY — see
+//      `CLIENT_STRIP_CODEPOINTS`. The SQL and the JS reference are rendered
+//      from that one list, and the client's rule is narrowed to nothing:
+//      a comment the Python queue classifies as carrying a marker is one the
+//      API classifies the same way.
+//   4. "Last" means the detail route's own order — `(createdAt asc, id asc)`,
+//      last match wins — so the server orders `createdAt DESC, id DESC` and
+//      takes one row. The two comment fields are returned WHOLE: a truncated
+//      delivery comment reads client-side as "no delivery posted" and inverts
+//      a verdict, so there is no cap.
+//
+// The gate is derived by the SAME helpers the detail projection uses
+// (`deliveryEvidenceCommentWhere()` + `mapTask`), from the SAME rows, so the
+// projection's `workflowGates` cannot drift from the detail's.
+
+import { Prisma } from '../../../generated/prisma/index.js';
+import { prisma } from '../../lib/prisma.ts';
+import { mapTask, mapTaskComment } from './_mapper.ts';
+import { mapTaskOptionsFor } from './_deps.ts';
+import { dependencyInclude } from './_constants.ts';
+import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
+import { schemaNameFromDatabaseUrl } from '../../lib/schemaPreflight.ts';
+
+// The six client prefixes. These mirror the queue script's constants
+// (agents/skills/ops/tasks-api/scripts/agent_task_queue.py). They are the
+// CLIENT's vocabulary; the API has no opinion about the queue's marker names,
+// it just derives the facts the client reads.
+export const TECH_DESIGN_TAG = '[tech-design]';
+export const TECH_DESIGN_WAIVER_TAG = '[tech-design-not-required]';
+export const DELIVERY_TAGS = ['[implementer-prs]', '[rowan-prs]'];
+export const PROGRESS_TAGS = ['[feature-task-progress-checklist]', '[code-task-progress-checklist]'];
+
+/**
+ * The CLIENT's whitespace set — the exact characters Python's `str.strip()`
+ * removes (CPython's `Py_UNICODE_ISSPACE`): ASCII whitespace, the four ASCII
+ * separators U+001C-U+001F, NEL (U+0085), NBSP (U+00A0) and the Unicode space
+ * separators. Python 3 does NOT treat U+FEFF (BOM) as whitespace.
+ *
+ * This is Python's set, NOT JavaScript's. `String.prototype.trim()` removes
+ * U+FEFF and does NOT remove U+001C-U+001F or U+0085, so using `trim()` as
+ * the reference drifts from the Python queue in BOTH directions — the drift
+ * caught in review 6309288329, where the old `E' \t\n\r\v\f'` set stripped the
+ * LETTER 'v' because PostgreSQL E-strings have no `\v` escape.
+ *
+ * One list, two consumers: the JS reference strips with it and the SQL binds
+ * the same set as `btrim`'s character set, so the two cannot disagree.
+ */
+export const CLIENT_STRIP_CODEPOINTS: readonly number[] = [
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, // \t \n \v \f \r
+  0x001c, 0x001d, 0x001e, 0x001f, // file / group / record / unit separator
+  0x0020, // space
+  0x0085, // NEL
+  0x00a0, // NBSP
+  0x1680, // OGHAM SPACE MARK
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+  0x2028, 0x2029, // line / paragraph separator
+  0x202f, // narrow no-break space
+  0x205f, // medium mathematical space
+  0x3000 // ideographic space
+];
+
+/** The same set as a string — `btrim`'s second argument. */
+export const CLIENT_STRIP_CHARS = CLIENT_STRIP_CODEPOINTS.map((codePoint) =>
+  String.fromCodePoint(codePoint)
+).join('');
+
+const CLIENT_STRIP_SET = new Set(CLIENT_STRIP_CODEPOINTS);
+
+/**
+ * Strip the client's whitespace set from both ends — the JS spelling of
+ * Python's `str.strip()`.
+ */
+export function stripClientWhitespace(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && CLIENT_STRIP_SET.has(text.charCodeAt(start))) start += 1;
+  while (end > start && CLIENT_STRIP_SET.has(text.charCodeAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+/**
+ * The client's matching rule, in JS: strip the text, then test the prefix.
+ *
+ * The SQL below implements the same rule with `btrim` + `starts_with`. This
+ * function is the reference the SQL is written against and the one the
+ * contract tests exercise on the adversarial inputs — a comment that merely
+ * CONTAINS `[tech-design]` must not match, and a comment that starts with
+ * WHITESPACE then `[tech-design]` must match.
+ */
+export function commentStartsWithPrefix(text: unknown, prefix: string): boolean {
+  if (typeof text !== 'string') return false;
+  return stripClientWhitespace(text).startsWith(prefix);
+}
+
+/**
+ * `btrim(body, characters)` strips the CLIENT's whitespace set — the same
+ * characters Python's `str.strip()` removes — so
+ * `starts_with(btrim(body, <set>), prefix)` is the SQL spelling of
+ * `commentStartsWithPrefix(body, prefix)`.
+ *
+ * The set is rendered as `chr()` terms from `CLIENT_STRIP_CODEPOINTS`, the
+ * same list the JS reference strips with, so the two cannot drift. `chr()`
+ * terms are used rather than an E-string because PostgreSQL E-strings have no
+ * `\v` escape (the letter 'v' would be trimmed) and cannot spell the Unicode
+ * space separators at all.
+ *
+ * `starts_with` (not `LIKE 'prefix%'`) avoids wildcard semantics entirely:
+ * the prefixes contain no `%` or `_`, but a future marker might.
+ */
+/**
+ * The schema the task tables live in, and the schema-qualified name of the
+ * comment relation this module's raw SQL reads.
+ *
+ * WHY THIS IS NEEDED (production 500 on every task id, 2026-12-12T02:42Z):
+ * the raw query below named the relation UNQUALIFIED (`"TaskComment"`). An
+ * unqualified relation name is resolved through the Postgres SESSION
+ * `search_path`, and the session path is NOT the schema Prisma uses — the
+ * DSN's `?schema=tasks_api` tells PRISMA which schema to qualify its own
+ * model queries with, it does not set the session `search_path`. Production's
+ * session path is `"$user", public` (task `f6131c8e`), so the query raised
+ * `42P01 relation "TaskComment" does not exist` and the route returned 500.
+ *
+ * The unit suite mocks the Prisma client, and local/CI sessions resolve the
+ * unqualified name, so no test could see it. The relation is therefore
+ * qualified with the SAME authority Prisma uses — the `?schema=` parameter of
+ * `DATABASE_URL`, falling back to `public` (Prisma's own default) — never a
+ * hard-coded schema name, and the integration test pins the session
+ * `search_path` to production's shape.
+ */
+export function tasksSchemaName(): string {
+  const schema = schemaNameFromDatabaseUrl(process.env.DATABASE_URL) ?? 'public';
+  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema)) {
+    throw new Error(`tasks-api: refusing to use an unsafe schema name from DATABASE_URL: ${schema}`);
+  }
+  return schema;
+}
+
+/** The comment relation, schema-qualified so the session `search_path` is irrelevant. */
+export function taskCommentRelation(): Prisma.Sql {
+  return Prisma.raw(`"${tasksSchemaName()}"."TaskComment"`);
+}
+
+const TRIMMED_BODY_SQL = Prisma.raw(
+  `btrim(c."body", ${CLIENT_STRIP_CODEPOINTS.map((codePoint) => `chr(${codePoint})`).join(' || ')})`
+);
+
+type WorkflowFactsRow = {
+  hasTechDesign: boolean;
+  hasTechDesignWaiver: boolean;
+  deliveryId: string | null;
+  deliveryBody: string | null;
+  deliveryAuthor: string | null;
+  deliveryCreatedAt: Date | null;
+  deliveryUpdatedAt: Date | null;
+  progressId: string | null;
+  progressBody: string | null;
+  progressAuthor: string | null;
+  progressCreatedAt: Date | null;
+  progressUpdatedAt: Date | null;
+};
+
+/**
+ * The seven comment-derived facts, derived in the database.
+ *
+ * `hasDeliveryMarker` is not probed separately: it is true exactly when a
+ * delivery comment exists, which is the same probe that returns the latest
+ * one.
+ */
+export type WorkflowFactsClient = {
+  $queryRaw<T = unknown>(query: Prisma.Sql): Promise<T>;
+};
+
+export async function loadWorkflowFacts(
+  taskId: string,
+  client: WorkflowFactsClient = prisma
+): Promise<WorkflowFactsRow> {
+  const rows = await client.$queryRaw<WorkflowFactsRow[]>(Prisma.sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${taskCommentRelation()} c
+        WHERE c."taskId" = CAST(${taskId} AS uuid)
+          AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_TAG})
+      ) AS "hasTechDesign",
+      EXISTS (
+        SELECT 1 FROM ${taskCommentRelation()} c
+        WHERE c."taskId" = CAST(${taskId} AS uuid)
+          AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
+      ) AS "hasTechDesignWaiver",
+      d."id" AS "deliveryId",
+      d."body" AS "deliveryBody",
+      d."author" AS "deliveryAuthor",
+      d."createdAt" AS "deliveryCreatedAt",
+      d."updatedAt" AS "deliveryUpdatedAt",
+      p."id" AS "progressId",
+      p."body" AS "progressBody",
+      p."author" AS "progressAuthor",
+      p."createdAt" AS "progressCreatedAt",
+      p."updatedAt" AS "progressUpdatedAt"
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN LATERAL (
+      SELECT c."id", c."body", c."author", c."createdAt", c."updatedAt"
+      FROM ${taskCommentRelation()} c
+      WHERE c."taskId" = CAST(${taskId} AS uuid)
+        AND (
+          starts_with(${TRIMMED_BODY_SQL}, ${DELIVERY_TAGS[0]})
+          OR starts_with(${TRIMMED_BODY_SQL}, ${DELIVERY_TAGS[1]})
+        )
+      ORDER BY c."createdAt" DESC, c."id" DESC
+      LIMIT 1
+    ) d ON true
+    LEFT JOIN LATERAL (
+      SELECT c."id", c."body", c."author", c."createdAt", c."updatedAt"
+      FROM ${taskCommentRelation()} c
+      WHERE c."taskId" = CAST(${taskId} AS uuid)
+        AND (
+          starts_with(${TRIMMED_BODY_SQL}, ${PROGRESS_TAGS[0]})
+          OR starts_with(${TRIMMED_BODY_SQL}, ${PROGRESS_TAGS[1]})
+        )
+      ORDER BY c."createdAt" DESC, c."id" DESC
+      LIMIT 1
+    ) p ON true
+  `);
+  const row = rows?.[0];
+  if (!row) {
+    return {
+      hasTechDesign: false,
+      hasTechDesignWaiver: false,
+      deliveryId: null,
+      deliveryBody: null,
+      deliveryAuthor: null,
+      deliveryCreatedAt: null,
+      deliveryUpdatedAt: null,
+      progressId: null,
+      progressBody: null,
+      progressAuthor: null,
+      progressCreatedAt: null,
+      progressUpdatedAt: null
+    };
+  }
+  return row;
+}
+
+function projectionComment(row: {
+  id?: string | null;
+  body?: string | null;
+  author?: string | null;
+  createdAt?: Date | null;
+  updatedAt?: Date | null;
+}) {
+  if (!row?.id) return null;
+  return mapTaskComment({
+    id: row.id,
+    author: row.author ?? null,
+    body: row.body ?? '',
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt ?? row.createdAt
+  });
+}
+
+/**
+ * Load the compact projection for one task, or `null` when the task does not
+ * exist (the route turns that into 404).
+ */
+export async function loadWorkflowProjection(taskId: string) {
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, archivedAt: null },
+    include: {
+      tags: {
+        include: {
+          tag: true
+        }
+      },
+      // Only the comments the delivery-evidence rule can read — the same
+      // bounded filter the list route uses. The full thread is never loaded.
+      comments: {
+        where: deliveryEvidenceCommentWhere(),
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+      },
+      approvals: true,
+      attentionOwners: { orderBy: { position: 'asc' } },
+      ...dependencyInclude
+    }
+  });
+
+  if (!task) return null;
+
+  const [facts] = await Promise.all([loadWorkflowFacts(taskId)]);
+  const mapped = mapTask(task, mapTaskOptionsFor(task));
+
+  return {
+    id: mapped.id,
+    title: mapped.title,
+    status: mapped.status,
+    taskType: mapped.taskType,
+    priority: mapped.priority,
+    assignee: mapped.assignee,
+    blocked: mapped.blocked,
+    dependencyBlocked: mapped.dependencyBlocked,
+    tags: mapped.tags,
+    updatedAt: mapped.updatedAt,
+
+    // The seven comment-derived facts, replacing the thread.
+    hasTechDesign: facts.hasTechDesign === true,
+    hasTechDesignWaiver: facts.hasTechDesignWaiver === true,
+    hasDeliveryMarker: Boolean(facts.deliveryId),
+    latestProgressComment: projectionComment({
+      id: facts.progressId,
+      body: facts.progressBody,
+      author: facts.progressAuthor,
+      createdAt: facts.progressCreatedAt,
+      updatedAt: facts.progressUpdatedAt
+    }),
+    latestDeliveryComment: projectionComment({
+      id: facts.deliveryId,
+      body: facts.deliveryBody,
+      author: facts.deliveryAuthor,
+      createdAt: facts.deliveryCreatedAt,
+      updatedAt: facts.deliveryUpdatedAt
+    }),
+
+    // Unchanged from the detail contract, verbatim.
+    approvals: mapped.approvals,
+    attentionOwners: mapped.attentionOwners,
+    workflowGates: mapped.workflowGates
+  };
+}

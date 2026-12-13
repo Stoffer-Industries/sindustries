@@ -202,6 +202,27 @@ test('does not flag generic /users/ in URL paths (lowercase, not a username)', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('does not skip a FILE whose basename matches a skipped directory name', () => {
+  // The skipped-directory set is a basename list. Applied to files it
+  // silently unscans a source file named `build`/`dist`/`target`/
+  // `coverage`, and the guard then reports "no offenders" over a set it
+  // never looked at. Only a DIRECTORY may be skipped by basename; a file
+  // can only be exempted by an explicit path-prefixed opt-out.
+  const dir = makeTree({
+    'apps/build': 'const p = "/Users/quinnstoffer/sindustries";\n',
+    'apps/normal.mjs': 'const p = "/Users/quinnstoffer/sindustries";\n',
+  });
+  try {
+    const r = runScript(['apps'], dir);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /apps\/build:1/);
+    assert.match(r.stderr, /apps\/normal\.mjs:1/);
+    assert.match(r.stderr, /2 hard-coded absolute path/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('skips a file whose path matches a SKIP_PATH_PREFIXES entry', () => {
   // The guard's own source and its unit test are opted out by path. A
   // file-level opt-out only works if the path-prefixed skip applies to

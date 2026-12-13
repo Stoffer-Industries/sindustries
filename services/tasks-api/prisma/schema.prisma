@@ -266,3 +266,21 @@ model TaskChangeEvent {
 
   @@index([changedAt])
 }
+
+/// Durable list revision for the Tasks board read path (task f597a4a3,
+/// "Reduce Tasks/Neon egress from full-thread polling").
+///
+/// One singleton row (`key = 'summary'`). `revision` is incremented by
+/// database triggers whenever a summary-visible task field or a tag changes,
+/// inside the same transaction as the mutation. The API reads only this row
+/// to answer a conditional list request with `304 Not Modified`, so an
+/// unchanged board costs one tiny row read instead of a full list query.
+///
+/// The trigger approach is deliberate: it covers writes from the API, from
+/// migration/repair scripts, and from every deployed instance, without
+/// relying on a helper being called from every route.
+model TaskListRevision {
+  key       String   @id @default("summary")
+  revision  BigInt   @default(0)
+  updatedAt DateTime @updatedAt
+}

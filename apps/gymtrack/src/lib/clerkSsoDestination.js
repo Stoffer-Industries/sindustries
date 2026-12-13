@@ -57,7 +57,32 @@ export function clearClerkSsoDestination() {
   }
 }
 
-export function consumeClerkSsoDestination() {
+/**
+ * Put the destination on the same-origin callback URL as a second,
+ * stateless fallback for the OAuth round trip.
+ *
+ * Google leaves GymTrack and comes back through Clerk before Clerk sends the
+ * browser to /sso-callback. Normally sessionStorage carries the destination
+ * across that trip, but a privacy mode or browser partitioning can make that
+ * storage unavailable or empty on return. The callback URL is already part
+ * of the signed Clerk flow, so carrying the validated value in its query is
+ * more reliable than depending on storage alone. The callback still validates
+ * it again before any browser navigation.
+ */
+export function clerkSsoCallbackUrlFor(destination, origin = window.location.origin) {
+  const callback = new URL('/sso-callback', origin);
+  callback.searchParams.set('destination', safeInternalDestination(destination));
+  return callback.toString();
+}
+
+export function consumeClerkSsoDestination(callbackSearch = window.location.search) {
+  const callbackDestination = new URLSearchParams(callbackSearch ?? '').get('destination');
+  if (callbackDestination) {
+    const destination = safeInternalDestination(callbackDestination);
+    clearClerkSsoDestination();
+    return destination;
+  }
+
   let stored = null;
   try {
     stored = window.sessionStorage.getItem(DESTINATION_KEY);

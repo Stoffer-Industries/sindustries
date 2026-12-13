@@ -2,10 +2,12 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -67,6 +69,11 @@ def pull_request(**overrides):
 
 
 class AgentTaskQueueTest(unittest.TestCase):
+    def setUp(self):
+        # The queue memoises task details for the lifetime of one pass, so
+        # every test must start from an empty cache.
+        agent_task_queue.reset_task_detail_cache()
+
     def test_dependency_blocked_doing_is_classified(self):
         queue = agent_task_queue.build_queue(
             [implementation_task(id="blocked", dependencyBlocked=True)]
@@ -1062,6 +1069,181 @@ class AgentTaskQueueTest(unittest.TestCase):
             tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
         self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
 
+    # ---- pass-local task detail cache (task f597a4a3) ----
+
+    def test_overlapping_buckets_hydrate_each_task_once(self):
+        """The assignee, gate-owner and attention-owner buckets overlap.
+
+        Every detail response carries the task's full comment thread, so
+        re-reading the same task once per bucket dominated a heartbeat pass's
+        Tasks API egress. One pass must hydrate each task once.
+        """
+        summaries = [{"id": "task-1"}, {"id": "task-2"}]
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=summaries,
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1", "comments": [{"text": "long thread"}]},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+
+        self.assertEqual(2, get_task.call_count)
+        self.assertEqual(
+            ["task-1", "task-2"],
+            [call.args[0] for call in get_task.call_args_list],
+        )
+
+    def test_approval_queue_reuses_an_already_hydrated_task(self):
+        """A task hydrated for the assignee bucket is not fetched again."""
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1", "comments": []},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            with patch.object(
+                agent_task_queue.pending_approvals,
+                "list_tasks",
+                return_value=[{"id": "task-1"}],
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "needs_tech_design_review",
+                return_value=True,
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "tech_design_url",
+                return_value="https://example.test/design",
+            ), patch.object(
+                agent_task_queue.pending_approvals,
+                "tech_design_approved",
+                return_value=False,
+            ):
+                approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+
+        self.assertEqual(1, get_task.call_count)
+        self.assertEqual("task-1", approvals[0]["id"])
+
+    def test_task_detail_cache_resets_between_passes(self):
+        """The cache is per pass: a new pass re-reads the task."""
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value={"id": "task-1"},
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.reset_task_detail_cache()
+            agent_task_queue.fetch_agent_tasks("Quinn")
+
+        self.assertEqual(2, get_task.call_count)
+
+    def test_null_task_detail_degrades_to_an_empty_task(self):
+        """A null detail must not reach the downstream ``task.get(...)`` calls.
+
+        ``get_task`` unwraps a ``{"data": null}`` body to ``None``. Before the
+        hardening that ``None`` reached ``tech_design_url(task)``, which does
+        ``task.get("comments")`` and raised ``AttributeError``. The queue
+        must degrade to an empty task and skip cleanly, exactly as the old
+        ``fetch_task_detail`` path did with its ``or {}``.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ):
+            tasks = agent_task_queue.fetch_agent_tasks("Quinn")
+
+        self.assertEqual([{}], tasks)
+
+    def test_null_task_detail_is_cached_and_not_re_read(self):
+        """An empty task is a cache hit, not a cache miss.
+
+        ``None`` as the cache-miss sentinel meant a null detail was re-read by
+        every overlapping bucket -- the exact duplication the pass-local
+        detail cache exists to remove.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ) as get_task:
+            agent_task_queue.fetch_agent_tasks("Quinn")
+            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+
+        self.assertEqual(1, get_task.call_count)
+
+    def test_approval_queue_survives_a_null_task_detail(self):
+        """Quinn's note (a) on #1197: a null detail reached ``tech_design_url``.
+
+        This is the crash path the note described -- the approval bucket is
+        the one that calls ``tech_design_url`` on the hydrated detail.
+        """
+        with patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_base_url",
+            return_value="http://test/api/v1",
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.tasks_api_client,
+            "get_task",
+            return_value=None,
+        ), patch.object(
+            agent_task_queue.pending_approvals,
+            "list_tasks",
+            return_value=[{"id": "task-1"}],
+        ), patch.object(
+            agent_task_queue.pending_approvals,
+            "needs_tech_design_review",
+            return_value=True,
+        ):
+            approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+
+        self.assertEqual([], approvals)
+
     def test_attention_page_dedups_against_assignee_bucket(self):
         # Same task id returned through both surfaces must surface ONCE.
         shared_task = implementation_task(
@@ -1436,6 +1618,7 @@ class IdentityDegradeTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         agent_task_queue._PR_HYDRATION_DEGRADE_REASON = None
+        agent_task_queue.reset_task_detail_cache()
 
     @staticmethod
     def _patched_main(fetch_github_prs_side_effect=None):
@@ -1635,6 +1818,35 @@ class IdentityDegradeTest(unittest.TestCase):
             agent_task_queue.main()
             queue = agent_task_queue.build_work_queue.return_value
             self.assertNotIn("prHydrationDegraded", queue)
+
+    def test_main_emits_zero_projection_omissions_when_healthy(self):
+        with self._patched_main():
+            agent_task_queue.main()
+            queue = agent_task_queue.build_work_queue.return_value
+            self.assertEqual(queue["taskProjectionOmissionCount"], 0)
+            self.assertNotIn("taskProjectionDegraded", queue)
+
+    def test_main_emits_projection_omission_count_and_ids(self):
+        def _omit_two(_assignee):
+            agent_task_queue._record_task_projection_omission("task-b")
+            agent_task_queue._record_task_projection_omission("task-a")
+            agent_task_queue._record_task_projection_omission("task-b")
+            return []
+
+        with self._patched_main():
+            with patch.object(
+                agent_task_queue, "fetch_agent_tasks", side_effect=_omit_two
+            ):
+                agent_task_queue.main()
+            queue = agent_task_queue.build_work_queue.return_value
+            self.assertEqual(queue["taskProjectionOmissionCount"], 2)
+            self.assertEqual(
+                queue["taskProjectionDegraded"],
+                {
+                    "reason": "projection-hydration-omitted",
+                    "omittedTaskIds": ["task-a", "task-b"],
+                },
+            )
 
     def test_main_exposes_credential_source_and_reason_in_the_envelope(self):
         """AC4: the envelope must say which credential was used, and why not.
@@ -2188,3 +2400,359 @@ class GhTokenProbeFallbackTest(unittest.TestCase):
                 agent_task_queue._gh_api("~/.config/gh-rowan", self.TOKEN_ENV, "/y")
         probes = [call for call in calls if call["probe"]]
         self.assertEqual(len(probes), 1)
+
+
+# --- golden classification ---------------------------------------------------
+#
+# The compact workflow projection replaces a task's comment thread with the
+# derived facts the queue reads. A lane that hydrates through the projection
+# must classify the board exactly as a lane that hydrates through the detail
+# route does. The corpus below is the seeded board: for every task in it, the
+# detail-hydrated classification, the projection-hydrated classification, the
+# extracted delivery URLs and the top attention owner must all be equal.
+#
+# This is the regression that matters most for the lane switch (task
+# f597a4a3): without it, the projection is only "an endpoint that answers",
+# not "a route that classifies like the detail route".
+
+GOLDEN_DESIGN = "[tech-design] https://example.test/design"
+GOLDEN_WAIVER = "[tech-design-not-required] small enough to ship as is"
+GOLDEN_CHECKLIST_MISSING = (
+    "[code-task-progress-checklist]\n- missing `[implementer-prs]`\n"
+)
+GOLDEN_CHECKLIST_OK = "[code-task-progress-checklist]\n- all steps done\n"
+GOLDEN_DELIVERY_42 = "[implementer-prs] https://github.com/acme/repo/pull/42"
+GOLDEN_DELIVERY_43 = "[rowan-prs] https://github.com/acme/repo/pull/43"
+GOLDEN_MARKER_NOT_AT_START = "see the [implementer-prs] note in the thread"
+
+
+def golden_comment(text, **overrides):
+    value = {
+        "id": overrides.pop("id", "00000000-0000-0000-0000-0000000000aa"),
+        "author": "Rowan",
+        "text": text,
+        "createdAt": "2026-12-11T00:00:00.000Z",
+    }
+    value.update(overrides)
+    return value
+
+
+def golden_projection(detail_task):
+    """The projection the API returns for a detail-hydrated task.
+
+    Mirrors the server's facts (``loadWorkflowFacts``): the marker booleans
+    are ``EXISTS`` over the trimmed body with ``startsWith``, and the two
+    comments are the LAST comment carrying the marker, ordered by createdAt
+    then id -- the same ordering the detail route uses.
+    """
+    comments = detail_task.get("comments") or []
+
+    def body(entry):
+        return str(entry.get("text") or entry.get("body") or "").lstrip()
+
+    def last_with(prefixes):
+        for entry in reversed(comments):
+            if any(body(entry).startswith(prefix) for prefix in prefixes):
+                return entry
+        return None
+
+    delivery = last_with(agent_task_queue.DELIVERY_TAGS)
+    progress = last_with(agent_task_queue.PROGRESS_TAGS)
+    projection = {
+        key: value for key, value in detail_task.items() if key != "comments"
+    }
+    projection["hasTechDesign"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_TAG) for entry in comments
+    )
+    projection["hasTechDesignWaiver"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_WAIVER_TAG)
+        for entry in comments
+    )
+    projection["hasDeliveryMarker"] = delivery is not None
+    projection["latestDeliveryComment"] = golden_projection_comment(delivery)
+    projection["latestProgressComment"] = golden_projection_comment(progress)
+    return projection
+
+
+def golden_projection_comment(entry):
+    if entry is None:
+        return None
+    return {
+        "id": entry.get("id"),
+        "author": entry.get("author"),
+        "text": str(entry.get("text") or entry.get("body") or ""),
+        "createdAt": entry.get("createdAt"),
+        "updatedAt": entry.get("updatedAt"),
+    }
+
+
+def golden_corpus():
+    """The seeded board: every branch the classifier can take."""
+    design = golden_comment(GOLDEN_DESIGN, id="c-design")
+    waiver = golden_comment(GOLDEN_WAIVER, id="c-waiver")
+    checklist_missing = golden_comment(GOLDEN_CHECKLIST_MISSING, id="c-missing")
+    checklist_ok = golden_comment(GOLDEN_CHECKLIST_OK, id="c-ok")
+    delivery_42 = golden_comment(GOLDEN_DELIVERY_42, id="c-42")
+    delivery_43 = golden_comment(GOLDEN_DELIVERY_43, id="c-43")
+    marker_mid = golden_comment(GOLDEN_MARKER_NOT_AT_START, id="c-mid")
+    approved = [{"type": "tech_design", "state": "approved", "owner": "Quinn"}]
+    pending = [{"type": "tech_design", "state": "pending", "owner": "Quinn"}]
+    return [
+        # open, no tech design at all -> actionable
+        task(id="g01", status="open", comments=[]),
+        # open, tech design posted but not approved -> waiting
+        task(id="g02", status="open", comments=[design], approvals=pending),
+        # open, tech design approved -> waiting for promotion
+        task(id="g03", status="open", comments=[design], approvals=approved),
+        # open, waived instead of designed -> waiting
+        task(id="g04", status="open", comments=[waiver], approvals=pending),
+        # ready, no tech design -> the defensive branch
+        task(id="g05", status="ready", comments=[]),
+        # ready, tech design approved -> waiting for promotion
+        task(id="g06", status="ready", comments=[design], approvals=approved),
+        # doing, stale checklist says the delivery is missing -> actionable
+        task(
+            id="g07",
+            status="doing",
+            comments=[design, checklist_missing],
+            approvals=approved,
+        ),
+        # doing, checklist is fine but no delivery was posted -> actionable
+        task(
+            id="g08",
+            status="doing",
+            comments=[design, checklist_ok],
+            approvals=approved,
+        ),
+        # doing, delivery posted -> classified from live PR state
+        task(
+            id="g09",
+            status="doing",
+            comments=[design, checklist_missing, delivery_42],
+            approvals=approved,
+        ),
+        # doing, two delivery comments: the LAST one wins
+        task(
+            id="g10",
+            status="doing",
+            comments=[design, checklist_missing, delivery_42, delivery_43],
+            approvals=approved,
+        ),
+        # doing, the marker is not at the start of the comment -> not delivery
+        task(
+            id="g11",
+            status="doing",
+            comments=[design, checklist_ok, marker_mid],
+            approvals=approved,
+        ),
+        # doing, delivery posted for a PR the queue cannot resolve
+        task(
+            id="g12",
+            status="doing",
+            comments=[design, delivery_43],
+            approvals=approved,
+        ),
+        # doing, blocked by a dependency
+        task(
+            id="g13",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            dependencyBlocked=True,
+        ),
+        # doing, explicitly blocked
+        task(
+            id="g14",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            blocked=True,
+        ),
+        # doing, an active handoff this agent owns
+        task(
+            id="g15",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            workflowGates=[{"gate": "qa_agent", "state": "outstanding", "owner": "Rowan"}],
+        ),
+        # doing, content type -> outside the implementation branches
+        task(id="g16", status="doing", taskType="content", comments=[design]),
+        # doing, untyped task
+        task(id="g17", status="doing", taskType=None, comments=[]),
+        # acceptance, delivery posted -> waiting
+        task(
+            id="g18",
+            status="acceptance",
+            comments=[design, delivery_42],
+            approvals=approved,
+        ),
+        # acceptance, no delivery -> waiting
+        task(id="g19", status="acceptance", comments=[design], approvals=approved),
+        # an attention owner on the stack
+        task(
+            id="g20",
+            status="doing",
+            comments=[design],
+            approvals=approved,
+            attentionOwners=["Tom", "Rowan"],
+        ),
+    ]
+
+
+class GoldenClassificationTest(unittest.TestCase):
+    """The projection must classify the seeded board like the detail route."""
+
+    def setUp(self):
+        self.delivery_prs = {
+            "https://github.com/acme/repo/pull/42": pull_request(
+                number=42,
+                html_url="https://github.com/acme/repo/pull/42",
+                state="open",
+                reviews=[],
+                check_runs=[{"status": "completed", "conclusion": "success"}],
+            ),
+            "https://github.com/acme/repo/pull/43": pull_request(
+                number=43,
+                html_url="https://github.com/acme/repo/pull/43",
+                state="open",
+                reviews=[],
+                check_runs=[{"status": "completed", "conclusion": "success"}],
+            ),
+        }
+
+    def test_projection_classifies_the_seeded_board_like_the_detail_route(self):
+        corpus = golden_corpus()
+        self.assertGreaterEqual(len(corpus), 20)
+        for detail_task in corpus:
+            projection_task = golden_projection(detail_task)
+            expected = agent_task_queue.classify_task(detail_task, self.delivery_prs)
+            actual = agent_task_queue.classify_task(projection_task, self.delivery_prs)
+            self.assertEqual(
+                actual,
+                expected,
+                f"task {detail_task.get('id')} classifies differently "
+                "when hydrated through the projection",
+            )
+
+    def test_projection_extracts_the_same_delivery_urls(self):
+        for detail_task in golden_corpus():
+            projection_task = golden_projection(detail_task)
+            self.assertEqual(
+                agent_task_queue._delivery_urls(
+                    agent_task_queue._comment_texts(projection_task)
+                ),
+                agent_task_queue._delivery_urls(
+                    agent_task_queue._comment_texts(detail_task)
+                ),
+                f"task {detail_task.get('id')} yields different delivery URLs",
+            )
+
+    def test_projection_keeps_the_same_top_attention_owner(self):
+        for detail_task in golden_corpus():
+            projection_task = golden_projection(detail_task)
+            self.assertEqual(
+                agent_task_queue.top_attention_owner(projection_task),
+                agent_task_queue.top_attention_owner(detail_task),
+                f"task {detail_task.get('id')} has a different top attention owner",
+            )
+
+    def test_the_corpus_is_not_vacuous(self):
+        """The corpus must exercise more than one classification."""
+        seen = {
+            agent_task_queue.classify_task(detail_task, self.delivery_prs)[0]
+            for detail_task in golden_corpus()
+        }
+        self.assertGreaterEqual(len(seen), 4)
+
+    def test_projection_ledger_appends_atomic_json_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = pathlib.Path(tmp) / "projection.jsonl"
+            with patch.dict(
+                os.environ,
+                {
+                    "TASKS_QUEUE_PROJECTION": "1",
+                    agent_task_queue.PROJECTION_LEDGER_ENV: str(ledger),
+                },
+                clear=False,
+            ):
+                agent_task_queue._append_projection_ledger(
+                    {"event": "start", "runId": "run-1", "agent": "Rowan"}
+                )
+                agent_task_queue._append_projection_ledger(
+                    {
+                        "event": "complete",
+                        "runId": "run-1",
+                        "agent": "Rowan",
+                        "omissionCount": 0,
+                    }
+                )
+            rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+            self.assertEqual([row["event"] for row in rows], ["start", "complete"])
+            self.assertEqual(oct(ledger.stat().st_mode & 0o777), "0o600")
+
+    def test_projection_hydration_is_off_by_default(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TASKS_QUEUE_PROJECTION", None)
+            self.assertFalse(agent_task_queue._projection_enabled())
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            self.assertTrue(agent_task_queue._projection_enabled())
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):
+            self.assertFalse(agent_task_queue._projection_enabled())
+
+    def test_projected_task_records_successful_hydration(self):
+        base = "https://tasks.example.test/api/v1"
+        projection = {"id": "abc", "title": "Projected"}
+
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            with patch.object(
+                agent_task_queue.tasks_api_client,
+                "get_workflow_projection",
+                return_value=projection,
+            ):
+                agent_task_queue.reset_task_detail_cache()
+                hydrated = agent_task_queue._task_detail(base, "abc")
+
+        self.assertEqual(hydrated, projection)
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_HYDRATED_IDS, {"abc"})
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, set())
+
+    def test_projected_task_omits_an_empty_projection_without_detail_fallback(self):
+        """An archived task cannot crash the pass or trigger the same failing route twice."""
+        base = "https://tasks.example.test/api/v1"
+
+        with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+            with patch.object(
+                agent_task_queue.tasks_api_client,
+                "get_workflow_projection",
+                return_value={},
+            ), patch.object(
+                agent_task_queue.tasks_api_client, "get_task"
+            ) as get_task:
+                agent_task_queue.reset_task_detail_cache()
+                hydrated = agent_task_queue._task_detail(base, "abc")
+
+        self.assertEqual(hydrated, {})
+        self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
+        get_task.assert_not_called()
+
+    def test_projected_task_omits_any_projection_failure(self):
+        """HTTP errors and timeouts degrade to an empty task instead of aborting the lane."""
+        base = "https://tasks.example.test/api/v1"
+
+        for error in (RuntimeError("500"), TimeoutError("timed out")):
+            with self.subTest(error=type(error).__name__):
+                with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
+                    with patch.object(
+                        agent_task_queue.tasks_api_client,
+                        "get_workflow_projection",
+                        side_effect=error,
+                    ), patch.object(
+                        agent_task_queue.tasks_api_client, "get_task"
+                    ) as get_task:
+                        agent_task_queue.reset_task_detail_cache()
+                        hydrated = agent_task_queue._task_detail(base, "abc")
+
+                self.assertEqual(hydrated, {})
+                self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
+                get_task.assert_not_called()

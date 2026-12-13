@@ -23,7 +23,10 @@ const prismaMock = {
     findFirst: vi.fn(),
     create: vi.fn(),
     update: vi.fn()
-  }
+  },
+  // The durable list revision row the list route reads before every
+  // collection query (task f597a4a3, AC3).
+  taskListRevision: { findUnique: vi.fn() }
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -55,6 +58,7 @@ function task(overrides: Record<string, unknown> = {}) {
 describe('pagination cursor / sort semantics (audit 2026-W26 0-B)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 3n });
   });
 
   it('findMany always orders by createdAt desc, regardless of ?sort=priority', async () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   fetchTasks,
+  clearTaskListValidators,
   createTask,
   updateTask,
   fetchTask,
@@ -21,9 +22,22 @@ const mockResponse = (data, ok = true) => ({
   json: vi.fn().mockResolvedValue({ data })
 });
 
+// Helper to create a mock response that carries an entity tag
+const mockEtagResponse = (data: unknown, etag: string) => ({
+  ok: true,
+  status: 200,
+  headers: {
+    get: (name: string) => (String(name).toLowerCase() === 'etag' ? etag : null)
+  },
+  json: vi.fn().mockResolvedValue({ data })
+});
+
 describe('tasksApi', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The list validators live in module scope: a test must not inherit the
+    // validator a previous test stored.
+    clearTaskListValidators();
   });
 
   describe('fetchTasks', () => {
@@ -37,7 +51,9 @@ describe('tasksApi', () => {
         'http://localhost:4001/api/v1/tasks?sort=priority&limit=10000',
         expect.any(Object)
       );
-      expect(result).toEqual(tasks);
+      expect(result.tasks).toEqual(tasks);
+      expect(result.notModified).toBe(false);
+      expect(result.etag).toBeNull();
     });
 
     it('adds query parameters for filters', async () => {
@@ -111,6 +127,48 @@ describe('tasksApi', () => {
       const url = mockFetch.mock.calls[0][0] as string;
       expect(url).not.toContain('workflowGateOwner=');
       expect(url).not.toContain('attentionOwner=');
+    });
+
+    it('stores the entity tag and sends it back on the next read', async () => {
+      mockFetch.mockResolvedValueOnce(mockEtagResponse([{ id: 1, title: 'Task 1' }], 'W/"tasks-summary-v1-7-abc"'));
+      mockFetch.mockResolvedValueOnce(mockEtagResponse([{ id: 1, title: 'Task 1' }], 'W/"tasks-summary-v1-7-abc"'));
+
+      const first = await fetchTasks({ status: 'open' });
+      expect(first.etag).toBe('W/"tasks-summary-v1-7-abc"');
+      expect(first.notModified).toBe(false);
+
+      await fetchTasks({ status: 'open' });
+
+      const [, options] = mockFetch.mock.calls[1];
+      expect(options.headers['if-none-match']).toBe('W/"tasks-summary-v1-7-abc"');
+    });
+
+    it('reports a 304 as not modified and ships no rows', async () => {
+      mockFetch.mockResolvedValueOnce(mockEtagResponse([{ id: 1, title: 'Task 1' }], 'W/"tasks-summary-v1-7-abc"'));
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 304,
+        headers: { get: () => null },
+        json: vi.fn().mockRejectedValue(new Error('no body on 304'))
+      });
+
+      await fetchTasks({ status: 'ready' });
+      const result = await fetchTasks({ status: 'ready' });
+
+      expect(result.notModified).toBe(true);
+      expect(result.tasks).toEqual([]);
+      expect(result.etag).toBe('W/"tasks-summary-v1-7-abc"');
+    });
+
+    it('does not send a validator for a different filter set', async () => {
+      mockFetch.mockResolvedValueOnce(mockEtagResponse([], 'W/"tasks-summary-v1-7-def"'));
+      mockFetch.mockResolvedValueOnce(mockEtagResponse([], 'W/"tasks-summary-v1-7-def"'));
+
+      await fetchTasks({ status: 'open' });
+      await fetchTasks({ status: 'doing' });
+
+      const [, options] = mockFetch.mock.calls[1];
+      expect(options.headers['if-none-match']).toBeUndefined();
     });
 
     it('throws error on failed request', async () => {

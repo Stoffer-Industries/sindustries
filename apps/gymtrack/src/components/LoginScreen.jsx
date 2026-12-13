@@ -35,7 +35,21 @@ export default function LoginScreen() {
   // Clerk does not always put it in the ordinary query string — see
   // externalSignInSearchFrom for the hash-route case verified live in
   // production on 2026-12-11.
-  const externalTarget = readExternalSignInTarget(externalSignInSearchFrom(location));
+  //
+  // Captured ONCE at mount (lazy useState initializer), not re-derived from
+  // `location` on every render: a production sign-in that showed the
+  // hidden sign-up link correctly (so the destination WAS read at mount)
+  // still landed back in GymTrack instead of the app that sent the visitor
+  // (2026-12-11). Something in this page's lifetime — Clerk's own loaded
+  // client, a captcha mount, or a later router event — can rewrite
+  // `location` after the first paint; re-reading it at submit time then
+  // sees a different value than the one the visitor actually arrived with.
+  // The destination for a cross-app attempt is decided once, at the door,
+  // not re-derived from a mutable browser location partway through signing
+  // in.
+  const [externalTarget] = useState(() =>
+    readExternalSignInTarget(externalSignInSearchFrom(location))
+  );
   const from = fromState
     ? `${fromState.pathname ?? '/workout'}${fromState.search ?? ''}`
     : '/workout';

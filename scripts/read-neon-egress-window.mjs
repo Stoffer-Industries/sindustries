@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+// read-neon-egress-window.mjs
+//
+// Reads ONE closed production egress window from Neon's hourly consumption
+// series and asserts the shape of the read before it reports a number.
+//
+// The hourly series is the only route that can produce a window measurement.
+// The cumulative counter route (`/projects/{id}/consumption`) has no timeline
+// and its refresh cadence / metering offset are unmodelled, so it can only
+// ever be a coarse sanity band -- it is read here with `--counter` and is
+// never used as the window.
+//
+// Usage:
+//   NEON_API_KEY=... node scripts/read-neon-egress-window.mjs \
+//     --from 2026-12-10T08:00:00Z --to 2026-12-11T08:00:00Z \
+//     [--expect-buckets 24] [--counter] [--json]
+//
+// The API key is read from the environment and is never printed, logged or
+// written to stdout/stderr.
+//
+// Exit codes:
+//   0 -- window read and every assertion passed
+//   1 -- usage error, or an assertion failed (the window is NOT trustworthy)
+//   2 -- the API call failed (HTTP/network/parse); nothing was measured
+//
+// Why the assertions matter: the API returns the in-progress hour when `to`
+// is in the future, so a naive read can silently sum 25 buckets with a
+// partial tail and look like a 24-hour window. This script refuses to report
+// a number unless the bucket count, the boundaries and the contiguity all
+// match exactly what was asked for.
+//
+// The per-bucket series is carried in the result (`series`), not only its
+// count. The window's history expires (the v2 history's lower bound rolls at
+// 7 days and is floored by the billing period), so a window that is read once
+// can never be re-read later: the series that came with THAT read is the only
+// surviving witness of it. A total alone cannot be re-derived into buckets,
+// which is why the series is emitted rather than summarised.
+
+import process from "node:process";
+
+const NEON_API_BASE = "https://console.neon.tech/api/v2";
+const PROJECT_ID = "odd-breeze-32823209";
+const ORG_ID = "org-dry-grass-92330972";
+const METRICS = "public_network_transfer_bytes,private_network_transfer_bytes";
+const HOUR_MS = 3600_000;
+
+function usage(message) {
+  if (message) console.error(`ERROR: ${message}`);
+  console.error(
+    [
+      "Usage:",
+      "  NEON_API_KEY=... node scripts/read-neon-egress-window.mjs \\",
+      "    --from <ISO-UTC> --to <ISO-UTC> [--expect-buckets 24] [--counter] [--json]",
+      "",
+      "  --from/--to          the closed window boundaries (UTC ISO-8601)",
+      "  --expect-buckets     required bucket count (default 24)",
+      "  --counter            also read the cumulative counter as a sanity band",
+      "  --json               emit machine-readable JSON instead of a table",
+      "",
+      "The result always carries the per-bucket `series` (timeframe_start,",
+      "timeframe_end, public bytes, private bytes) next to the window totals;",
+    ].join("\n"),
+  );
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const args = { expectBuckets: 24, counter: false, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--from") args.from = argv[++i];
+    else if (arg === "--to") args.to = argv[++i];
+    else if (arg === "--expect-buckets") args.expectBuckets = Number(argv[++i]);
+    else if (arg === "--counter") args.counter = true;
+    else if (arg === "--json") args.json = true;
+    else if (arg === "--help" || arg === "-h") usage(null);
+    else usage(`unknown argument: ${arg}`);
+  }
+  if (!args.from || !args.to) usage("--from and --to are required");
+  if (!Number.isInteger(args.expectBuckets) || args.expectBuckets < 1) {
+    usage("--expect-buckets must be a positive integer");
+  }
+  return args;
+}
+
+function parseInstant(value, label) {
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) usage(`${label} is not a parseable instant: ${value}`);
+  return ms;
+}
+
+function iso(ms) {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+async function apiGet(path, apiKey) {
+  const response = await fetch(`${NEON_API_BASE}${path}`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(`HTTP ${response.status} from ${path}: ${body.slice(0, 300)}`);
+  }
+  return response.json();
+}
+
+function collectBuckets(payload) {
+  const buckets = [];
+  for (const project of payload.projects ?? []) {
+    for (const period of project.periods ?? []) {
+      for (const entry of period.consumption ?? []) {
+        const metrics = {};
+        for (const metric of entry.metrics ?? []) {
+          metrics[metric.metric_name] = metric.value;
+        }
+        buckets.push({
+          timeframe_start: entry.timeframe_start,
+          timeframe_end: entry.timeframe_end,
+          publicBytes: metrics.public_network_transfer_bytes ?? 0,
+          privateBytes: metrics.private_network_transfer_bytes ?? 0,
+        });
+      }
+    }
+  }
+  return buckets;
+}
+
+function fail(message, details = {}) {
+  console.error(`ASSERTION FAILED: ${message}`);
+  for (const [key, value] of Object.entries(details)) {
+    console.error(`  ${key}: ${value}`);
+  }
+  process.exit(1);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const apiKey = process.env.NEON_API_KEY;
+  if (!apiKey) {
+    console.error("ERROR: NEON_API_KEY is not set in the environment.");
+    process.exit(2);
+  }
+
+  const fromMs = parseInstant(args.from, "--from");
+  const toMs = parseInstant(args.to, "--to");
+  if (toMs <= fromMs) usage("--to must be after --from");
+  const observedHours = (toMs - fromMs) / HOUR_MS;
+
+  // A window that has not closed yet cannot be measured: the API returns the
+  // in-progress hour for it, and that bucket keeps moving.
+  const nowMs = Date.now();
+  if (toMs > nowMs) {
+    console.error(
+      `ERROR: the window ends at ${iso(toMs)}, which is in the future (now ${iso(nowMs)}). ` +
+        "A window must be closed before it is read.",
+    );
+    process.exit(1);
+  }
+
+  // A window whose boundaries are not on the hour can never be satisfied by
+  // an hourly series, and the bucket-count check would MISCLASSIFY it as a
+  // CLAMP -- a cause an operator cannot act on at the after row, where no
+  // re-anchor door exists.  So the misalignment is its OWN cause, checked
+  // BEFORE the read: floor the instant to the hour and read again.
+  const fromDate = new Date(fromMs);
+  const toDate = new Date(toMs);
+  if (
+    fromDate.getUTCMinutes() !== 0 ||
+    fromDate.getUTCSeconds() !== 0 ||
+    toDate.getUTCMinutes() !== 0 ||
+    toDate.getUTCSeconds() !== 0
+  ) {
+    console.error(
+      `ERROR: the window ${iso(fromMs)} -> ${iso(toMs)} is not on the hour grid the ` +
+        "hourly series is measured on, so no read can satisfy it. This is NOT a clamp " +
+        "(a clamp means the history's lower bound truncated the read) and NOT a " +
+        "publication lag. Floor the instant to the hour and read again.",
+    );
+    process.exit(1);
+  }
+
+  const query = new URLSearchParams({
+    from: iso(fromMs),
+    to: iso(toMs),
+    granularity: "hourly",
+    org_id: ORG_ID,
+    metrics: METRICS,
+    project_ids: PROJECT_ID,
+    limit: "100",
+  });
+
+  let payload;
+  try {
+    payload = await apiGet(`/consumption_history/v2/projects?${query}`, apiKey);
+  } catch (error) {
+    console.error(`ERROR: hourly series read failed: ${error.message}`);
+    process.exit(2);
+  }
+
+  const raw = collectBuckets(payload).sort((a, b) =>
+    a.timeframe_start < b.timeframe_start ? -1 : a.timeframe_start > b.timeframe_start ? 1 : 0,
+  );
+
+  // Drop any bucket that starts at or after the window end (the partial tail
+  // the API returns for a window that has not fully closed).
+  const dropped = raw.filter((bucket) => Date.parse(bucket.timeframe_start) >= toMs);
+  const buckets = raw.filter((bucket) => Date.parse(bucket.timeframe_start) < toMs);
+
+  if (buckets.length === 0) {
+    console.error(
+      "ERROR: the hourly series returned no buckets for this window. The window lies entirely " +
+        "outside the readable history (the billing period start), so the read is void -- it is a " +
+        "clamp, not a publication lag. Apply the named fallback; never substitute silently.",
+    );
+    process.exit(2);
+  }
+  if (buckets.length !== args.expectBuckets) {
+    const firstStart = buckets[0].timeframe_start;
+    const lastEnd = buckets[buckets.length - 1].timeframe_end;
+    const missing = args.expectBuckets - buckets.length;
+    // A shortfall and a clamp look the same to a bucket-count check, and they
+    // need opposite responses, so they are never reported as one failure:
+    //   * first bucket starts exactly at the window start -> the series has
+    //     not published the window's final bucket(s) yet (publication lag).
+    //     Re-read the SAME window later; do not re-anchor, do not substitute.
+    //   * first bucket starts LATER than the window start -> the history's
+    //     lower bound has silently truncated the read (clamp). Apply the
+    //     named fallback (re-anchor) and record it; never substitute silently.
+    const cause =
+      Date.parse(firstStart) === fromMs
+        ? "PUBLICATION LAG -- the first bucket starts exactly at the window start, so the series " +
+          "has not published the window's final bucket(s) yet. Re-read the SAME window later; " +
+          "do NOT re-anchor and do NOT substitute another window."
+        : "CLAMP -- the first bucket starts later than the window start, so the history's lower " +
+          "bound has silently truncated the read. Apply the named fallback (re-anchor to another " +
+          "complete 24-hour window) and record it; never substitute a window silently.";
+    fail(`expected ${args.expectBuckets} buckets, got ${buckets.length} (${missing} missing)`, {
+      window: `${iso(fromMs)} -> ${iso(toMs)}`,
+      first: firstStart,
+      last: lastEnd,
+      dropped_partial_tail: dropped.length,
+      cause,
+    });
+  }
+  if (Date.parse(buckets[0].timeframe_start) !== fromMs) {
+    fail("first bucket does not start at the window start", {
+      expected: iso(fromMs),
+      actual: buckets[0].timeframe_start,
+    });
+  }
+  if (Date.parse(buckets[buckets.length - 1].timeframe_end) !== toMs) {
+    fail("last bucket does not end at the window end", {
+      expected: iso(toMs),
+      actual: buckets[buckets.length - 1].timeframe_end,
+    });
+  }
+  for (let i = 1; i < buckets.length; i += 1) {
+    const previousEnd = Date.parse(buckets[i - 1].timeframe_end);
+    const thisStart = Date.parse(buckets[i].timeframe_start);
+    if (thisStart !== previousEnd) {
+      fail("buckets are not contiguous", {
+        gap_between: `${buckets[i - 1].timeframe_end} -> ${buckets[i].timeframe_start}`,
+      });
+    }
+  }
+
+  const publicBytes = buckets.reduce((total, bucket) => total + bucket.publicBytes, 0);
+  const privateBytes = buckets.reduce((total, bucket) => total + bucket.privateBytes, 0);
+  const projectedMonthlyBytes = Math.round((publicBytes / observedHours) * 24 * 30);
+
+  // The retained witness: the per-bucket series behind the totals above, in
+  // the API's own field names so it can be checked against the raw response.
+  const series = buckets.map((bucket) => ({
+    timeframe_start: bucket.timeframe_start,
+    timeframe_end: bucket.timeframe_end,
+    public_network_transfer_bytes: bucket.publicBytes,
+    private_network_transfer_bytes: bucket.privateBytes,
+  }));
+
+  let counter = null;
+  if (args.counter) {
+    try {
+      const payloadCounter = await apiGet(`/projects/${PROJECT_ID}/consumption`, apiKey);
+      counter = {
+        as_of: iso(Date.now()),
+        data_transfer_bytes: payloadCounter.data_transfer_bytes ?? null,
+      };
+    } catch (error) {
+      // The counter is a sanity band only; failing to read it must not fail
+      // the window read, but it must be visible.
+      counter = { as_of: iso(Date.now()), error: error.message };
+    }
+  }
+
+  const result = {
+    window: { from: iso(fromMs), to: iso(toMs), observed_hours: observedHours },
+    // The read's own as-of instant: the record states when the window was
+    // read, and the fill checks a DERIVED window's closure against it.
+    read_at: iso(Date.now()),
+    buckets: buckets.length,
+    dropped_partial_tail: dropped.length,
+    public_network_transfer_bytes: publicBytes,
+    private_network_transfer_bytes: privateBytes,
+    projected_monthly_bytes: projectedMonthlyBytes,
+    projected_monthly_gb: Number((projectedMonthlyBytes / 1e9).toFixed(3)),
+    series,
+    counter,
+  };
+
+  if (args.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  console.log(`Window            : ${result.window.from} -> ${result.window.to}`);
+  console.log(`Observed hours    : ${result.window.observed_hours}`);
+  console.log(`Buckets           : ${result.buckets} (expected ${args.expectBuckets})`);
+  console.log(`Dropped tail      : ${result.dropped_partial_tail}`);
+  console.log(`public_network_transfer_bytes : ${publicBytes}`);
+  console.log(`private_network_transfer_bytes: ${privateBytes}`);
+  console.log(`Projected monthly : ${projectedMonthlyBytes} B (${result.projected_monthly_gb} GB/30d)`);
+  console.log("");
+  console.log("Per-bucket series (the retained witness; the sum equals the window totals):");
+  for (const bucket of series) {
+    console.log(
+      `  ${bucket.timeframe_start} -> ${bucket.timeframe_end}  ` +
+        `public=${bucket.public_network_transfer_bytes}  private=${bucket.private_network_transfer_bytes}`,
+    );
+  }
+  if (counter) {
+    console.log(
+      counter.error
+        ? `Counter (band)    : UNAVAILABLE - ${counter.error}`
+        : `Counter (band)    : ${counter.data_transfer_bytes} B as of ${counter.as_of}`,
+    );
+  }
+}
+
+await main();

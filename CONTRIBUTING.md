@@ -246,6 +246,14 @@ monolith, whose test fixtures and log strings ship hard-coded paths;
 the path shapes it detects; and `scripts/test/check-no-absolute-paths.test.mjs`
 — its unit test, whose fixtures are those same shapes.
 
+The two skip mechanisms are not interchangeable. The basename list
+(node_modules, dist, build, target, coverage, and the rest of the set) names
+DIRECTORIES the lint never descends into and is matched against directories
+only — a source FILE that happens to carry one of those names is ordinary
+source and is scanned. The path-prefixed list above is matched against the
+repo-root-relative path and is the only mechanism that can exempt an
+individual file (a fixture file has no directory of its own to opt out).
+
 ## System spec maintenance
 
 `docs/systems/` contains durable system specs that describe how shipped features work. These must stay in sync with the code.

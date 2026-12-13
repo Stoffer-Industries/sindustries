@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 import time
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 # Bootstrap `agents.lib` so `from agents.lib import safe_run` works under plain
@@ -212,10 +214,56 @@ GITHUB_PR_URL_RE = re.compile(
 
 
 def _comment_texts(task: dict[str, Any]) -> list[str]:
-    return [
-        str(comment.get("text") or comment.get("body") or "").strip()
-        for comment in task.get("comments") or []
-    ]
+    """The comment texts the classifier reads.
+
+    A detail-hydrated task carries the whole thread. A projection-hydrated
+    task carries the thread's derived facts instead, so the texts are
+    rebuilt from them. The server computes those facts from the same rows,
+    with the same prefixes and the same ordering, that the detail route
+    uses, so both paths select the same markers and the same comments.
+    """
+    if "comments" in task:
+        return [
+            str(comment.get("text") or comment.get("body") or "").strip()
+            for comment in task.get("comments") or []
+        ]
+    return _projection_texts(task)
+
+
+def _projection_texts(projection: dict[str, Any]) -> list[str]:
+    """Rebuild the comment texts the queue reads from a workflow projection.
+
+    The projection replaces the thread with five facts: a boolean for the
+    tech design marker, one for its waiver, one for the delivery evidence,
+    and the text of the latest progress and delivery comments. The marker
+    booleans are the projection's ``EXISTS`` over the same prefixes
+    ``_has_prefix`` reads, and the two comments are the same comments
+    ``_latest_tagged_comment`` would pick from the thread.
+    """
+    texts: list[str] = []
+    if projection.get("hasTechDesign"):
+        texts.append(TECH_DESIGN_TAG)
+    if projection.get("hasTechDesignWaiver"):
+        texts.append(TECH_DESIGN_WAIVER_TAG)
+    delivery = _projection_comment_text(projection.get("latestDeliveryComment"))
+    if delivery:
+        texts.append(delivery)
+    elif projection.get("hasDeliveryMarker"):
+        # Delivery evidence is present but the comment itself is not
+        # readable, so the marker stands in for it: the evidence is there,
+        # the URLs inside it are not.
+        texts.append(DELIVERY_TAGS[0])
+    progress = _projection_comment_text(projection.get("latestProgressComment"))
+    if progress:
+        texts.append(progress)
+    return texts
+
+
+def _projection_comment_text(comment: Any) -> str:
+    """The text of one projection comment, or "" when the projection has none."""
+    if not isinstance(comment, dict):
+        return ""
+    return str(comment.get("text") or comment.get("body") or "").strip()
 
 
 def _has_prefix(texts: list[str], prefixes: tuple[str, ...]) -> bool:
@@ -606,6 +654,127 @@ def build_queue(
     }
 
 
+# Pass-local task-detail cache.
+#
+# The assignee, workflow-gate-owner, attention-owner and pending-approval
+# buckets overlap, so one pass used to hydrate the same task once per bucket.
+# Every detail response carries the task's full comment thread, so those
+# duplicate reads are the dominant cost of a heartbeat pass: an instrumented
+# pass on 2026-12-11 measured 23 detail reads for 12 unique task IDs on the
+# reviewer agent, ~2.4 MB of duplicated response per pass, every pass.
+#
+# The cache lives for one process (one queue pass), so it can never serve
+# data across passes. Within a pass each task resource is read once and
+# reused. Task ``f597a4a3`` tracks the production Neon egress this causes.
+_TASK_DETAIL_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_TASK_PROJECTION_OMITTED_IDS: set[str] = set()
+_TASK_PROJECTION_HYDRATED_IDS: set[str] = set()
+
+
+def reset_task_detail_cache() -> None:
+    """Drop pass-local task details and projection omission evidence."""
+    _TASK_DETAIL_CACHE.clear()
+    _TASK_PROJECTION_OMITTED_IDS.clear()
+    _TASK_PROJECTION_HYDRATED_IDS.clear()
+
+
+def _record_task_projection_omission(task_id: str) -> None:
+    """Record one task omitted because its compact projection was unreadable."""
+    _TASK_PROJECTION_OMITTED_IDS.add(str(task_id))
+
+
+PROJECTION_LEDGER_ENV = "TASKS_QUEUE_PROJECTION_LEDGER"
+DEFAULT_PROJECTION_LEDGER = pathlib.Path.home() / ".openclaw" / "state" / "task-projection-runs.jsonl"
+
+
+def _projection_ledger_path() -> pathlib.Path:
+    configured = (os.getenv(PROJECTION_LEDGER_ENV) or "").strip()
+    return pathlib.Path(configured).expanduser() if configured else DEFAULT_PROJECTION_LEDGER
+
+
+def _append_projection_ledger(event: dict[str, Any]) -> None:
+    """Append one atomic, pass-local projection audit event.
+
+    A start without a matching completion is evidence that the queue died
+    mid-pass. The AC1 admissibility checker treats that hour as invalid rather
+    than letting a partial, artificially cheap pass flatter the egress result.
+    """
+    if not _projection_enabled():
+        return
+    path = _projection_ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+
+
+def _task_detail(base: str, task_id: str) -> dict[str, Any]:
+    """Return a task detail, fetching it at most once per pass.
+
+    Same payload shape as ``tasks_api_client.get_task``, and the same
+    "never None" contract: a null payload degrades to ``{}`` so the
+    downstream ``task.get(...)`` calls cannot raise ``AttributeError``.
+
+    The ``or {}`` also keeps the memo honest. A cached ``{}`` is not None, so
+    an empty task is served from the cache instead of being re-read on every
+    bucket that touches it -- without the guard, a None detail would defeat
+    the cache entirely.
+
+    A lane that opted into the compact workflow projection hydrates from the
+    projection route instead of the detail route; the payload shape the
+    classifier sees is the same either way.
+    """
+    key = (base.rstrip("/"), str(task_id))
+    detail = _TASK_DETAIL_CACHE.get(key)
+    if detail is None:
+        if _projection_enabled():
+            detail = _projected_task(base, task_id)
+        else:
+            detail = tasks_api_client.get_task(task_id, base_url=base) or {}
+        _TASK_DETAIL_CACHE[key] = detail
+    return detail
+
+
+def _projection_enabled() -> bool:
+    """Whether this lane hydrates through the compact workflow projection.
+
+    Default OFF. A lane opts in by setting ``TASKS_QUEUE_PROJECTION=1`` in
+    its own lane definition, so one lane can flip without touching another
+    (task f597a4a3, rollout step 3).
+    """
+    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() == "1"
+
+
+def _projected_task(base: str, task_id: str) -> dict[str, Any]:
+    """Hydrate one task from the compact workflow projection.
+
+    The projection is the detail route's strict subset with the comment
+    thread replaced by the derived facts the queue reads. A task can be
+    archived or deleted between the list call and hydration, and transport
+    failures can affect either route identically. Any projection failure
+    therefore degrades to ``{}`` instead of crashing the whole queue pass or
+    retrying the same unavailable task through the detail route.
+    """
+    try:
+        projection = tasks_api_client.get_workflow_projection(task_id, base_url=base) or {}
+        if projection.get("id"):
+            _TASK_PROJECTION_HYDRATED_IDS.add(str(projection["id"]))
+            return projection
+        _record_task_projection_omission(task_id)
+        _log(f"projection hydration unavailable for task {task_id}; omitting it")
+        return {}
+    except Exception as error:
+        _record_task_projection_omission(task_id)
+        _log(
+            f"projection hydration failed for task {task_id}; omitting it: "
+            f"{type(error).__name__}: {error}"
+        )
+        return {}
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
     summaries = tasks_api_client.list_tasks(
@@ -614,7 +783,7 @@ def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[s
         assignee=assignee,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> list[dict[str, Any]]:
@@ -626,7 +795,7 @@ def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> l
         workflow_gate_owner=name,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def _current_outstanding_gate_for_owner(
@@ -700,7 +869,7 @@ def fetch_attention_owner_tasks(name: str, base_url: str | None = None) -> list[
         attention_owner=name,
         base_url=base,
     )
-    return [tasks_api_client.get_task(task["id"], base_url=base) for task in summaries]
+    return [_task_detail(base, task["id"]) for task in summaries]
 
 
 def _build_attention_page_items(
@@ -941,7 +1110,7 @@ def fetch_pending_tech_design_approvals(base_url: str | None = None) -> list[dic
     ]
     approvals = []
     for summary in candidates:
-        task = pending_approvals.fetch_task_detail(base, summary["id"])
+        task = _task_detail(base, summary["id"])
         url = pending_approvals.tech_design_url(task)
         if not url or pending_approvals.tech_design_approved(task):
             continue
@@ -1459,9 +1628,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    projection_run_id = str(uuid.uuid4())
+    projection_started_at = datetime.now(timezone.utc)
+    _append_projection_ledger({
+        "event": "start",
+        "runId": projection_run_id,
+        "agent": args.assignee,
+        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
+    })
     global _VERBOSE, _GH_API_CALL_COUNT
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
+    reset_task_detail_cache()
     global _PR_HYDRATION_DEGRADE_REASON, _REPO_COVERAGE, _CREDENTIAL_RESOLUTION
     _PR_HYDRATION_DEGRADE_REASON = None
     _REPO_COVERAGE = {}
@@ -1530,6 +1708,22 @@ def main() -> None:
     # PRs" — see infra/runbooks/agent-github-identity-profile-unprovisioned.md.
     if _PR_HYDRATION_DEGRADE_REASON is not None:
         queue["prHydrationDegraded"] = _PR_HYDRATION_DEGRADE_REASON
+    queue["taskProjectionOmissionCount"] = len(_TASK_PROJECTION_OMITTED_IDS)
+    if _TASK_PROJECTION_OMITTED_IDS:
+        queue["taskProjectionDegraded"] = {
+            "reason": "projection-hydration-omitted",
+            "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
+        }
+    _append_projection_ledger({
+        "event": "complete",
+        "runId": projection_run_id,
+        "agent": args.assignee,
+        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
+        "completedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "hydratedTaskCount": len(_TASK_PROJECTION_HYDRATED_IDS),
+        "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
+        "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
+    })
     # Report which repositories were projected, and how each one fared. An
     # empty PR collection is only meaningful next to this: "no PRs" and "that
     # repo failed to project" are different states, and only one of them is
