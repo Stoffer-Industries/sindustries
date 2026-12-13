@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: [
+      'test/board-read-ordering.integration.test.ts',
       'test/db-integration.test.ts',
       'test/statusTransition.integration.test.ts',
       'test/taskAttentionOwnersPositionMove.test.ts',
