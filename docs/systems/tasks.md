@@ -550,7 +550,7 @@ Base path: `/api/v1`
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/tasks` | List with filters: status, priority, assignee, tag, q, blocked, taskType, cursor, workflowGateOwner, attentionOwner. Returns the **bounded summary** projection and supports conditional reads (`ETag` / `If-None-Match`) — see [List summary and conditional read](#list-summary-and-conditional-read) |
+| `GET` | `/tasks` | List with filters: status, priority, assignee, tag, q, blocked, taskType, cursor, workflowGateOwner, attentionOwner. Returns the **bounded summary** projection and supports conditional reads (`ETag` / `If-None-Match`) — see [List summary and conditional read](#list-summary-and-conditional-read) and [Board read ordering and cursor contract](#board-read-ordering-and-cursor-contract) |
 | `POST` | `/tasks` | Create task |
 | `GET` | `/tasks/:id` | Get the complete task with comments, tags, dependencies, approvals, attention owners, derived workflowGates — the detail half of the [list summary](#list-summary-and-conditional-read) split |
 | `PATCH` | `/tasks/:id` | Partial update — status, priority, assignee, tags, specChecksum, description, dependsOnIds, attentionOwners. A status transition that violates an approval prerequisite is rejected with `409` and leaves the task unchanged — see [Enforced status transitions](#enforced-status-transitions) |
@@ -567,7 +567,7 @@ Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`.
 
 **Spec drift guard:** ordinary `PATCH /tasks/:id` description changes preserve drift protection and revoke an approved spec row when ACs change. An intentional post-lock revision uses `PATCH { description, resyncSpecChecksum: true }`; only Tom or Quinn may call it, the server computes the new checksum, and description + checksum + audit comment commit in one transaction without revoking approvals. Clients never submit the replacement hash. The Comments endpoint (`POST /tasks/:id/comments`) does **not** apply the drift guard — comments are meta-discussion, not scope changes.
 
-**Cursor pagination:** `GET /tasks` returns a `nextCursor` token. Pass as `cursor=` to page. Default limit: 50.
+**Cursor pagination:** `GET /tasks` returns a `nextCursor` token. Pass as `cursor=` to page. Default limit: 50. The board's ordering relation and the cursor contract — including why **a short page is not exhaustion** — are in [Board read ordering and cursor contract](#board-read-ordering-and-cursor-contract).
 
 ### List summary and conditional read
 
@@ -582,6 +582,68 @@ Everything else is **detail-only** and lives behind `GET /api/v1/tasks/:id`: `de
 **The conditional contract.** The list route reads the revision row *before* the collection query and builds a weak validator from it plus a hash of the normalised query (`W/"tasks-summary-v1-<revision>-<query-hash>"`). A matching `If-None-Match` is answered `304` with the same validator and **the collection query never runs**. Unknown and malformed validators are cache misses. The validator carries no task data, no user id and no credential; the response sends `Cache-Control: private, no-cache` and `Vary: Authorization`. A missing revision row is a deploy defect and fails loudly (`500`) rather than serving a collection that no validator can protect.
 
 **Contract change to note (cross-task).** The list projection no longer carries derived `workflowGates`, so task `7db08a30`'s "list/detail gate parity" AC now holds on the detail route only. The `?workflowGateOwner` filter still derives the same gates server-side, so the filter and the detail payload agree by construction; the rows it selects are simply not shipped with gate data.
+
+### Board read ordering and cursor contract
+
+`GET /api/v1/tasks` has **ONE ordering relation**, and every surface that
+orders task rows takes its definition from a single module:
+`services/tasks-api/src/routes/tasks/_ordering.ts` (task `e1fb80f5`,
+design rule R5).
+
+**The relation is `(createdAt desc, id desc)`.** It appears as:
+
+| Surface | Where | What it uses |
+|---|---|---|
+| The DB order of the plain read | `tasks.ts` — `orderBy: BOARD_ORDER_BY` | the relation |
+| The DB order of the gate-narrowing read | `tasks.ts` — `orderBy: BOARD_ORDER_BY` | the relation |
+| The cursor predicate (the keyset) | `cursorWhere(cursor)` | the relation |
+| The in-memory sort of a complete read | `sortTaskRows` → `compareTaskCreatedAtDesc` / `compareTaskIds` | the relation |
+| The test fixture's mock | `fixtureFindMany` → the route's own `compareTaskIds` | the relation |
+
+A second definition of the ordering anywhere else is a defect, not a style
+preference: the defect this task closed was exactly that — the page was
+sorted by `priority` in memory while the cursor was encoded from
+`(createdAt, id)`, so the board served **205 duplicate rows** and **one task
+silently missing** per exhausted default read.
+
+**The cursor is encoded from that same relation.** `page.nextCursor` carries
+the `(createdAt, id)` of the last **decided** row, and the next page's
+predicate is the keyset form of the relation:
+`createdAt < cursor.createdAt OR (createdAt = cursor.createdAt AND id < cursor.id)`.
+The second clause is the `id` tie-break and it is not optional: a
+`createdAt`-only keyset either re-reads the rows that share the cursor's
+`createdAt` (duplicates) or never reads them again (silent loss).
+
+**`id` is a Postgres `uuid` (`@db.Uuid`), so it is ordered by its 16-byte
+value.** The in-memory comparator `compareTaskIds` reproduces that by
+comparing the canonical lowercase hex text code unit-wise (a hex digit's
+value is monotonic in its ASCII code, and the hyphens sit at the same
+offsets in every uuid). `localeCompare` is **not** that relation — ICU
+collation is ascending by contract and folds case — and it is not used.
+
+**What `sort` means.** A **paginated** read is served in the cursor's own
+ordering. `sort` applies to unpaginated / single-page reads: the in-memory
+sort runs only on a read that returns the complete set in one page (the
+plain path's `!hasMore && !isContinuation`, the gate path's
+`isCompleteRead`). A client that asks for `sort=priority` **and** follows
+the cursor gets the cursor's ordering, by design — priority is not part of
+the key, so it cannot be encoded in it.
+
+**A short page is not exhaustion.** The server's exhaustion test is
+`rows.length <= limit`, which means "the database returned fewer than
+`limit + 1` rows" — and that reading is valid **only because `take` is the
+constant `limit + 1`** (independent of the page slots still free). A page
+shorter than the limit is therefore **not** a promise that the board
+continues: the gate-narrowing path filters rows after the fetch, so a page
+can come back short while survivors remain behind the cursor.
+
+- **Exhaustion is `page.hasNextPage === false`.** It is the only signal.
+  A client that stops because a page came back short stops early and misses
+  rows.
+- **Read to exhaustion by following `page.nextCursor`**, and compare
+  `rows read` against `distinct ids` — if they differ, the read duplicated
+  or dropped a row. That comparison is what the census in
+  `pending_tech_design_approvals.py` prints.
 
 ### Task change stream (SSE)
 

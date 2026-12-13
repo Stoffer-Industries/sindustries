@@ -44,6 +44,11 @@ export function compareTaskIds(a: string, b: string): number {
 
 /**
  * Compare two task rows' `createdAt` in the board's ordering (descending).
+ *
+ * A non-Date `createdAt` THROWS here on purpose. The previous form
+ * (`b.createdAt - a.createdAt`) degraded to `NaN` on a non-Date value,
+ * which is a silently unstable sort; a throw turns that into a loud 500.
+ * Do not "fix" it back into a coercion. Prisma always returns a `Date`.
  */
 export function compareTaskCreatedAtDesc(a: Date, b: Date): number {
   const left = a.getTime();
