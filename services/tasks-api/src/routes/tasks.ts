@@ -450,10 +450,24 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         take: limit + 1
       });
 
-      const sortedTasks = sortTaskRows(tasks, sortValue);
-      hasNextPage = sortedTasks.length > limit;
-      const pageTasks = sortedTasks.slice(0, limit);
+      // One ordering per read (R1). The rows are fetched in the cursor's own
+      // ordering `(createdAt desc, id desc)`, so a read that paginates must
+      // emit them in exactly that order: re-sorting the page in memory moves
+      // rows across the page boundary, which both re-reads rows the next page
+      // returns (duplicates) and drops rows the next page never sees (silent
+      // loss). The in-memory sort survives only for a read that returns the
+      // complete set in one page, where it cannot contradict a continuation
+      // (R2). `sort=` stays accepted on a paginated read and is a no-op there
+      // (D3 = A): the envelope and the parameter surface are unchanged.
+      const hasMore = tasks.length > limit;
+      const pageTasks = hasMore
+        ? tasks.slice(0, limit)
+        : sortTaskRows(tasks, sortValue);
+      hasNextPage = hasMore;
       pagePayloads = pageTasks.map(mapTaskSummary);
+      // The cursor is the last EMITTED row (R4), so the `limit + 1` existence
+      // row is re-read by the next page instead of being dropped between two
+      // pages.
       nextCursorSource = pageTasks.at(-1) ?? null;
     } else {
       // The SQL pre-filter over-approximates, so a single page can hold fewer
