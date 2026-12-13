@@ -77,6 +77,34 @@ export const BOARD_FIXTURE: BoardFixtureRow[] = [
 export const BOARD_FIXTURE_IDS_IN_CURSOR_ORDER = BOARD_FIXTURE.map((r) => r.id);
 
 /**
+ * The SAME board, in the shape the `?workflowGateOwner` narrowing path
+ * needs: every row carries an outstanding `qa_agent` gate (owner Ash) for
+ * its `doing` status, so the narrowing filter keeps all six rows and the
+ * cursor is the only thing under test.
+ *
+ * The board is the SAME board — same ids, same `createdAt`, same priority
+ * order — so both paths are proved against one dataset rather than two
+ * look-alikes.
+ */
+export function gateFixtureRows(rows: BoardFixtureRow[] = BOARD_FIXTURE) {
+  return rows.map((row) => ({
+    ...row,
+    status: 'doing',
+    taskType: 'code',
+    specChecksum: null,
+    approvals: [],
+    attentionOwners: [],
+    comments: [],
+    dependencies: [],
+    dependedOnBy: [],
+    analyticsEvents: [],
+    workflowHandoffRoleId: null,
+    workflowHandoffGate: null,
+    workflowHandoffReason: null
+  }));
+}
+
+/**
  * A prisma `findMany` mock that honours the cursor keyset the way the
  * database does, so a paged read exercises the real continuation instead of
  * replaying the same page.
