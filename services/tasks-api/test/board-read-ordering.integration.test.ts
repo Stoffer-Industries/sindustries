@@ -27,8 +27,8 @@ import {
  *     `id` tie-break alone (the case the shared board fixture could not
  *     express, because every row there had a distinct `createdAt`);
  *   - one pair of ids differs ONLY in the last byte, so an ordering that
- *     compared a prefix (or folded case) would tie them and could pick
- *     either — the comparator has to be total;
+ *     compared a PREFIX would tie them and could pick either — the
+ *     comparator has to be total;
  *   - the other ids differ at the FIRST byte, so a comparator that only
  *     looked at the leading block would also fail.
  *
@@ -36,6 +36,16 @@ import {
  * the cursor is the last EMITTED row, exhaustion is "fewer than limit + 1
  * came back"), for several page sizes, and the result must be the complete
  * set, exactly once, in the DB's order.
+ *
+ * WHAT THIS FILE DOES NOT PROVE: that the comparator differs from ICU
+ * collation. It cannot, and no fixture of this column could — a `uuid`
+ * column stores canonical lowercase hex, so the two relations agree on
+ * every id it can hold, and a comparator that still used `localeCompare`
+ * would pass this file unchanged. The comparator is written to the column's
+ * DOCUMENTED order (the 16-byte order) rather than to a locale-dependent
+ * collation: that is a hardening. The defect this file DOES prove is the one
+ * the bite exercises — the cursor's missing `id` clause over a non-unique
+ * sort key, which loses rows silently.
  */
 
 const { prisma } = await import('../src/lib/prisma.ts');
@@ -84,8 +94,7 @@ type Slot = { label: string; group: string; slot: number; createdAt: Date };
  *   is the sibling the keyset's `id` clause exists to carry over.
  * - `high-2`, `low-3`, `low-2` (T1) — a three-way tie. `low-2` and
  *   `low-3` differ ONLY in the last byte of the uuid, so this pair is
- *   where a comparator that stopped early, or folded case, would tie and
- *   pick arbitrarily.
+ *   where a comparator that stopped early would tie and pick arbitrarily.
  * - `high-3`, `mid-2` (T0) — a tie decided in the first block again.
  */
 const SLOTS: Slot[] = [
@@ -178,8 +187,9 @@ async function walkPages(
 }
 
 beforeAll(async () => {
-  // A previous run that died mid-test can leave rows behind; the ids are
-  // fixed, so clean first or the create fails on the primary key.
+  // A previous run that died mid-test can leave rows behind, so clear
+  // them first. The ids are NOT fixed — they carry a per-run token — so
+  // this cannot collide with an earlier run, it only clears its rows.
   await prisma.task.deleteMany({ where: { title: { startsWith: PROBE_TITLE_PREFIX } } });
   await prisma.task.createMany({
     data: PROBE_ROWS.map((row) => ({

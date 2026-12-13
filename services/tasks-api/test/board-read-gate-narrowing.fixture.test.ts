@@ -43,10 +43,17 @@ vi.mock('../src/lib/prisma.ts', () => ({
 const { createApp } = await import('../src/app.ts');
 
 /**
- * A `findMany` mock that honours BOTH the cursor keyset and `take`, the way
- * the database does — the narrowing path scans in batches of `limit + 1`,
- * so a mock that ignores `take` would hand the route one oversized batch
- * and never exercise the batch bound.
+ * A `findMany` mock that honours the cursor keyset and `take`, the way the
+ * database does — the narrowing path scans in batches of `limit + 1`, so a
+ * mock that ignores `take` would hand the route one oversized batch and
+ * never exercise the batch bound.
+ *
+ * IT MODELS THE FIRST DISJUNCT OF THE KEYSET ONLY (`createdAt < cursor`),
+ * not the second (`createdAt = cursor.createdAt AND id < cursor.id`). The
+ * gate-narrowing fixture's rows all carry a DISTINCT `createdAt`, so the
+ * second disjunct is never reached on this path; the `id` tie-break is
+ * proved by the tie-break fixture and, against a real database, by
+ * `board-read-ordering.integration.test.ts`.
  */
 function gateFindMany(rows: Array<Record<string, unknown>>) {
   return async (args: {

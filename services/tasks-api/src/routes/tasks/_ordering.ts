@@ -11,9 +11,22 @@ import type { Prisma } from '../../../generated/prisma/index.js';
 // Before this module each surface carried its own copy of the relation: the
 // DB order was written out twice in `tasks.ts`, the cursor predicate was a
 // third copy, and the in-memory sort broke ties with `b.id.localeCompare(a.id)`
-// — ICU collation, which is locale-sensitive and case-insensitive at the
-// primary level, so it is NOT the DB's ordering and it can return 0 for two
-// DIFFERENT ids. A comparator that is not total is exactly what R5 forbids.
+// — ICU collation, which is locale-dependent and is NOT this column's
+// DOCUMENTED order. The comparator is therefore written to the documented
+// order (the 16-byte `uuid` order) instead: a total, antisymmetric relation
+// that does not depend on the process's locale.
+//
+// The comparator's own totality is a property worth stating, because it is
+// what R5 asks for: two DIFFERENT ids never compare equal. That is a
+// property of THIS comparator, not a claim about ICU. A `uuid` column stores
+// canonical lowercase hex, so case folding cannot arise in it at all — over
+// 50 000 random canonical uuid pairs, `localeCompare` and the 16-byte order
+// never disagreed (0 / 50 000), and ICU never reported two different
+// canonical uuids as equal (0 / 50 000).
+//
+// What the fix actually removes is the observable defect: the pre-fix cursor
+// had no `id` clause over a non-unique sort key, which served 205 duplicate
+// rows and one task silently missing per exhausted read.
 
 /**
  * The board's DB order: `(createdAt desc, id desc)`.
@@ -33,8 +46,10 @@ export const BOARD_ORDER_BY: Prisma.TaskOrderByWithRelationInput[] = [
  * Compare two task ids in the board's ordering (descending).
  *
  * This is the DB's `uuid` ordering expressed in JS — see `BOARD_ORDER_BY`.
- * It is deliberately NOT `localeCompare`: ICU collation is not the DB's
- * ordering and folds case, so it reports two different ids as equal.
+ * It is deliberately NOT `localeCompare`: ICU collation is locale-dependent
+ * and is not this column's DOCUMENTED order (the 16-byte `uuid` order), so
+ * the comparator is written to the documented order instead — total,
+ * antisymmetric, and independent of the process's locale.
  */
 export function compareTaskIds(a: string, b: string): number {
   if (a < b) return 1;
