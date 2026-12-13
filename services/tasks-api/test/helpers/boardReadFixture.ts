@@ -146,6 +146,14 @@ export function gateFixtureRows(rows: BoardFixtureRow[] = BOARD_FIXTURE) {
  * the previous mock could not express: it filtered on `createdAt` alone, so
  * a row that shared the cursor's `createdAt` was silently dropped instead of
  * being read by the next page.
+ *
+ * IT DOES NOT HONOUR `take`. It returns the WHOLE filtered set, where the
+ * database returns `limit + 1` rows. The route's short-page guard therefore
+ * fires on a batch shape the database never returns, and the DUPLICATE
+ * symptom (a page re-sorted across its own boundary) cannot appear in this
+ * configuration — the mock proves the ORDERING and the keyset, not the
+ * duplicate. The duplicate and the silent loss are proved against a real
+ * database in `board-read-ordering.integration.test.ts`.
  */
 export function fixtureFindMany(rows: BoardFixtureRow[] = BOARD_FIXTURE) {
   return async (args: {

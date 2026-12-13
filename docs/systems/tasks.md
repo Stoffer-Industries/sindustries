@@ -619,7 +619,21 @@ value.** The in-memory comparator `compareTaskIds` reproduces that by
 comparing the canonical lowercase hex text code unit-wise (a hex digit's
 value is monotonic in its ASCII code, and the hyphens sit at the same
 offsets in every uuid). `localeCompare` is **not** that relation — ICU
-collation is ascending by contract and folds case — and it is not used.
+collation is locale-dependent and is not this column's *documented* order —
+and it is not used: the comparator is written to the documented order
+instead, which is a hardening rather than a repair.
+
+It is worth being precise about what is and is not broken here, because the
+difference was once stated too strongly. A `uuid` column stores canonical
+lowercase hex, so ICU's case folding cannot arise in it at all: over 50 000
+random canonical lowercase-hex uuid pairs, `localeCompare` and the 16-byte
+order never disagreed (0 / 50 000), and ICU never reported two different
+canonical uuids as equal (0 / 50 000). The comparator is the byte order
+because the byte order is the **documented** one — not because ICU could tie
+two ids of this column. The defect this work actually removed is the
+**cursor's missing `id` clause** over a non-unique sort key (205 duplicate
+rows and one task silently missing per exhausted read), and that is what the
+tests prove.
 
 **What `sort` means.** A **paginated** read is served in the cursor's own
 ordering. `sort` applies to unpaginated / single-page reads: the in-memory
