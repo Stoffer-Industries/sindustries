@@ -479,7 +479,11 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       // page is full or the candidate source is exhausted.
       const emitted = [];
       let batchCursor = decodedCursor;
-      let lastScanned = null;
+      // R3: ONE cursor basis for this path — the last DECIDED row. Whichever
+      // case the scan ends in sets it (see below); it is never a fallback
+      // between two unrelated rows.
+      let lastDecidedRow = null;
+      let sourceExhausted = false;
       let batches = 0;
 
       while (emitted.length < limit && batches < MAX_FILTER_BATCHES) {
@@ -492,6 +496,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         });
         if (rows.length === 0) {
           hasNextPage = false;
+          sourceExhausted = true;
           break;
         }
 
@@ -499,30 +504,48 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         // evidence rule reads, because it has to derive the same `qa_agent`
         // gate state as the detail projection. Those relations are used to
         // decide whether a row survives the filter — they are never shipped.
-        const candidates = sortTaskRows(rows, sortValue)
+        // R1 on this path: the batch is fetched in the cursor's own ordering
+        // `(createdAt desc, id desc)`, so the survivors are TAKEN in that order
+        // too. A priority re-sort here would move a survivor across the page
+        // boundary — the same defect the plain path had (rows re-read as
+        // duplicates, rows never re-read as silent loss). The in-memory sort
+        // survives only for a read that returns the COMPLETE set in one page
+        // (R2), applied once, at the end.
+        const candidates = rows
           .map((row) => ({ row, payload: mapListTask(row), summary: mapTaskSummary(row) }))
           .filter((candidate) => hasOutstandingGateForOwner(candidate.payload));
 
         const remaining = limit - emitted.length;
         const taken = candidates.slice(0, remaining);
         emitted.push(...taken);
-        lastScanned = rows[rows.length - 1];
+        const batchLastScanned = rows[rows.length - 1];
 
         if (candidates.length > taken.length) {
-          // More surviving tasks exist in this batch than fit on the page.
+          // R3, case 1 — the page filled up and survivors remain in this
+          // batch: the cursor is the LAST EMITTED SURVIVOR. The survivors that
+          // did not fit are older in the cursor's ordering, so the next page
+          // picks them up first. Nothing is skipped.
           hasNextPage = true;
+          lastDecidedRow = taken[taken.length - 1].row;
           break;
         }
         if (rows.length <= limit) {
-          // The candidate source is exhausted.
+          // The candidate source is exhausted: this read is complete.
           hasNextPage = false;
+          sourceExhausted = true;
+          lastDecidedRow = batchLastScanned;
           break;
         }
-        // The batch was fully consumed: continue past its oldest row. The
+        // R3, case 2 — the batch was fully consumed (every survivor in it was
+        // emitted): the cursor is the LAST SCANNED ROW, so the next page
+        // resumes past the whole batch. The scanned band between the last
+        // survivor and the last scanned row holds only non-surviving rows.
+        // The batch was fully consumed, so continue past its oldest row. The
         // narrowing only removes rows from the ordering, so no wanted task
         // is skipped.
         hasNextPage = true;
-        batchCursor = { createdAt: lastScanned.createdAt, id: lastScanned.id };
+        lastDecidedRow = batchLastScanned;
+        batchCursor = { createdAt: batchLastScanned.createdAt, id: batchLastScanned.id };
       }
 
       if (batches >= MAX_FILTER_BATCHES && emitted.length < limit) {
@@ -533,11 +556,18 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         });
       }
 
-      pagePayloads = emitted.map((entry) => entry.summary);
-      // The cursor is the last emitted task. When nothing survived on this
-      // page it is the last row scanned, so the client advances past the
-      // filtered-out candidates instead of re-reading them.
-      nextCursorSource = emitted.at(-1)?.row ?? lastScanned;
+      // R2 — a read that returns the COMPLETE set in one page (no cursor
+      // supplied and the source exhausted) is still sorted by `sort`; a
+      // paginated read — and the last, short page of one — stays in the
+      // cursor's ordering.
+      const isCompleteRead = sourceExhausted && !decodedCursor;
+      const orderedRows = isCompleteRead
+        ? sortTaskRows(emitted.map((entry) => entry.row), sortValue)
+        : emitted.map((entry) => entry.row);
+      pagePayloads = orderedRows.map((row) => mapTaskSummary(row));
+      // ONE cursor basis (R3): the last decided row. Never a fallback between
+      // the last emitted row and the last scanned row.
+      nextCursorSource = lastDecidedRow;
     }
 
     return res.status(200).json({
