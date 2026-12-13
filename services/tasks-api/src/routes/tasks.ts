@@ -24,6 +24,12 @@ import {
   parseTaskId
 } from './tasks/_validation.ts';
 import { decodeCursor, encodeCursor } from './tasks/_pagination.ts';
+import {
+  BOARD_ORDER_BY,
+  compareTaskCreatedAtDesc,
+  compareTaskIds,
+  cursorWhere
+} from './tasks/_ordering.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
 import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
 import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
@@ -65,47 +71,54 @@ const MAX_FILTER_BATCHES = 10;
  * cursor pagination stays approximate for the non-default sorts (unchanged
  * behaviour, extracted here so the batched gate-narrowing path sorts exactly
  * like the single-batch path).
+ *
+ * The tie-break is the board's OWN ordering (`./tasks/_ordering.ts`): every
+ * branch falls back to `(createdAt desc, id desc)`, so the in-memory order
+ * and the cursor order are the same relation and the comparator is TOTAL
+ * (`id` is unique). The tie-break used to be `b.id.localeCompare(a.id)` —
+ * ICU collation, which is locale-sensitive, folds case and is NOT the DB's
+ * `uuid` ordering, so it could report two different ids as equal.
+ *
+ * This sort is applied ONLY to a read that returns the COMPLETE set in one
+ * page (R2) — a page that carries a continuation keeps the cursor's
+ * ordering, because re-sorting a page moves rows across the page boundary.
+ * That coupling is load-bearing: if the sort were ever applied to a page
+ * with a continuation, the comparator would stop being cosmetic and the
+ * in-memory order and the cursor order would start to disagree.
  */
 function sortTaskRows(rows, sort) {
   if (sort === 'priority') {
     return [...rows].sort((a, b) => {
       const p = priorityOrder[a.priority] - priorityOrder[b.priority];
       if (p !== 0) return p;
-      if (a.createdAt > b.createdAt) return -1;
-      if (a.createdAt < b.createdAt) return 1;
-      return b.id.localeCompare(a.id);
+      const byCreatedAt = compareTaskCreatedAtDesc(a.createdAt, b.createdAt);
+      if (byCreatedAt !== 0) return byCreatedAt;
+      return compareTaskIds(a.id, b.id);
     });
   }
   if (sort === 'dueAt') {
     return [...rows].sort((a, b) => {
-      if (!a.dueAt && !b.dueAt) return b.createdAt - a.createdAt;
+      if (!a.dueAt && !b.dueAt) {
+        const byCreatedAt = compareTaskCreatedAtDesc(a.createdAt, b.createdAt);
+        if (byCreatedAt !== 0) return byCreatedAt;
+        return compareTaskIds(a.id, b.id);
+      }
       if (!a.dueAt) return 1;
       if (!b.dueAt) return -1;
       if (a.dueAt > b.dueAt) return 1;
       if (a.dueAt < b.dueAt) return -1;
-      return b.createdAt - a.createdAt;
+      const byCreatedAt = compareTaskCreatedAtDesc(a.createdAt, b.createdAt);
+      if (byCreatedAt !== 0) return byCreatedAt;
+      return compareTaskIds(a.id, b.id);
     });
   }
   return [...rows].sort((a, b) => {
     if (a[sort] > b[sort]) return -1;
     if (a[sort] < b[sort]) return 1;
-    return b.createdAt - a.createdAt;
+    const byCreatedAt = compareTaskCreatedAtDesc(a.createdAt, b.createdAt);
+    if (byCreatedAt !== 0) return byCreatedAt;
+    return compareTaskIds(a.id, b.id);
   });
-}
-
-/**
- * Cursor clause for the `(createdAt desc, id desc)` list ordering.
- */
-function cursorWhere(cursor) {
-  return {
-    OR: [
-      { createdAt: { lt: cursor.createdAt } },
-      {
-        createdAt: cursor.createdAt,
-        id: { lt: cursor.id }
-      }
-    ]
-  };
 }
 
 /**
@@ -441,12 +454,22 @@ tasksRouter.get('/tasks', async (req, res, next) => {
     if (!gateOwnerKey) {
       const tasks = await prisma.task.findMany({
         where: queryWhere,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        // The board's ONE ordering (R5) — the same relation the cursor
+        // predicate and the in-memory sort use.
+        orderBy: BOARD_ORDER_BY,
         // The board path reads the bounded summary projection (AC2): the
         // comment threads, approval rows, attention-owner rows and
         // dependency rows the detail contract carries are not read here at
         // all. They are behind `GET /tasks/:id`.
         select: TASK_SUMMARY_SELECT,
+        // INVARIANT (R5): `take` is the CONSTANT `limit + 1`, independent of
+        // the page slots still free. The exhaustion test below is
+        // `tasks.length > limit`, which means "the DB returned fewer than
+        // `limit + 1`" — i.e. the source is exhausted. That reading is only
+        // valid because `take` is a constant: changing it to `remaining + 1`
+        // would make the test true on a FULL batch, and the route would
+        // declare exhaustion while rows remain — a silent-loss bug with no
+        // failing test, because every fixture uses a constant take.
         take: limit + 1
       });
 
@@ -490,8 +513,18 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         batches += 1;
         const rows = await prisma.task.findMany({
           where: batchCursor ? { AND: [where, cursorWhere(batchCursor)] } : where,
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          // The board's ONE ordering (R5) — the same relation the cursor
+          // predicate and the in-memory sort use.
+          orderBy: BOARD_ORDER_BY,
           include: taskListInclude,
+          // INVARIANT (R5): the CONSTANT `limit + 1`, NOT `remaining + 1`.
+          // The exhaustion test below is `rows.length <= limit`, which means
+          // "the DB returned fewer than `limit + 1`" — i.e. the source is
+          // exhausted. That reading is only valid because `take` is a
+          // constant: changing it to `remaining + 1` would make the test
+          // true on a FULL batch, and the route would declare exhaustion
+          // while survivors remain — a silent-loss bug with no failing test,
+          // because every fixture uses a constant take.
           take: limit + 1
         });
         if (rows.length === 0) {
