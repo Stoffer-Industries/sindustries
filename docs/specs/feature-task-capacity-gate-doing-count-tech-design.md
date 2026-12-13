@@ -129,15 +129,22 @@ production payload without network access.
 
 If the detail fetch for a candidate fails (401, 404, transport error), the candidate is **counted**
 and a warning is emitted. Rationale: the capacity gate errs toward "blocked" (today's behaviour);
-silently dropping an unresolved candidate would release the gate on a transport blip. The warning
-text is appended to the gate output so an operator can see why the number is what it is:
+silently dropping an unresolved candidate would release the gate on a transport blip.
+
+**The warning does not go inside the failure string.** That string is byte-identical (§4.4)
+because the lobster stores it as the `failureFingerprint` and `analytics.rs` classifies on its
+substrings — a warning appended to it would change the fingerprint and break the classifier. The
+warning goes on the gate's **own warning surface** (the resolver already returns `Vec<String>`
+warnings, which the stage appends to its failure list — §5), and it **names the unresolved task
+id**, so an operator reads "counted because its attention-owner stack could not be read" rather
+than a bare number:
 
 ```
 attention-owner resolution failed for task 6f49fd94-… (404); counted it as actionable
 ```
 
-This is the one design decision below that is an *assumption* rather than a derivation; it is
-raised as an open question in §10.
+Decided by Quinn in the tech-design approval (2026-12-13T00:19:31Z, comment `f4e74bf8`):
+count-and-warn, with the warning **off** the fingerprint string.
 
 ### 4.4 Message and fingerprint stability — unchanged
 
@@ -193,14 +200,22 @@ No file under `services/` — AC3.
 
 ### Fixture hygiene
 
-The recorded payloads are **shape-preserving, value-redacted**: `title`, `description`, `comments`,
-`tags` and `specChecksum` are replaced with placeholders; `id`, `status`, `assignee`,
-`attentionOwners`, `blocked`, `dependencyBlocked`, `taskType` and the presence/absence of every key
-are kept verbatim. The point of the fixture is the *wire shape* (the list route omits
-`attentionOwners` entirely; the detail route projects it), and the shape is what breaks first. No
-task content is committed to the repository. The recorder asserts the shape as it captures:
-"no item of the list payload carries an `attentionOwners` key" and "the detail payload carries a
-non-empty `attentionOwners` array", and fails loudly if the surface ever changes.
+The recorded payloads are **shape-preserving, value-redacted and de-identified**: `title`,
+`description`, `comments`, `tags` and `specChecksum` are replaced with placeholders; `assignee` and
+`attentionOwners` become placeholder names (`assignee: "implementer"`, `attentionOwners: ["other"]`)
+with the array kept **non-empty** — non-emptiness is the property the assertions are actually
+about; `id` becomes a **deterministic synthetic UUID** (uuid5-shaped, so the deserialiser still
+sees a valid uuid) instead of the live task id; `status`, `blocked`, `dependencyBlocked`,
+`taskType` and the presence/absence of every key are kept verbatim. The fixture must carry the
+**wire shape** — key presence/absence, array emptiness, uuid format — not the board's identities.
+No live identifier, name or task content is committed to the repository. The recorder asserts the
+shape as it captures: "no item of the list payload carries an `attentionOwners` key" and "the detail
+payload carries a non-empty `attentionOwners` array", and fails loudly if the surface ever
+changes.
+
+De-identification decided by Quinn in the tech-design approval (2026-12-13T00:19:31Z, comment
+`f4e74bf8`): synthetic uuids for `id`, placeholder names for `assignee`/`attentionOwners`, arrays
+kept non-empty.
 
 ---
 
@@ -236,14 +251,26 @@ evidence, with the task's AC text verbatim and the canonical evidence appended.
 3. The existing `implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owners`
    unit test (`lobster_state.rs:552`) and the integration test
    (`src/tests_integration.rs:396`) stay green, unmodified.
-4. A regression guard test asserts that the fixture's list items contain no `attentionOwners` key —
-   if the list route starts projecting the field, the fixture (and this test) say so instead of
-   silently making the resolver a no-op.
+4. A **hermetic shape assertion** over the committed fixture: the fixture's list items carry no
+   `attentionOwners` key. This certifies the **recording**, not the live route — the fixture is
+   frozen, so this test cannot observe a live projection and is **not** a live-detection guarantee.
+   Live detection is the **recorder's** job: `fixtures/record_capacity_payloads.py` asserts the
+   shape as it captures and refuses to write a fixture whose shape contradicts the claim (§6), so
+   it is the mechanism that is re-run against the live surface. Correctness does not depend on
+   detection: the resolver's invariant (§4.2, behaviour 3) leaves an already-populated candidate
+   alone, so if the list route ever starts projecting `attentionOwners` the resolver no-ops and the
+   count is already right.
 
 ### AC3 — no `services/` file in the change set
 
 **Verification:** `git diff --name-only origin/main...HEAD | grep '^services/'` is empty, and the
-PR body states the `2026-12-13T13:28:45Z` merge-hold context for the alternative fix site.
+PR body states the `2026-12-13T13:28:45Z` merge-hold context **for the alternative fix site**
+(the tasks-api list-route projection) — not for this PR.
+
+**Hold on this PR: none.** The deploy trigger is path-filtered on `services/`, and no file under
+`services/` changes here, so this change creates **no Fly release** and is deployment-inert inside
+the live AC1 window. Only the list-route-projection alternative would carry the
+`2026-12-13T13:28:45Z` hold. Confirmed by Quinn in the tech-design approval (comment `f4e74bf8`).
 
 ### Commands (both must exit zero before the PR is ready for review)
 
@@ -280,22 +307,29 @@ not a follow-up).
 | Detail route unavailable in the middle of a sweep | candidate counted, warning emitted (§4.3) — the gate stays conservative |
 | Fingerprint churn | the failure string is unchanged (§4.4); only the number moves |
 | The fix "releases" a gate it should not | it does not: 3 ≥ 2 keeps `104a9c20` blocked until the count genuinely drops — stated in §1 and in the PR body |
-| A future list-route projection silently disables the resolver | the fixture guard test (§7 AC2.4) fails when the list route starts carrying the field, so the change is noticed rather than silently no-op'ing |
-| Pre-existing, out of scope: a **list-route** failure silently skips the capacity gate | `spec_check_ready.rs:230-238` swallows the `Err` (`if let (…, Ok(tasks))`), so a list outage means "no capacity check". Not changed here; flagged as an adjacent finding for a follow-up task |
+| A future list-route projection silently disables the resolver | **Detection:** the recorder (§6) is re-run against the live surface and refuses to write a fixture whose shape contradicts the claim — it is the live detector; the committed fixture is frozen and can only certify its own recording. **Safety:** the resolver's invariant (§4.2, behaviour 3) leaves an already-populated candidate alone, so a future projection is harmless even if nobody notices — correctness does not wait on detection |
+| Pre-existing, out of scope: a **list-route** failure silently skips the capacity gate | `spec_check_ready.rs:230-238` swallows the `Err` (`if let (…, Ok(tasks))`), so a list outage means "no capacity check". Not changed here; flagged as an adjacent finding for a follow-up task — **the implementation PR body must name this defect so it is not lost**, and Quinn files it as its own task once the `2026-12-13T13:28:45Z` capture fires. Do not widen this PR to cover it |
 
 ---
 
-## 10. Open questions for Quinn
+## 10. Decisions (Quinn's tech-design approval, 2026-12-13T00:19:31Z, comment `f4e74bf8`)
 
-1. **Failure policy** (§4.3): on a detail-route failure for a candidate, count it (conservative —
-   proposed) or skip the gate entirely (fail-open)? Proposed: count it and warn.
-2. **Fixture hygiene** (§6): committing a *value-redacted* recording of the production payload into
-   the repo — acceptable, or should the fixture live outside the repo and be fetched by the test?
-   Proposed: commit the redacted fixture, since a hermetic `cargo test` is required by CI.
-3. **Scope of the resolver**: candidates only (`doing`, assigned, unblocked) — proposed. Applying it
-   to every task in `open`/`ready`/`acceptance` would multiply reads for no gate benefit.
+1. **Failure policy** (§4.3): **count the candidate and warn**, with the warning on the gate's own
+   warning surface and **off** the byte-identical failure string (§4.4). Resolved.
+2. **Fixture hygiene** (§6): **commit the redacted fixture**, de-identified — synthetic uuids for
+   `id`, placeholder names for `assignee`/`attentionOwners` with the array kept non-empty, shape
+   preserved. Resolved.
+3. **Scope of the resolver**: **candidates only** (`doing`, assigned, unblocked). Resolved.
 
-No other decision is needed to start implementation.
+Two bounded refinements, both folded into this document: the AC2.4 / §9 live-detection claim is
+rewritten to name the **recorder** as the live detector and the **resolver's already-carried-stack
+invariant** as the safety net (§7 AC2.4, §9); and the adjacent list-route-failure defect
+(`spec_check_ready.rs:230-238`) stays out of scope but is named in the implementation PR body
+(§9, last row).
+
+No open question remains. The approval confirms this design carries **no merge hold** (AC3) and
+does not approve the implementation, does not release the capacity gate, and does not change
+`IMPLEMENTER_DOING_CAPACITY` (Tom's decision).
 
 ---
 
