@@ -456,11 +456,15 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       // rows across the page boundary, which both re-reads rows the next page
       // returns (duplicates) and drops rows the next page never sees (silent
       // loss). The in-memory sort survives only for a read that returns the
-      // complete set in one page, where it cannot contradict a continuation
-      // (R2). `sort=` stays accepted on a paginated read and is a no-op there
+      // COMPLETE set in one page (R2) — no cursor supplied and no
+      // continuation offered — where it cannot contradict a continuation. A
+      // continuation read stays in the cursor's ordering even on its last,
+      // short page, so every page of one read is in one ordering.
+      // `sort=` stays accepted on a paginated read and is a no-op there
       // (D3 = A): the envelope and the parameter surface are unchanged.
       const hasMore = tasks.length > limit;
-      const pageTasks = hasMore
+      const isContinuation = Boolean(decodedCursor);
+      const pageTasks = hasMore || isContinuation
         ? tasks.slice(0, limit)
         : sortTaskRows(tasks, sortValue);
       hasNextPage = hasMore;
