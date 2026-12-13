@@ -48,14 +48,24 @@ export CONTENT_SCHEDULER_API_BASE_URL="${CONTENT_SCHEDULER_BASE_URL%/}/api/v1"
 
 Each agent has their own per-agent credential, and **in `~/.openclaw/.env` it is stored under the calling agent's prefix** - `IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN` for Ivy, `QUINN_...` for Quinn, `ROWAN_...` for Rowan, `ASH_...` for Ash, `LOX_...` for Lox. The host deliberately defines **no** generic `CONTENT_SCHEDULER_API_APPROVAL_TOKEN`, because the actor is bound to the credential server-side and a shared name would hand one agent's actor to another. Tokens are configured server-side in `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` as a JSON array of `{ token, actor, approvalTypes }` entries. Never borrow another agent's token.
 
-**Resolve your own credential before the first request** (the `Base URL` block above has already exported everything in `~/.openclaw/.env`, so the per-agent variable is in the environment):
+**Resolve your own credential before the first request.** Set `CONTENT_SCHEDULER_ACTOR_PREFIX` to **your own** agent prefix first — the `Base URL` block above has already exported everything in `~/.openclaw/.env`, so the per-agent variable is in the environment. The prefix is never inferred from the environment: `~/.openclaw/.env` carries **every** agent's prefixed credential, so an inferred or copy-pasted prefix can silently authenticate you as somebody else. The mapping below is exhaustive — there is no fallback branch, so a missing per-agent variable **fails** instead of resolving to another agent's credential.
 
 ```bash
-# YOUR per-agent credential - use the prefix that matches YOUR actor.
-export CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?your own per-agent content-scheduler credential is missing - set it from your own <ACTOR>_CONTENT_SCHEDULER_API_APPROVAL_TOKEN variable (e.g. IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN for Ivy); never borrow another agent's token}"
+# YOUR per-agent credential. CONTENT_SCHEDULER_ACTOR_PREFIX must be the prefix of
+# the agent you ARE - IVY, QUINN, ROWAN, ASH or LOX - and never another agent's.
+case "${CONTENT_SCHEDULER_ACTOR_PREFIX:?set CONTENT_SCHEDULER_ACTOR_PREFIX to your own agent prefix - IVY, QUINN, ROWAN, ASH or LOX}" in
+  IVY)   CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${IVY_CONTENT_SCHEDULER_API_APPROVAL_TOKEN}" ;;
+  QUINN) CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${QUINN_CONTENT_SCHEDULER_API_APPROVAL_TOKEN}" ;;
+  ROWAN) CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${ROWAN_CONTENT_SCHEDULER_API_APPROVAL_TOKEN}" ;;
+  ASH)   CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${ASH_CONTENT_SCHEDULER_API_APPROVAL_TOKEN}" ;;
+  LOX)   CONTENT_SCHEDULER_API_APPROVAL_TOKEN="${LOX_CONTENT_SCHEDULER_API_APPROVAL_TOKEN}" ;;
+  *) echo "unknown content-scheduler actor prefix '${CONTENT_SCHEDULER_ACTOR_PREFIX}' - expected IVY, QUINN, ROWAN, ASH or LOX" >&2; exit 1 ;;
+esac
+: "${CONTENT_SCHEDULER_API_APPROVAL_TOKEN:?your own per-agent content-scheduler credential is missing - that is a provisioning gap, escalate it; never borrow the credential of another agent}"
+export CONTENT_SCHEDULER_API_APPROVAL_TOKEN
 ```
 
-If your per-agent variable is missing, that is a provisioning gap: escalate it, and do not fall back to another agent's credential. `requireAuthenticatedUser` matches the Bearer against `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` and sets `req.user.actor` from the matched credential; `actor()` treats that authenticated value as authoritative (over the `x-actor` header, which is audit-only and triggers a `console.warn` on mismatch). This is the same model tasks-api uses — the actor is bound to the credential at server-config time, then derived from the bearer on every request.
+If your per-agent variable is missing, that is a provisioning gap: escalate it, and do not fall back to another agent's credential — never borrow another agent's token. `requireAuthenticatedUser` matches the Bearer against `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS` and sets `req.user.actor` from the matched credential; `actor()` treats that authenticated value as authoritative (over the `x-actor` header, which is audit-only and triggers a `console.warn` on mismatch). This is the same model tasks-api uses — the actor is bound to the credential at server-config time, then derived from the bearer on every request.
 
 Fail before making a request when the token is missing:
 
