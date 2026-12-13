@@ -82,6 +82,25 @@ filter at `:1115` drops **every** task: `techDesignApprovals` is structurally em
 | Pending set by status | 45 `open`, 2 `doing` |
 | Pending set by assignee | 41 `Rowan`, 6 unassigned |
 
+**Two more facts about the population, both measured the same way:**
+
+- **The pending set is OLD.** The Tasks API seeds the `tech_design` approval row when the task is
+  created (task `1d343dca`: task `createdAt 00:52:04.738Z`, approval row `createdAt 00:52:04.772Z`),
+  so a row still in state `pending` has been awaiting approval **since the task was created** —
+  38 of the 47 have been in that state since **2026-11-24** (19 days), 2 since 2026-11-08, 2 since
+  2026-11-15, 2 since 2026-11-22, 2 since 2026-12-08, 1 since today. No pending row carries a
+  `revokedAt`. These are not fresh requests: they are a **backlog**, invisible to both surfaces.
+- **The census must state its filter, because two readers can disagree by 24.** The task record and
+  Quinn's 14:2x retro row both record this population as **23 pending / 75 approved**; this design's
+  live measurement over the same 102 candidates, keyed on the approval row's `state`, reads
+  **47 pending / 52 approved / 3 with no row** (the 99 rows + 3 = 102 candidates reconcile
+  exactly, and no row changed state in between — every pending row's `updatedAt` equals its
+  `createdAt`). The two numbers therefore come from two different **filters**, not from a moving
+  population. This is precisely the defect AC6 exists to prevent: **a census that prints a
+  population without printing the filter it applied is a number nobody can reconcile.** The
+  implementation must print the filter, the candidate set, the kept set and the omitted count in
+  one block, so two readers can compare like with like.
+
 **Both surfaces report the opposite of the truth, in the same breath:**
 
 ```
@@ -224,17 +243,21 @@ whose approval is `approved` or `revoked` is not `pending`, so it cannot be sele
 predicate is the single decision point; the old helper remains for any other caller.
 
 **The census (AC6).** The empty case currently prints `No feature/code tasks pending tech-design
-approval (102 checked).` — a line that is indistinguishable from "the field was not read". The
-new output states the population it searched on **every** run, pending or not:
+approval (102 checked).` — a line that is indistinguishable from "the field was not read", and
+which does not say which filter produced it. The new output states the population it searched,
+**the filter it applied**, the set it kept and the set it omitted, on **every** run, pending or not:
 
 ```
-scanned 102 feature/code candidates in active statuses (open, ready, doing, acceptance)
-  47 pending tech_design approval(s); 0 approved; 0 revoked; 3 without a tech_design row
-  0 omission(s); 47 without a [tech-design] marker (URL unavailable)
+census: filter = taskType in (feature, code) AND status in (open, ready, doing, acceptance)
+        AND approvals[] contains a tech_design row with state = 'pending'
+  102 feature/code candidates in active statuses
+   47 pending tech_design approval(s); 52 approved; 0 revoked; 3 with no tech_design row
+    0 omission(s); 47 with no [tech-design] marker (URL unavailable)
 ```
 
-and the "nothing pending" case still prints the census line, so "none pending" can never be
-confused with "the field was not read".
+and the "nothing pending" case still prints the census block, so "none pending" can never be
+confused with "the field was not read" — and two readers can always reconcile a number, because
+the filter travels with it.
 
 ### 3.3 The queue lane (`agent_task_queue.py::fetch_pending_tech_design_approvals`)
 
@@ -307,7 +330,7 @@ already carry `approvals`; the detail payload carries `comments`, the projection
 | **AC3** | The queue lane (`TASKS_QUEUE_PROJECTION=1`) reports the SAME set as the detail-route scanner | Parity test: the same fixture is fed to both surfaces → identical id sets; and the projection fixture (no `comments` key) still yields the pending set | unit (fixture, both lanes) |
 | **AC4** | A marker comment, when present, is reported as the design URL; its ABSENCE never removes a task | Fixture A: pending + marker → record carries the URL and `hasDesignMarker: true`. Fixture B: pending, no marker → record present, `techDesignUrl: null`, `hasDesignMarker: false` | unit (fixture) |
 | **AC5** | The fix ships with a test that consumes a real wire payload shape | The fixtures are committed JSON files parsed with `json.loads`; the test asserts it is reading a file, and a fixture that does not parse fails the test | unit (fixture) |
-| **AC6** | A printed census states the population searched | The scanner prints the census on every run, including the empty case; a test asserts the census line contains the candidate count and the pending count | unit (fixture) + live run |
+| **AC6** | A printed census states the population searched | The scanner prints the census on every run, including the empty case, and states **the filter it applied** as well as the candidate count, the kept count and the omission count (two readers of the same population disagreed by 24 on 2026-12-13 because neither census printed its filter — see §1.2); a test asserts the census block carries all four numbers | unit (fixture) + live run |
 | **AC7** | `taskProjectionOmissionCount` / `taskProjectionDegraded` stay correct; the scan reports its omission count on every run | A task whose payload cannot be read is counted as an omission and the count is printed next to the pending count; the queue's omission counters are unchanged by the selection change (a unit test pins the counters' behaviour on an unreadable payload) | unit (fixture) + live run |
 
 **E2E coverage:** AC1–AC4 have a user-visible face (Quinn reads the approval queue; the
