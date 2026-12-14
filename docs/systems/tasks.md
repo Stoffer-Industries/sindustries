@@ -145,7 +145,7 @@ An empty `?sort=` value is also rejected with `400 INVALID_SORT_VALUE`; an empty
 
 UUID matching is case-insensitive: an upper-case UUID resolves to the same task as its lower-case form. An unknown but well-formed UUID is **not** an error — the list answers `200` with an empty `data` array, matching the list contract. Tags are **not** searched by `q`; tag filtering remains the independent, case-insensitive exact `tag` parameter, AND-composed with `q` and every other filter.
 
-Covered by `services/tasks-api/test/read-endpoints.test.ts` (route-level predicate shape) and `services/tasks-api/test/taskSearch.integration.test.ts` (real-Postgres semantics).
+Covered by `services/tasks-api/test/read-endpoints.test.ts` (route-level predicate shape) and `services/tasks-api/test/taskSearch.integration.test.ts` (real-Postgres semantics). The Tasks app wiring — the Search box putting the complete UUID on the wire as `q` — is covered by `apps/tasks/test/e2e/task-search.spec.js`.
 
 New task type values must be added consistently across API validation, app shared options, and workflow consumers before use. Automation that needs feature-task routing should prefer first-class `taskType: feature` over tag-only conventions.
 
