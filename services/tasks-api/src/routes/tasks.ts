@@ -306,7 +306,8 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       console.error('[tasks] TaskListRevision row is missing — run the list revision migration');
       return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
     }
-    const listEtag = buildListEtag(revisionRow.revision, listQueryKey);
+    const approvalPolicyHash = loadRequiredApprovalsConfig().hash;
+    const listEtag = buildListEtag(revisionRow.revision, listQueryKey, approvalPolicyHash);
     res.set('ETag', listEtag);
     // Task data is per-user: a shared cache must never reuse it, and the
     // representation depends on the authorization scope.

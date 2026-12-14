@@ -168,7 +168,7 @@ describe('GET /api/v1/tasks — conditional reads', () => {
     const response = await authedRequest(createApp()).get('/api/v1/tasks');
 
     expect(response.status).toBe(200);
-    expect(response.headers.etag).toMatch(/^W\/"tasks-summary-v1-42-[0-9a-f]{16}"$/);
+    expect(response.headers.etag).toMatch(/^W\/"tasks-summary-v2-42-[0-9a-f]{16}-[0-9a-f]{16}"$/);
     expect(response.headers['cache-control']).toBe('private, no-cache');
     expect(response.headers.vary).toContain('Authorization');
   });

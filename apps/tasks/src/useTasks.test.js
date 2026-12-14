@@ -21,6 +21,12 @@ function task(id, extra = {}) {
   return { id, title: `task ${id}`, status: 'open', ...extra };
 }
 
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 // jsdom exposes visibilityState as a getter-only property.
 function setVisibility(value) {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value });
@@ -269,6 +275,51 @@ describe('useTasks targeted refresh', () => {
     const refreshed = result.current.tasks.find((entry) => entry.id === 'a');
     expect(refreshed).toMatchObject({
       description: 'detail stays cached',
+      dependencyBlocked: false,
+      attentionOwners: ['Ash'],
+      workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]
+    });
+  });
+
+  it('does not let an older detail response overwrite a newer summary projection', async () => {
+    const { result } = await mountBoard();
+    const detail = deferred();
+    fetchTask.mockReturnValueOnce(detail.promise);
+
+    let detailRequest;
+    await act(async () => {
+      detailRequest = result.current.refreshTask('a');
+      await Promise.resolve();
+    });
+
+    fetchTasks.mockResolvedValueOnce({
+      tasks: [
+        task('a', {
+          dependencyBlocked: false,
+          attentionOwners: ['Ash'],
+          workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]
+        }),
+        task('b')
+      ],
+      etag: 'W/"tasks-summary-v2-9-policy-def"',
+      notModified: false
+    });
+    await act(async () => {
+      await result.current.reloadTasks({ background: true });
+    });
+
+    await act(async () => {
+      detail.resolve(task('a', {
+        description: 'older detail still hydrates editor fields',
+        dependencyBlocked: true,
+        attentionOwners: ['Quinn'],
+        workflowGates: [{ gate: 'spec', owner: 'Tom', state: 'outstanding' }]
+      }));
+      await detailRequest;
+    });
+
+    expect(result.current.tasks.find((entry) => entry.id === 'a')).toMatchObject({
+      description: 'older detail still hydrates editor fields',
       dependencyBlocked: false,
       attentionOwners: ['Ash'],
       workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]

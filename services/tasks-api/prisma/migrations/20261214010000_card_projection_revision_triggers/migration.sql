@@ -22,3 +22,11 @@ FOR EACH STATEMENT EXECUTE FUNCTION task_list_revision_bump();
 CREATE TRIGGER task_list_revision_comment_trigger
 AFTER INSERT OR UPDATE OR DELETE ON "TaskComment"
 FOR EACH STATEMENT EXECUTE FUNCTION task_list_revision_bump();
+
+-- Invalidate validators issued before this projection existed even when no
+-- domain row changes during the deploy window. The v2 contract marker handles
+-- browser validators across code versions; this durable bump also makes the
+-- migration's representation change explicit to every API instance.
+UPDATE "TaskListRevision"
+SET "revision" = "revision" + 1
+WHERE "key" = 'summary';

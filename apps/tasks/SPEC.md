@@ -309,7 +309,9 @@ conditional read* (task `f597a4a3`).
 4. Opening a card preserves the compact card fields while adding editor-only
    detail. A later list refresh overwrites those compact fields even when a
    detail row is cached, so relation-only changes cannot leave stale blocked
-   styling or owner/gate avatars on a previously opened card.
+   styling or owner/gate avatars on a previously opened card. If an older
+   detail request finishes after a newer list request started, the current
+   summary-owned fields win while the editor-only detail still hydrates.
 5. The client keeps one entity tag per normalised query and sends it back as
    `If-None-Match`. A `304` keeps the rows exactly as they are: the same
    array identity, no re-render, and no loading flash. Background polls never
