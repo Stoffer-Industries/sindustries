@@ -131,15 +131,15 @@ describe('tasks api endpoints', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.data).toHaveLength(2);
-    // The list route returns the bounded summary projection (task f597a4a3,
-    // AC2): dependency state is detail-only.
+    // The list route returns a bounded card projection: relation identities
+    // stay detail-only, while the blocked scalar is card-visible.
     expect(response.body.data[0]).toMatchObject({
       id: 'a1111111-1111-1111-1111-111111111111',
       status: 'open'
     });
     expect(response.body.data[0].dependsOn).toBeUndefined();
     expect(response.body.data[0].dependsOnIds).toBeUndefined();
-    expect(response.body.data[0].dependencyBlocked).toBeUndefined();
+    expect(response.body.data[0].dependencyBlocked).toBe(false);
     expect(response.body.page).toEqual({
       limit: 2,
       nextCursor: null,
@@ -1194,7 +1194,7 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
   });
 
-  it('keeps derived workflowGates out of the list projection and derives them on the detail route (AC1)', async () => {
+  it('keeps list/detail workflowGates in parity without shipping gate inputs (AC1)', async () => {
     const blocked = gateTask({
       id: '11111111-1111-1111-1111-111111111111',
       comments: blockedComments('c')
@@ -1208,10 +1208,10 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
 
     expect(list.status).toBe(200);
     expect(detail.status).toBe(200);
-    // The bounded summary projection (task f597a4a3, AC2) does not ship
-    // derived gates: a card hydrates them from the detail response.
-    expect(list.body.data[0].workflowGates).toBeUndefined();
-    expect(detail.body.data.workflowGates).toEqual([]);
+    expect(list.body.data[0].workflowGates).toEqual([]);
+    expect(list.body.data[0].workflowGates).toEqual(detail.body.data.workflowGates);
+    expect(list.body.data[0].comments).toBeUndefined();
+    expect(list.body.data[0].approvals).toBeUndefined();
   });
 
   it('?workflowGateOwner excludes delivery-evidence-blocked tasks and keeps live gates (AC2)', async () => {
@@ -1250,14 +1250,13 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     const filtered = await authedRequest(app).get('/api/v1/tasks').query({ workflowGateOwner: 'Ash' });
 
     expect(detail.body.data.workflowGates).toEqual(ASH_GATE);
-    // The list rows stay summary-shaped; the gate-filtered row is still the
-    // live task, it just no longer carries the derived gate.
     expect(list.body.data[0].id).toBe(live.id);
-    expect(list.body.data[0].workflowGates).toBeUndefined();
+    expect(list.body.data[0].workflowGates).toEqual(ASH_GATE);
     expect(filtered.body.data[0].id).toBe(live.id);
+    expect(filtered.body.data[0].workflowGates).toEqual(ASH_GATE);
   });
 
-  it('loads no comment rows in the list query, and only marker comments on the gate path (AC4)', async () => {
+  it('loads only marker comments on both list query paths (AC4)', async () => {
     prismaMock.task.findMany.mockResolvedValue([]);
 
     await authedRequest(createApp()).get('/api/v1/tasks');
@@ -1265,9 +1264,13 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     const query = prismaMock.task.findMany.mock.calls[0][0];
     expect(query.include).toBeUndefined();
     expect(query.select).toBeDefined();
+    expect(query.select.comments).toEqual({
+      where: deliveryEvidenceCommentWhere(),
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { body: true }
+    });
 
-    // The gate-narrowing path is the only list path that still needs the
-    // delivery-evidence markers, and it loads only those.
+    // The gate-narrowing path uses the same bounded marker set.
     prismaMock.task.findMany.mockClear();
     await authedRequest(createApp()).get('/api/v1/tasks').query({ workflowGateOwner: 'Ash' });
     const include = prismaMock.task.findMany.mock.calls[0][0].include;
@@ -1278,7 +1281,7 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     expect(include.comments).not.toBe(true);
   });
 
-  it('keeps the list payload free of comment and gate fields while deriving the gate (response shape)', async () => {
+  it('keeps gate inputs out of the list payload while shipping the compact gate result', async () => {
     const blocked = gateTask({
       id: '11111111-1111-1111-1111-111111111111',
       comments: blockedComments('c')
@@ -1288,7 +1291,8 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     const response = await authedRequest(createApp()).get('/api/v1/tasks');
 
     expect(response.body.data[0].comments).toBeUndefined();
-    expect(response.body.data[0].workflowGates).toBeUndefined();
+    expect(response.body.data[0].approvals).toBeUndefined();
+    expect(response.body.data[0].workflowGates).toEqual([]);
   });
 
   it('fills the page from a later candidate batch when the pre-filter over-approximates', async () => {

@@ -42,7 +42,7 @@ function task(overrides: Record<string, unknown> = {}) {
     id: '11111111-1111-1111-1111-111111111111',
     title: 'Task',
     description: 'A long description that must not reach the list payload',
-    status: 'open',
+    status: 'doing',
     statusChangedAt: new Date('2026-03-01T00:00:00.000Z'),
     priority: 'medium',
     dueAt: null,
@@ -89,20 +89,27 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
     expect(response.body.data[0]).toMatchObject({
       id: '11111111-1111-1111-1111-111111111111',
       title: '💻 Task',
-      status: 'open',
+      status: 'doing',
       assignee: 'Rowan',
       taskType: 'code',
       blocked: false,
       tags: ['egress']
     });
-    // The detail-only fields are gone from the list row.
+    // Full relation rows remain detail-only; only compact card values ship.
     const row = response.body.data[0];
+    expect(row).toMatchObject({
+      dependencyBlocked: true,
+      attentionOwners: ['Quinn']
+    });
+    expect(row.workflowGates).toEqual([
+      expect.objectContaining({ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' })
+    ]);
     expect(row.description).toBeUndefined();
     expect(row.comments).toBeUndefined();
     expect(row.approvals).toBeUndefined();
-    expect(row.workflowGates).toBeUndefined();
-    expect(row.attentionOwners).toBeUndefined();
+    expect(row.attentionOwnerDetails).toBeUndefined();
     expect(row.dependsOn).toBeUndefined();
+    expect(row.dependsOnIds).toBeUndefined();
     expect(row.specChecksum).toBeUndefined();
   });
 
@@ -117,10 +124,14 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
         'archivedAt',
         'assignee',
         'blocked',
+        'comments',
         'completedAt',
         'createdAt',
+        'dependencies',
         'dueAt',
         'id',
+        'attentionOwners',
+        'approvals',
         'priority',
         'status',
         'statusChangedAt',

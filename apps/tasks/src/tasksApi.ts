@@ -39,9 +39,10 @@ export interface DependencyReference {
  * (task `f597a4a3`, AC2).
  *
  * The list used to carry the description, the comment thread, the approval
- * rows, the attention-owner rows and the dependency rows for every task, and
- * the board re-read and re-shipped all of it on every poll. Those fields are
- * detail-only now: they live behind `GET /tasks/:id`.
+ * rows, attention-owner audit rows and dependency histories for every task,
+ * and the board re-read and re-shipped all of it on every poll. The compact
+ * card projection keeps only ordered owner names, the current derived gate,
+ * and the dependency-blocked scalar; full relation histories remain detail-only.
  *
  * A component that renders a board row types the row as `TaskSummary`, so
  * reaching for a detail-only field is a compile error instead of an
@@ -62,6 +63,9 @@ export interface TaskSummary {
   updatedAt: string;
   taskType: TaskType | null;
   tags: string[];
+  dependencyBlocked: boolean;
+  attentionOwners: string[];
+  workflowGates: Array<{ type?: string; gate?: string; owner?: string | null; state: string }>;
 }
 
 /**

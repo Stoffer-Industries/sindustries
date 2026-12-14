@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/index.js';
-import { formatTaskTitle } from './_mapper.ts';
+import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
+import { formatTaskTitle, mapTask, type MapTaskOptions } from './_mapper.ts';
 
 /**
  * The bounded list projection for `GET /api/v1/tasks`
@@ -25,9 +26,10 @@ import { formatTaskTitle } from './_mapper.ts';
  *    without reconciling two different shapes.
  * 2. **The revision that guards the summary covers exactly these fields.**
  *    The database triggers that advance the durable list revision fire on
- *    any write to `Task`, `TaskTag` or `Tag` — the tables whose contents
- *    this projection reads — and not on comments, approvals, attention
- *    owners or dependencies. The triggers are not column-scoped: a write to
+ *    any write to `Task`, `TaskTag`, `Tag`, `TaskApproval`,
+ *    `TaskAttentionOwner`, `TaskDependency` or `TaskComment` — the tables
+ *    whose contents can affect this projection. The triggers are not
+ *    column-scoped: a write to
  *    a detail-only task column also advances the revision, which
  *    over-invalidates rather than hiding a change. `Tag` is covered
  *    because the summary carries the tag *name*, so a rename changes the
@@ -50,8 +52,31 @@ export const TASK_SUMMARY_SELECT = {
   updatedAt: true,
   taskType: true,
   tags: {
-    include: {
-      tag: true
+    select: {
+      tag: { select: { name: true } }
+    }
+  },
+  // Compact card ownership projection. Only ordered owner strings ship;
+  // reason and audit metadata remain detail-only.
+  attentionOwners: {
+    orderBy: { position: 'asc' },
+    select: { owner: true, position: true }
+  },
+  // Only fields required to derive the current workflow gate.
+  approvals: {
+    select: { type: true, state: true, revokedAt: true }
+  },
+  // Marker-bearing comments feed qa_agent gate visibility. They are read but
+  // never mapped into the list response.
+  comments: {
+    where: deliveryEvidenceCommentWhere(),
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { body: true }
+  },
+  // Dependency titles and histories stay detail-only; cards need only status.
+  dependencies: {
+    select: {
+      dependsOn: { select: { status: true } }
     }
   }
 } satisfies Prisma.TaskSelect;
@@ -64,7 +89,8 @@ export const TASK_SUMMARY_SELECT = {
  * rendered from the summary shows the same title as the same card rendered
  * from the detail response.
  */
-export function mapTaskSummary(task) {
+export function mapTaskSummary(task, options?: MapTaskOptions) {
+  const cardRelations = mapTask(task, options);
   return {
     id: task.id,
     title: formatTaskTitle(task.title, task.taskType),
@@ -79,7 +105,10 @@ export function mapTaskSummary(task) {
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     taskType: task.taskType ?? null,
-    tags: task.tags?.map((taskTag) => taskTag.tag?.name).filter(Boolean) ?? []
+    tags: task.tags?.map((taskTag) => taskTag.tag?.name).filter(Boolean) ?? [],
+    dependencyBlocked: cardRelations.dependencyBlocked,
+    attentionOwners: cardRelations.attentionOwners,
+    workflowGates: cardRelations.workflowGates
   };
 }
 
@@ -102,5 +131,8 @@ export const TASK_SUMMARY_KEYS = Object.freeze([
   'createdAt',
   'updatedAt',
   'taskType',
-  'tags'
+  'tags',
+  'dependencyBlocked',
+  'attentionOwners',
+  'workflowGates'
 ]);

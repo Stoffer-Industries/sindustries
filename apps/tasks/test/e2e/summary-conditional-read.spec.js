@@ -19,11 +19,9 @@ const DETAIL_ONLY_KEYS = [
   'description',
   'comments',
   'approvals',
-  'attentionOwners',
   'attentionOwnerDetails',
   'dependsOn',
-  'dependsOnIds',
-  'workflowGates'
+  'dependsOnIds'
 ];
 
 /**
@@ -88,6 +86,8 @@ function representativeTask(overrides = {}) {
       }
     ],
     attentionOwners: ['Quinn', 'Ash'],
+    workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }],
+    dependencyBlocked: false,
     dependsOn: [{ id: 'task-dependency', title: 'Dependency task', status: 'done', completedAt: '2026-12-07T00:00:00.000Z' }],
     dependsOnIds: ['task-dependency'],
     ...overrides
@@ -110,7 +110,10 @@ function toSummary(task) {
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     taskType: task.taskType,
-    tags: task.tags
+    tags: task.tags,
+    dependencyBlocked: task.dependencyBlocked,
+    attentionOwners: task.attentionOwners,
+    workflowGates: task.workflowGates
   };
 }
 

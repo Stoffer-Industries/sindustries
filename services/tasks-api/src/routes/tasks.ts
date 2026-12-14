@@ -491,7 +491,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         ? tasks.slice(0, limit)
         : sortTaskRows(tasks, sortValue);
       hasNextPage = hasMore;
-      pagePayloads = pageTasks.map(mapTaskSummary);
+      pagePayloads = pageTasks.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
       // The cursor is the last EMITTED row (R4), so the `limit + 1` existence
       // row is re-read by the next page instead of being dropped between two
       // pages.
@@ -545,7 +545,11 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         // survives only for a read that returns the COMPLETE set in one page
         // (R2), applied once, at the end.
         const candidates = rows
-          .map((row) => ({ row, payload: mapListTask(row), summary: mapTaskSummary(row) }))
+          .map((row) => ({
+            row,
+            payload: mapListTask(row),
+            summary: mapTaskSummary(row, mapTaskOptionsFor(row))
+          }))
           .filter((candidate) => hasOutstandingGateForOwner(candidate.payload));
 
         const remaining = limit - emitted.length;
@@ -597,7 +601,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       const orderedRows = isCompleteRead
         ? sortTaskRows(emitted.map((entry) => entry.row), sortValue)
         : emitted.map((entry) => entry.row);
-      pagePayloads = orderedRows.map((row) => mapTaskSummary(row));
+      pagePayloads = orderedRows.map((row) => mapTaskSummary(row, mapTaskOptionsFor(row)));
       // ONE cursor basis (R3): the last decided row. Never a fallback between
       // the last emitted row and the last scanned row.
       nextCursorSource = lastDecidedRow;
