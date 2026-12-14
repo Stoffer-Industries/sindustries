@@ -15,6 +15,7 @@ export default defineConfig({
       'test/schemaPreflight.integration.test.ts',
       'test/startupPreflight.integration.test.ts',
       'test/task-list-revision.integration.test.ts',
+      'test/triggerSearchPath.integration.test.ts',
       'test/workflow-projection.integration.test.ts'
     ],
     setupFiles: ['./test/setup.ts']
