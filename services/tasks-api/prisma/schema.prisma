@@ -186,6 +186,17 @@ enum ApprovalState {
   revoked
 }
 
+/// Source of a granted `qa_agent` approval (task `6e0bd691`). Distinguishes
+/// Ash's mechanically-attested grant from Tom's explicit human override, so
+/// the two paths are never confused in the audit trail. Nullable on the
+/// `TaskApproval` row: non-`qa_agent` approvals never populate it, and a
+/// `qa_agent` row written before this migration (or never yet granted)
+/// reads `null`.
+enum QaApprovalGrantSource {
+  attested
+  human_override
+}
+
 /// First-class approval state for a task. Each row represents one approval
 /// type (spec / tech_design / qa_agent / accepted) for one task. A revoked
 /// approval is represented by `state=revoked` with `revokedAt` set; the row
@@ -225,6 +236,30 @@ model TaskApproval {
   /// edit, which need not move the head at all, so a SHA-only pin could not
   /// fire for the exact failure mode this column exists to catch.
   verifiedAcSectionDigest String?
+  /// Which path granted this `qa_agent` approval — Ash's mechanical
+  /// attestation, or Tom's explicit human override (task `6e0bd691`). Set
+  /// only on a successful `qa_agent` grant; both the ordinary attestation
+  /// write path and the override fulfilment route set it, and both clear
+  /// the four `override*` fields below so the two grant paths never leave
+  /// stale request state lying around on a granted row.
+  qaGrantSource QaApprovalGrantSource?
+  /// Identifies the current pending human-override request for this row's
+  /// `qa_agent` gate, if any. Server-generated (never client-supplied) by
+  /// the public request route. Compared by the private fulfilment route to
+  /// detect a stale request (e.g. an attested grant raced and won in the
+  /// meantime) — see `qaAgentOverrides.ts`. Cleared to null on fulfilment
+  /// or whenever an ordinary attested grant lands on this row.
+  overrideRequestId String? @db.Uuid
+  /// Server-derived actor who requested the override. Always "Tom" today —
+  /// only Tom may request one — but stored rather than hard-coded so the
+  /// audit trail is explicit about who, not just policy-implied.
+  overrideRequestedBy String?
+  /// Server timestamp of the override request.
+  overrideRequestedAt DateTime?
+  /// Required, non-empty reason Tom supplied for the override request.
+  /// Permanent structured data, not scrubbed — callers must not put
+  /// secrets in it.
+  overrideReason String?
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
 
