@@ -337,7 +337,7 @@ export function App() {
             <SearchInput
               className="header-search"
               label="Search"
-              placeholder="Search title or description"
+              placeholder="Search title, description or task UUID"
               value={filters.q}
               onChange={(e) => setFilters((current) => ({ ...current, q: e.target.value }))}
             />

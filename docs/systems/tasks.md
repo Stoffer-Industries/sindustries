@@ -133,6 +133,20 @@ The API validates the `taskType` filter against the same accepted task type set 
 
 An empty `?sort=` value is also rejected with `400 INVALID_SORT_VALUE`; an empty value for the other filters means "no filter", matching the long-standing behaviour of those parameters.
 
+### Text search (`q`)
+
+`GET /tasks?q=<term>` matches a task when **any** of the following holds:
+
+- the term is a case-insensitive substring of `title`;
+- the term is a case-insensitive substring of `description`;
+- the term is a **complete canonical dashed task UUID** (36 characters, `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) and equals `Task.id`.
+
+`Task.id` is a native PostgreSQL UUID, so exact id equality needs its own predicate: a title/description substring can never match a UUID. The id branch is emitted **only** when the term parses as a canonical UUID, so ordinary text is never cast to a UUID and the title/description search is unchanged. Partial, undashed or otherwise malformed UUID-like text stays ordinary text — it is searched as a substring, not as an id.
+
+UUID matching is case-insensitive: an upper-case UUID resolves to the same task as its lower-case form. An unknown but well-formed UUID is **not** an error — the list answers `200` with an empty `data` array, matching the list contract. Tags are **not** searched by `q`; tag filtering remains the independent, case-insensitive exact `tag` parameter, AND-composed with `q` and every other filter.
+
+Covered by `services/tasks-api/test/read-endpoints.test.ts` (route-level predicate shape) and `services/tasks-api/test/taskSearch.integration.test.ts` (real-Postgres semantics).
+
 New task type values must be added consistently across API validation, app shared options, and workflow consumers before use. Automation that needs feature-task routing should prefer first-class `taskType: feature` over tag-only conventions.
 
 ### TaskComment
