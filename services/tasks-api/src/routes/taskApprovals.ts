@@ -29,7 +29,11 @@ function immutableTask(res) {
   return sendError(res, 409, 'TASK_IMMUTABLE', 'Approvals cannot be changed on an archived or done task');
 }
 
-function approvalHandoffUpdate(task, type: ApprovalType, action: 'approved' | 'revoked') {
+// Exported so the qa_agent human-override fulfilment route
+// (qaAgentOverrides.ts) can clear the same workflow-handoff gate on a
+// successful override grant, exactly as the ordinary attested grant below
+// does — one handoff-clearing implementation, not two that could drift.
+export function approvalHandoffUpdate(task, type: ApprovalType, action: 'approved' | 'revoked') {
   const handoff = workflowHandoffForApproval(type);
 
   const update: Record<string, unknown> = {};
@@ -107,6 +111,31 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
     // belongs to the task). Validating a pin without persisting it would make
     // the third pin dead code.
     let evidencePins: { verifiedPrNumber: number; verifiedPrHeadSha: string; verifiedAcSectionDigest: string } | null = null;
+    // task `6e0bd691`: every successful qa_agent grant through THIS route is
+    // Ash's mechanically-attested path, never Tom's human override (that is
+    // the separate qaAgentOverrides.ts fulfilment route, authorized only
+    // for the feature_task_lobster credential). qaGrantSource is set below
+    // so the two paths are distinguishable in the audit trail (AC1 of task
+    // 6e0bd691), and the four override* fields are ALWAYS cleared on a
+    // fresh attested grant — including when an outstanding override
+    // request exists on this row — because an attested grant racing a
+    // pending request wins (the request becomes stale; a later fulfil of
+    // it returns 409 QA_OVERRIDE_REQUEST_STALE). For any non-qa_agent type
+    // these fields were never populated in the first place; clearing them
+    // unconditionally here is a safe no-op.
+    const qaOverrideFieldsForWrite: {
+      qaGrantSource: 'attested' | 'human_override' | null;
+      overrideRequestId: string | null;
+      overrideRequestedBy: string | null;
+      overrideRequestedAt: Date | null;
+      overrideReason: string | null;
+    } = {
+      qaGrantSource: null,
+      overrideRequestId: null,
+      overrideRequestedBy: null,
+      overrideRequestedAt: null,
+      overrideReason: null
+    };
     if (type === 'qa_agent') {
       const verdict = evaluateQaAttestation(req.body);
       // `verdict.ok === false`, not `!verdict.ok`: with `strictNullChecks`
@@ -131,6 +160,7 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
         verifiedPrHeadSha: verdict.headSha,
         verifiedAcSectionDigest: verdict.acSectionDigest
       };
+      qaOverrideFieldsForWrite.qaGrantSource = 'attested';
     }
 
     const result = await prisma.$transaction(async (tx) => {
@@ -171,7 +201,8 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
           note,
           state: 'approved',
           approvedAt: now,
-          ...evidencePins
+          ...evidencePins,
+          ...(type === 'qa_agent' ? { qaGrantSource: qaOverrideFieldsForWrite.qaGrantSource } : {})
         },
         // A re-approval overwrites the pins with the freshly attested values.
         // This is what makes the attestation single-use in practice: a stale
@@ -185,7 +216,8 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
           state: 'approved',
           approvedAt: now,
           revokedAt: null,
-          ...(evidencePins ?? { verifiedPrNumber: null, verifiedPrHeadSha: null, verifiedAcSectionDigest: null })
+          ...(evidencePins ?? { verifiedPrNumber: null, verifiedPrHeadSha: null, verifiedAcSectionDigest: null }),
+          ...qaOverrideFieldsForWrite
         }
       });
       const handoffUpdate = approvalHandoffUpdate(task, type, 'approved');
