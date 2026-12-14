@@ -374,6 +374,10 @@ async function resolveOAuthIdentity(repo, token, now = new Date()) {
     tokenId: row.id,
     consentId: consent.id,
     userId: row.user_id,
+    // The Clerk subject of the owning profile. The OAuth rows carry it (the
+    // consent is only written for a profile that has one), and it is the
+    // value `planned_workouts.clerk_user_id` must carry.
+    clerkUserId: row.clerk_user_id ?? consent.clerk_user_id ?? null,
     clientId: row.client_id,
     scope: row.scope
   };

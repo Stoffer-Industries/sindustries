@@ -88,12 +88,21 @@ export async function callMcpTool({ client, identity, name, args }) {
     if (!scopeAllows(identity.scope, 'workouts:write')) {
       throw Object.assign(new Error('Missing required scope workouts:write.'), { status: 403 });
     }
+    if (!identity.clerkUserId) {
+      throw Object.assign(
+        new Error(
+          'This GymTrack profile has no linked Clerk identity, so a planned workout cannot be attributed.'
+        ),
+        { status: 409 }
+      );
+    }
     const validationError = validatePlannedWorkoutBody(args);
     if (validationError) {
       throw Object.assign(new Error(validationError), { status: 400 });
     }
     const result = await createPlannedWorkout(client, {
       userId: identity.userId,
+      clerkUserId: identity.clerkUserId,
       consentId: identity.consentId,
       body: args
     });

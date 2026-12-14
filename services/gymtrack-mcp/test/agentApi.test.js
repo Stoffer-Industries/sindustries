@@ -40,6 +40,7 @@ class FakeRepo {
       {
         id: 'consent-1',
         user_id: 'user-1',
+        clerk_user_id: 'user_1clerkSubject',
         client_id: 'openclaw',
         scope,
         revoked_at: null
@@ -50,6 +51,7 @@ class FakeRepo {
         id: 'token-1',
         consent_id: 'consent-1',
         user_id: 'user-1',
+        clerk_user_id: 'user_1clerkSubject',
         client_id: 'openclaw',
         scope,
         access_token_hash: sha256Hex(ACCESS_TOKEN),
@@ -145,8 +147,27 @@ describe('gymtrack agent API on Fly', () => {
     expect(response.body).toEqual({ plannedWorkoutId: 'planned-1', setCount: 2 });
     expect(createPlannedWorkout).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ userId: 'user-1', consentId: 'consent-1' })
+      expect.objectContaining({
+        userId: 'user-1',
+        clerkUserId: 'user_1clerkSubject',
+        consentId: 'consent-1'
+      })
     );
+  });
+
+  it('answers 409 when the resolved identity carries no Clerk subject', async () => {
+    const repo = new FakeRepo();
+    repo.consents[0].clerk_user_id = null;
+    repo.tokens[0].clerk_user_id = null;
+    const { app } = makeApp({ repo });
+    const callsBefore = createPlannedWorkout.mock.calls.length;
+    const response = await request(app)
+      .post('/api/agent/planned-workouts')
+      .set(authed(app))
+      .send({ scheduledFor: '2026-12-10', title: 'Legs', exercises: [] });
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('identity_not_linked');
+    expect(createPlannedWorkout.mock.calls.length).toBe(callsBefore);
   });
 
   it('serves exercise progression for an authorised token', async () => {
