@@ -750,7 +750,7 @@ def build_parser():
     l.add_argument("--status", action="append", default=[], metavar="STATUS",
                    help="Filter by status; repeat for multiple: --status doing --status ready")
     l.add_argument("--priority", help="Filter by priority: urgent|high|medium|low")
-    l.add_argument("--q", help="Free-text search against title/description")
+    l.add_argument("--q", help="Free-text search against title/description, or a full task UUID")
     l.add_argument("--assignee", help="Filter by assignee name e.g. Rowan")
     l.add_argument("--blocked", choices=["true", "false"], help="Filter by blocked flag")
     l.add_argument("--ready", choices=["true", "false"], help="Filter by ready flag")

@@ -1388,3 +1388,110 @@ describe('GET /api/v1/tasks — filter parameter shape validation (task 7db08a30
     expect(prismaMock.task.findMany).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * `GET /api/v1/tasks?q=<full task UUID>` (task 9c1ac684 — "Tasks app search
+ * does not find tasks by full UUID").
+ *
+ * `Task.id` is a native PostgreSQL UUID, so the list predicate has to compare
+ * it explicitly; the title/description `contains` clauses never can. The
+ * route-level assertions below inspect the Prisma `where` clause, because
+ * the bug is in the query that is built, not in the rows that come back.
+ */
+describe('GET /api/v1/tasks — `q` matches a full task UUID (task 9c1ac684)', () => {
+  const REPORTED_UUID = '39b79a40-e39a-4378-a30d-9bddcbb73a1d';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+    prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    prismaMock.task.findMany.mockResolvedValue([]);
+  });
+
+  function listWhere() {
+    expect(prismaMock.task.findMany).toHaveBeenCalledTimes(1);
+    return prismaMock.task.findMany.mock.calls[0][0].where;
+  }
+
+  function orClauses() {
+    const where = listWhere();
+    expect(Array.isArray(where.OR)).toBe(true);
+    return where.OR as Array<Record<string, unknown>>;
+  }
+
+  it('adds exact id equality for a full UUID and keeps title/description (AC1, AC2)', async () => {
+    const response = await authedRequest(createApp())
+      .get('/api/v1/tasks')
+      .query({ q: REPORTED_UUID });
+
+    expect(response.status).toBe(200);
+    const or = orClauses();
+    expect(or).toContainEqual({ id: REPORTED_UUID });
+    expect(or).toContainEqual({ title: { contains: REPORTED_UUID, mode: 'insensitive' } });
+    expect(or).toContainEqual({ description: { contains: REPORTED_UUID, mode: 'insensitive' } });
+  });
+
+  it('normalises an uppercase UUID to the canonical lowercase id (AC2)', async () => {
+    const response = await authedRequest(createApp())
+      .get('/api/v1/tasks')
+      .query({ q: REPORTED_UUID.toUpperCase() });
+
+    expect(response.status).toBe(200);
+    const or = orClauses();
+    expect(or).toContainEqual({ id: REPORTED_UUID });
+    expect(or.some((clause) => 'id' in clause && clause.id !== REPORTED_UUID)).toBe(false);
+  });
+
+  it('does not cast ordinary text to a UUID (AC2)', async () => {
+    const response = await authedRequest(createApp())
+      .get('/api/v1/tasks')
+      .query({ q: 'deploy runbook' });
+
+    expect(response.status).toBe(200);
+    const or = orClauses();
+    expect(or.some((clause) => 'id' in clause)).toBe(false);
+    expect(or).toHaveLength(2);
+    expect(or).toContainEqual({ title: { contains: 'deploy runbook', mode: 'insensitive' } });
+  });
+
+  it('does not treat a partial or undashed UUID as an id (AC2)', async () => {
+    for (const term of ['39b79a40', '39b79a40e39a4378a30d9bddcbb73a1d']) {
+      vi.clearAllMocks();
+      prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+      prismaMock.task.findMany.mockResolvedValue([]);
+
+      const response = await authedRequest(createApp())
+        .get('/api/v1/tasks')
+        .query({ q: term });
+
+      expect(response.status).toBe(200);
+      expect(orClauses().some((clause) => 'id' in clause)).toBe(false);
+    }
+  });
+
+  it('keeps the independent tag filter AND-composed with a UUID search (AC2)', async () => {
+    const response = await authedRequest(createApp())
+      .get('/api/v1/tasks')
+      .query({ q: REPORTED_UUID, tag: 'urgent' });
+
+    expect(response.status).toBe(200);
+    const where = listWhere();
+    expect(where.OR).toContainEqual({ id: REPORTED_UUID });
+    expect(where.tags).toEqual({
+      some: { tag: { name: { equals: 'urgent', mode: 'insensitive' } } }
+    });
+  });
+
+  it('returns an empty list, not an error, for an unknown valid UUID (AC3)', async () => {
+    const unknown = '00000000-0000-4000-8000-000000000001';
+    prismaMock.task.findMany.mockResolvedValue([]);
+
+    const response = await authedRequest(createApp())
+      .get('/api/v1/tasks')
+      .query({ q: unknown });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual([]);
+    expect(orClauses()).toContainEqual({ id: unknown });
+  });
+});
