@@ -112,6 +112,77 @@ edited: its checksum is recorded in every environment and a changed checksum fai
 
 ## Verification
 
+### Without a database shell — one authenticated GET (the path that works from a laptop)
+
+The SQL checks below need a Postgres shell, and `fly ssh console` is blocked from
+operator laptops. That left the runbook with a verification path that an
+on-call engineer could not actually run.
+
+There is a second read-back that needs **no database shell, no `fly ssh`, no
+`DATABASE_URL`** — one authenticated API GET. The durable list revision is
+published in the `ETag` of the task list response.
+
+The trigger bumps `TaskListRevision` on every statement that touches `Task`,
+`TaskTag` or `Tag`. `GET /api/v1/tasks` reads that one row and puts its value
+into the list validator:
+
+```
+W/"<contract-version>-<revision>-<policy-hash>-<query-hash>"
+```
+
+so the **second field is the revision**. Read it directly:
+
+```bash
+rev() {
+  curl -sS -D - -o /dev/null --max-time 25 \
+    -H "Authorization: Bearer $TASKS_API_TOKEN" \
+    'https://tasks-api.sindustries.co.nz/api/v1/tasks?limit=1' \
+    | sed -n 's/.*tasks-summary-v2-\([0-9][0-9]*\)-.*/\1/p'
+}
+rev
+```
+
+Live read-back against production, `2026-12-14T14:07Z`:
+
+```
+$ curl -sS -D - -o /dev/null -H "Authorization: Bearer $TASKS_API_TOKEN" \
+    'https://tasks-api.sindustries.co.nz/api/v1/tasks?limit=1' | grep -i '^etag:'
+etag: W/"tasks-summary-v2-544-f10f9947294dd3d4-5f9f752df23070a5"
+```
+
+Revision **544**, not `0` — the trigger fires in production. That is the
+difference between this defect and a healthy one: during the incident the
+revision was **frozen at `0`**, with `updatedAt` equal to the second the
+trigger was installed, because the trigger body raised `42P01` before it could
+bump the row.
+
+To check the write path end to end without a shell — read the revision, make
+one write, read it again:
+
+```bash
+before=$(rev)
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST \
+  -H "Authorization: Bearer $TASKS_API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"trigger read-back probe"}' \
+  'https://tasks-api.sindustries.co.nz/api/v1/tasks'
+after=$(rev)
+echo "revision $before -> $after"
+```
+
+If `after` is greater than `before`, the trigger fired. If the revision did not
+move, the trigger did not run — go back to the `pg_proc` audit below.
+
+Two caveats worth knowing before you rely on this:
+
+- **The revision is global.** Any concurrent write to a task, tag or task tag
+  bumps it too, so an advance proves *a* write path fired, not that your
+  specific write was the one that fired it. The write's own status code is the
+  attribution; the revision is the positive confirmation that the trigger ran.
+- **The token is a Tasks API service credential, not a database credential.**
+  No database secret is involved in this read-back.
+
+### With a database shell — the SQL checks
+
 ```sql
 -- 1. the function is pinned
 select array_to_string(proconfig, ',')
