@@ -19,7 +19,47 @@ function isNonNegativeNumber(n) {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0;
 }
 
+// Agent lanes are LLM-driven MCP clients, and they routinely serialise
+// numeric tool arguments as strings (`"reps": "5"`) even though the tool
+// schema advertises `type: 'integer'`. A canonical numeric string carries an
+// unambiguous intent, so the shared read/write path normalises it instead of
+// rejecting a payload that satisfies the advertised schema. Anything that is
+// not a canonical numeric literal is left untouched, so the validator still
+// reports the honest error for genuinely malformed input.
+function coerceNumericString(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(trimmed)) return value;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : value;
+}
+
+export function normalizePlannedWorkoutBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  if (!Array.isArray(body.exercises)) return body;
+
+  const exercises = body.exercises.map((exercise) => {
+    if (!exercise || typeof exercise !== 'object' || Array.isArray(exercise)) return exercise;
+    if (!Array.isArray(exercise.sets)) return exercise;
+    const sets = exercise.sets.map((set) => {
+      if (!set || typeof set !== 'object' || Array.isArray(set)) return set;
+      const reps = coerceNumericString(set.reps);
+      const weight = coerceNumericString(set.weight);
+      if (reps === set.reps && weight === set.weight) return set;
+      return { ...set, reps, weight };
+    });
+    return { ...exercise, sets };
+  });
+
+  return { ...body, exercises };
+}
+
 export function validatePlannedWorkoutBody(body) {
+  return validatePlannedWorkoutShape(normalizePlannedWorkoutBody(body));
+}
+
+function validatePlannedWorkoutShape(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return 'Body must be a JSON object.';
   }
@@ -83,9 +123,10 @@ export function validatePlannedWorkoutBody(body) {
   return null;
 }
 
-export function buildInsertRows({ userId, consentId = null, body }) {
+export function buildInsertRows({ userId, clerkUserId = null, consentId = null, body }) {
+  const normalized = normalizePlannedWorkoutBody(body);
   const setRows = [];
-  body.exercises.forEach((exercise) => {
+  normalized.exercises.forEach((exercise) => {
     exercise.sets.forEach((set, idx) => {
       setRows.push({
         planned_workout_id: undefined,
@@ -102,18 +143,28 @@ export function buildInsertRows({ userId, consentId = null, body }) {
   return {
     parentRow: {
       user_id: userId,
+      // `planned_workouts.clerk_user_id` is NOT NULL (migration
+      // 20260922000200_repoint_agent_keys_fk.sql). The owning profile's Clerk
+      // subject is the value the row's RLS policy resolves through
+      // `public.profiles`, so the insert must carry it.
+      clerk_user_id: clerkUserId ?? null,
       consent_id: consentId,
-      scheduled_for: body.scheduledFor,
-      title: body.title.trim(),
-      notes: body.notes?.trim() || null,
+      scheduled_for: normalized.scheduledFor,
+      title: normalized.title.trim(),
+      notes: normalized.notes?.trim() || null,
       status: 'planned'
     },
     setRows
   };
 }
 
-export async function createPlannedWorkout(client, { userId, consentId = null, body }) {
-  const { parentRow, setRows } = buildInsertRows({ userId, consentId, body });
+export async function createPlannedWorkout(client, { userId, clerkUserId = null, consentId = null, body }) {
+  if (!clerkUserId) {
+    throw new Error(
+      'No Clerk identity is linked to this profile; a planned workout cannot be attributed without clerk_user_id.'
+    );
+  }
+  const { parentRow, setRows } = buildInsertRows({ userId, clerkUserId, consentId, body });
 
   const { data: parent, error: parentErr } = await client
     .from('planned_workouts')

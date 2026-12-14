@@ -192,6 +192,14 @@ export function createAgentApi({ config, repo, gymtrackClient, now, resolveIdent
     const identity = await requireIdentity(req, res, 'workouts:write');
     if (!identity) return;
 
+    if (!identity.clerkUserId) {
+      return res.status(409).json({
+        error: 'identity_not_linked',
+        message:
+          'This GymTrack profile has no linked Clerk identity, so a planned workout cannot be attributed.'
+      });
+    }
+
     const body = typeof req.body === 'string' ? safeJsonParse(req.body) : req.body;
     const validationError = validatePlannedWorkoutBody(body);
     if (validationError) {
@@ -201,6 +209,7 @@ export function createAgentApi({ config, repo, gymtrackClient, now, resolveIdent
     try {
       const result = await createPlannedWorkout(gymtrackClient, {
         userId: identity.userId,
+        clerkUserId: identity.clerkUserId,
         consentId: identity.consentId,
         body
       });

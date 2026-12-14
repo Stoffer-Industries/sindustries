@@ -606,6 +606,7 @@ describe('GymTrack MCP OAuth server', () => {
     const { app, repo } = makeApp();
     const consent = await repo.upsertConsent({
       userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
       clientId: 'claude-desktop',
       scope: 'history:read progression:read workouts:write',
       grantedAt: new Date('2026-08-03T00:00:00.000Z')
@@ -613,6 +614,7 @@ describe('GymTrack MCP OAuth server', () => {
     await repo.createToken({
       consentId: consent.id,
       userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
       clientId: 'claude-desktop',
       scope: consent.scope,
       familyId: 'family-1',
@@ -848,6 +850,7 @@ describe('GymTrack MCP OAuth server', () => {
     const { app, repo } = makeApp();
     const consent = await repo.upsertConsent({
       userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
       clientId: 'claude-desktop',
       scope: 'history:read progression:read workouts:write',
       grantedAt: new Date('2026-08-03T00:00:00.000Z')
@@ -855,6 +858,7 @@ describe('GymTrack MCP OAuth server', () => {
     await repo.createToken({
       consentId: consent.id,
       userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
       clientId: 'claude-desktop',
       scope: consent.scope,
       familyId: 'family-1',

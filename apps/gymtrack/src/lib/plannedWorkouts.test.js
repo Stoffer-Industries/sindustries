@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildInsertRows,
+  createPlannedWorkout,
   validatePlannedWorkoutBody
 } from '../../server/agentData.js';
 
@@ -100,7 +101,7 @@ describe('validatePlannedWorkoutBody', () => {
     expect(validatePlannedWorkoutBody(body)).toMatch(/reps must be a positive integer/);
     body.exercises[0].sets[0].reps = 1.5;
     expect(validatePlannedWorkoutBody(body)).toMatch(/reps must be a positive integer/);
-    body.exercises[0].sets[0].reps = '5';
+    body.exercises[0].sets[0].reps = 'five';
     expect(validatePlannedWorkoutBody(body)).toMatch(/reps must be a positive integer/);
   });
 
@@ -108,7 +109,7 @@ describe('validatePlannedWorkoutBody', () => {
     const body = validBody();
     body.exercises[0].sets[0].weight = -1;
     expect(validatePlannedWorkoutBody(body)).toMatch(/weight must be a non-negative number/);
-    body.exercises[0].sets[0].weight = '80';
+    body.exercises[0].sets[0].weight = 'heavy';
     expect(validatePlannedWorkoutBody(body)).toMatch(/weight must be a non-negative number/);
     body.exercises[0].sets[0].weight = NaN;
     expect(validatePlannedWorkoutBody(body)).toMatch(/weight must be a non-negative number/);
@@ -143,12 +144,26 @@ describe('validatePlannedWorkoutBody', () => {
     body.exercises[1] = { name: 'Squat', sets: [{ reps: 0, weight: 100 }] };
     expect(validatePlannedWorkoutBody(body)).toMatch(/exercises\[1\]\.sets\[0\]\.reps/);
   });
+
+  it('accepts numeric strings for reps and weight (agent lanes send them as strings)', () => {
+    const body = validBody();
+    body.exercises[0].sets[0].reps = '8';
+    body.exercises[0].sets[0].weight = '80';
+    expect(validatePlannedWorkoutBody(body)).toBeNull();
+  });
+
+  it('still rejects a reps value that is not numeric', () => {
+    const body = validBody();
+    body.exercises[0].sets[0].reps = 'eight';
+    expect(validatePlannedWorkoutBody(body)).toMatch(/reps must be a positive integer/);
+  });
 });
 
 describe('buildInsertRows', () => {
   it('flattens parent and child rows with user_id and consent_id', () => {
     const { parentRow, setRows } = buildInsertRows({
       userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
       consentId: 'consent-1',
       body: {
         scheduledFor: '2026-07-24',
@@ -168,6 +183,7 @@ describe('buildInsertRows', () => {
 
     expect(parentRow).toEqual({
       user_id: 'user-1',
+      clerk_user_id: 'user_1clerkSubject',
       consent_id: 'consent-1',
       scheduled_for: '2026-07-24',
       title: 'Upper Body',
@@ -263,5 +279,47 @@ describe('buildInsertRows', () => {
       }
     });
     expect(parentRow.consent_id).toBeNull();
+  });
+
+  it('carries the profile Clerk subject onto the parent row', () => {
+    const { parentRow } = buildInsertRows({
+      userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
+      body: {
+        scheduledFor: '2026-07-24',
+        title: 'Plan',
+        exercises: [{ name: 'Bench', sets: [{ reps: 5, weight: 50 }] }]
+      }
+    });
+    expect(parentRow.clerk_user_id).toBe('user_1clerkSubject');
+  });
+
+  it('inserts numbers for set values that arrived as numeric strings', () => {
+    const { setRows } = buildInsertRows({
+      userId: 'user-1',
+      clerkUserId: 'user_1clerkSubject',
+      body: {
+        scheduledFor: '2026-07-24',
+        title: 'Plan',
+        exercises: [{ name: 'Bench', sets: [{ reps: '5', weight: '80' }] }]
+      }
+    });
+    expect(setRows[0].target_reps).toBe(5);
+    expect(setRows[0].target_weight).toBe(80);
+  });
+});
+
+describe('createPlannedWorkout', () => {
+  it('refuses to insert a row without a Clerk identity', async () => {
+    await expect(
+      createPlannedWorkout({}, {
+        userId: 'user-1',
+        body: {
+          scheduledFor: '2026-07-24',
+          title: 'Plan',
+          exercises: [{ name: 'Bench', sets: [{ reps: 5, weight: 50 }] }]
+        }
+      })
+    ).rejects.toThrow(/Clerk identity/);
   });
 });

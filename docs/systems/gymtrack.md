@@ -134,6 +134,8 @@ The `/api/telemetry` relay is served by the Fly-hosted MCP service. The browser 
 
 The `/api/agent/planned-workouts`, `/api/agent/history`, and `/api/agent/exercises/:name/progression` routes are served by the Fly-hosted MCP service. Authentication is OAuth-only: the bearer token is resolved through `gymtrack_oauth_tokens` + `gymtrack_oauth_consents` (revocation and expiry checked on every request), and each route enforces its own scope (`workouts:write`, `history:read`, `progression:read`). There is no legacy static `gymtrack_agent_api_keys` path — it was decommissioned in task `1eb6e48c`. Request/response contracts are unchanged from the Vercel handlers, which preserves existing integrations from task `f520c396`. The routes are rate limited per IP before authentication and per authenticated token afterwards.
 
+`POST /api/agent/planned-workouts` also carries the caller's Clerk subject onto the inserted `planned_workouts` row, because that column is `NOT NULL` (migration `20260922000200_repoint_agent_keys_fk.sql`) and the row's RLS policy resolves the owner through `public.profiles.clerk_user_id`. The value comes from the OAuth identity (`token.clerk_user_id`, falling back to `consent.clerk_user_id`); an identity with no linked Clerk subject answers `409 { error: 'identity_not_linked' }` rather than failing the insert with a constraint violation. The shared validator accepts canonical numeric strings for `reps` and `weight`, because agent lanes serialise numeric tool arguments as strings and the `plan_workout` schema advertises integers.
+
 ---
 
 ## Data contracts
@@ -156,7 +158,7 @@ The `/api/agent/planned-workouts`, `/api/agent/history`, and `/api/agent/exercis
 
 | Tool | Required scope | Behaviour |
 |---|---|---|
-| `plan_workout` | `workouts:write` | Creates a `planned_workouts` row and child `planned_workout_sets` rows for the token's user |
+| `plan_workout` | `workouts:write` | Creates a `planned_workouts` row (with the profile's `clerk_user_id`) and child `planned_workout_sets` rows for the token's user |
 | `read_history` | `history:read` | Reads recent workouts and set history for the token's user |
 | `read_exercise_progression` | `progression:read` | Reads per-exercise progression for the token's user |
 
