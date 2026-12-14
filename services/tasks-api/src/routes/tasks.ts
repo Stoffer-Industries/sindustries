@@ -238,6 +238,12 @@ tasksRouter.get('/tasks', async (req, res, next) => {
     const taskTypeValue = taskTypeParam.value;
     const tagValue = tagParam.value;
     const qValue = qParam.value;
+    // A full task UUID is a valid `q` term (task 9c1ac684). The UUID branch is
+    // emitted only when `parseTaskId` accepts the term, so ordinary text is
+    // never cast to a PostgreSQL UUID and the existing title/description
+    // search cannot break. PostgreSQL compares UUIDs case-insensitively, but
+    // the value is normalised here so the query is stable and testable.
+    const taskIdQuery = parseTaskId(qValue)?.toLowerCase() ?? null;
     const sortValue = sortParam.value ?? 'priority';
     const workflowGateOwnerValue = workflowGateOwnerParam.value?.trim() ?? '';
     const attentionOwnerValue = attentionOwnerParam.value?.trim() ?? '';
@@ -360,6 +366,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
       ...(qValue
         ? {
             OR: [
+              ...(taskIdQuery ? [{ id: taskIdQuery }] : []),
               { title: { contains: qValue, mode: 'insensitive' as const } },
               { description: { contains: qValue, mode: 'insensitive' as const } }
             ]
