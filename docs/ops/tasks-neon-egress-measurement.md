@@ -527,3 +527,37 @@ They are the duties the §3.3 after row carries; they are not the after row, whi
 **One fact the row must not hide.** The capture's own projection-admissibility gate refuses the `11:00Z`-close after-window `2026-12-12T11:00:00Z → 2026-12-13T11:00:00Z`: **two of its hours (`2026-12-12T13:00:00Z` and `2026-12-12T14:00:00Z`) have no completed projection pass**, so the run of `2026-12-13T13:28:55Z` refused to write the after row (`projection_admissibility.json`: `admissible: false`, `completedRunCount: 143`, `omissionCountTotal: 0`). Those are also that window's two lowest hours (6 082 454 B and 855 318 B against a 27.1 MB/h mean), so the outage that makes the window inadmissible also flatters its total. The 20 shared hours above are **outside** those two hours, which is why the floor above is unaffected by it. The window the after row uses is the operator's ruling, not this section's.
 
 **What this section does not do.** It does not fill §3.3, choose the window (that decision is the operator's), re-pin anything, or arm the capture. It is additive prose in a section the capture's fingerprint does not cover (the pin covers four content keys and four scalars, none of them in §3.4) and that the capture's own fill does not rewrite (the fill rewrites the §3.3 rows, the series block, the gap row and the separation row), so the fill stays the last write to this document.
+
+---
+
+## 4. AC1 close-out — board-only, real-time (per the 2026-12-14 ruling)
+
+**The ruling this section answers.** Quinn's decision on task `f597a4a3` (`b3807791`, 2026-12-14T00:09:09.572Z) scopes AC1 to **visible Tasks-board traffic only** — agent/API tooling traffic (heartbeats, crons, lobster passes) is explicitly out of scope — and replaces the 24-hour capture with a direct real-time check: measure one board list response's actual payload size post-ETag/summary changes, multiply by the real polling interval, and record that number and the method. The capture job is **not** armed and **not** re-pinned for this task; §3 stays in this document as the historical all-traffic reading and is **superseded for AC1** by this section.
+
+### 4.1 The number and the method (the paragraph of record)
+
+One board list response is `GET /tasks?sort=priority&limit=10000` (`apps/tasks/src/tasksApi.ts:266-271`), and it measures **192 457 bytes** for the 374 non-archived rows on the board as it stood at `2026-12-14T00:20Z`; a poll that carries the cached `if-none-match` and finds the board unchanged is answered **`304` with 0 bytes of body**, and a 60-second sample of 30 such polls produced **28 × `304` (0 B)** and **2 × `200` (192 457 B / 192 363 B)** — the durable list revision advanced twice in that minute, because it is a database counter bumped by statement triggers on the tables a board card is built from. Projecting that measured response against the real poll cadence — **30 s, not 15 s** (`apps/tasks/src/useTasks.js:5` `DEFAULT_REFRESH_INTERVAL_MS = 30000`; `:11` `STREAM_FALLBACK_REFRESH_INTERVAL_MS = 30000`), and **no list polling at all while the SSE stream is live** (`:218-222` — `effectiveRefreshIntervalMs = null` when `streamStatus === 'live'`; the stream is on by default, `:36`) — gives board-list egress of **192 457 B per revision bump per open board client**, so a month is `bumps/hour × 192 457 × visible hours/day × 30`: at the long-run write rate (**1.68 bumps/hour** — the revision counter's 144 advances since the trigger migration at `2026-12-10T11:00:00Z`, over 85.7 h) that is **78 MB/month at 8 visible hours/day**, **1.6 % of the 5.00 GB/month ceiling**; while a fleet-burst minute (the measured 120 bumps/hour) projects **5.54 GB/month at 8 h/day** and **16.63 GB/month at 24/7**; the break-even is **108 bumps/hour at 8 h/day** and **36 bumps/hour at 24/7**. Mission Control contributes no board-list bytes: its 30 s scheduler polls `/content-scheduler/items` and `/content-scheduler/today-status` on a **separate service base** (`apps/mission-control/src/contentSchedulerApi.js:20-27`), and its task read (`fetchAllTasks`, `apps/mission-control/src/tasksApi.js:55-62`) is a mount-time fetch, not a poll.
+
+### 4.2 The measurements behind that paragraph
+
+| # | Measurement | Value | How it was taken |
+| --- | --- | --- | --- |
+| 1 | Board list request | `GET /tasks?sort=priority&limit=10000` | read from the board's own client, `apps/tasks/src/tasksApi.ts:266-271` |
+| 2 | Full body (`200`) | **192 457 B**, 374 rows, 837 ms | production `GET`, `2026-12-14T00:20Z` |
+| 3 | Unchanged poll (`304`) | **0 B**, 106 ms | same request with the cached `if-none-match` |
+| 4 | Conditional-read sample | 30 polls / 60 s → **28 × `304` (0 B)**, **2 × `200`** (192 457 B, 192 363 B) | production, 2 s apart, revision re-read on every `200` |
+| 5 | Long-run bump rate | **1.68 /hour** (144 advances / 85.7 h) | revision counter `tasks-summary-v2-144-…`, counter seeded at 0 by `prisma/migrations/20261210110000_add_task_list_revision/migration.sql` |
+| 6 | Poll cadence | **30 s**; **0** while the stream is live | `apps/tasks/src/useTasks.js:5`, `:11`, `:218-222`, `:36` |
+| 7 | Mission Control | 30 s, **separate service**, not the task list | `apps/mission-control/src/tabs/useContentScheduler.js:31`, `apps/mission-control/src/contentSchedulerApi.js:20-27` |
+| 8 | Break-even vs the ceiling | **108 bumps/hour @ 8 h/day**, **36 @ 24/7** | `5.00e9 ÷ (192 457 × hours/day × 30)` |
+
+**Why the revision moves.** The list validator is a durable counter (`TaskListRevision`), bumped by statement-level triggers on `Task`, `TaskTag`, `Tag`, and — since the card-projection migration — on `TaskApproval`, `TaskAttentionOwner`, `TaskDependency` and `TaskComment` (`prisma/migrations/20261214010000_card_projection_revision_triggers/migration.sql`, which records that comment writes "intentionally over-invalidate"). Any write that can change a board card therefore invalidates **every** open board client's list validator, which is why a fleet-active minute re-sends the body at close to the poll rate and why the conditional read saves nothing on a board that is being written to.
+
+### 4.3 Two corrections to the ruling's inputs
+
+1. **The board's poll cadence is 30 s, not 15 s**, and it is **0** on the shipped default path (the SSE stream is live ⇒ the board does not poll the list at all; the 30 s poll is the fallback used when the stream cannot be established). There is no 15 s interval anywhere in `apps/` (`git grep -E '15_000|15000' -- apps/` returns one unrelated Clerk request timeout).
+2. **The Mission Control scheduler is not a board-list poller.** It polls the content-scheduler contract on a separate service base; its `/content-scheduler/*` paths answer `404` on the tasks-api base, and its one task read (`fetchAllTasks`, 306 046 B for 583 rows including archived) is a mount-time fetch rather than a 30 s poll.
+
+### 4.4 What this section does not do
+
+It does not arm or re-pin the capture job, does not fill §3.3, does not choose a window, and does not change any code. It does not claim AC1 — the AC checkbox and the acceptance decision remain Tom's and QA's gate. The SSE stream's own bytes are **not** included in the figure above; this section measures the board **list** response the ruling named, and the stream is a separate transport with its own accounting.
