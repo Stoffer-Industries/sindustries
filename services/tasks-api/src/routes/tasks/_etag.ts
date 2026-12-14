@@ -31,7 +31,7 @@ import { createHash } from 'node:crypto';
  * browser validator, which is what we want when the summary payload shape
  * changes.
  */
-export const LIST_ETAG_CONTRACT_VERSION = 'tasks-summary-v1';
+export const LIST_ETAG_CONTRACT_VERSION = 'tasks-summary-v2';
 
 /** The singleton key of the durable revision row. */
 export const LIST_REVISION_KEY = 'summary';
@@ -103,10 +103,19 @@ export function listQueryKeyHash(queryKey: string): string {
 /**
  * Build the weak entity tag for a list representation.
  *
- * Format: `W/"<contract-version>-<revision>-<query-hash>"`.
+ * Format: `W/"<contract-version>-<revision>-<policy-hash>-<query-hash>"`.
+ *
+ * `representationHash` covers non-database inputs that shape the response.
+ * Today that is the resolved required-approvals policy used to derive
+ * `workflowGates`. Without it, an owner/policy change could leave a browser's
+ * previous validator valid even though the card representation changed.
  */
-export function buildListEtag(revision: bigint | number | string, queryKey: string): string {
-  return `W/"${LIST_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(queryKey)}"`;
+export function buildListEtag(
+  revision: bigint | number | string,
+  queryKey: string,
+  representationHash = ''
+): string {
+  return `W/"${LIST_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(representationHash)}-${listQueryKeyHash(queryKey)}"`;
 }
 
 /**

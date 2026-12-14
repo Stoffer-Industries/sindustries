@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app';
+import { authedRequest } from './helpers/auth';
 
 /**
  * Real-DB integration test for the durable list revision
@@ -148,12 +150,29 @@ describe('TaskListRevision triggers', () => {
     const afterLink = await readRevision();
     expect(afterLink).toBeGreaterThan(beforeLink);
 
+    const app = createApp();
+    const beforeCompletion = await authedRequest(app)
+      .get('/api/v1/tasks')
+      .query({ q: 'revision-probe-', limit: 100 });
+    expect(beforeCompletion.status).toBe(200);
+    expect(beforeCompletion.body.data.find((task) => task.id === createdTaskIds[0]))
+      .toMatchObject({ dependencyBlocked: true });
+    const beforeCompletionEtag = beforeCompletion.headers.etag;
+
     await prisma.task.update({
       where: { id: dependency.id },
       data: { status: 'done', completedAt: new Date() }
     });
     const afterCompletion = await readRevision();
     expect(afterCompletion).toBeGreaterThan(afterLink);
+
+    const afterCompletionResponse = await authedRequest(app)
+      .get('/api/v1/tasks')
+      .set('If-None-Match', beforeCompletionEtag)
+      .query({ q: 'revision-probe-', limit: 100 });
+    expect(afterCompletionResponse.status).toBe(200);
+    expect(afterCompletionResponse.body.data.find((task) => task.id === createdTaskIds[0]))
+      .toMatchObject({ dependencyBlocked: false });
   });
 
   it('advances once for a bulk update, not once per row', async () => {

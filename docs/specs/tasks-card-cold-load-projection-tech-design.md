@@ -32,11 +32,13 @@ Extend the bounded list row with only the values a collapsed card renders:
 
 Descriptions, full comments, approval histories, dependency identities/titles, and attention-owner audit rows remain detail-only. `TASK_SUMMARY_SELECT` selects the minimum relation columns and reuses `mapTask` gate derivation, so summary/detail card semantics have one implementation.
 
-The existing `TaskListRevision` remains the conditional-read validator. Add statement-level triggers for `TaskApproval`, `TaskAttentionOwner`, `TaskDependency`, and `TaskComment`; dependency target completion already invalidates through the `Task` trigger. Comment writes conservatively over-invalidate because only marker comments affect gates, but this avoids duplicating marker parsing in SQL. Client summary fields spread over cached detail fields, replacing stale hydrated card values while retaining editor-only data.
+The existing `TaskListRevision` remains the conditional-read validator. Add statement-level triggers for `TaskApproval`, `TaskAttentionOwner`, `TaskDependency`, and `TaskComment`; dependency target completion already invalidates through the `Task` trigger. Comment writes conservatively over-invalidate because only marker comments affect gates, but this avoids duplicating marker parsing in SQL. The ETag contract advances to `tasks-summary-v2` and includes the resolved required-approvals policy hash, so deploy-time shape changes and config-only gate-owner changes cannot reuse an older validator.
+
+Client summary fields spread over cached detail fields, replacing stale hydrated card values while retaining editor-only data. If a detail request overlaps a newer list request, the detail response preserves the current summary-owned fields; this prevents a slower pre-change detail response from restoring stale blocked/owner/gate state.
 
 ## File scope
 
-- API projection/revision: `services/tasks-api/src/routes/tasks/_summary.ts`, `services/tasks-api/src/routes/tasks.ts`, new Prisma migration.
+- API projection/revision: `services/tasks-api/src/routes/tasks/_summary.ts`, `services/tasks-api/src/routes/tasks/_etag.ts`, `services/tasks-api/src/routes/tasks.ts`, new Prisma migration.
 - Client contract/cache tests: `apps/tasks/src/tasksApi.ts`, `apps/tasks/src/useTasks.test.js`.
 - Browser/component regressions: `apps/tasks/test/e2e/card-projection-cold-load.spec.js` and existing avatar tests.
 - Durable docs: `apps/tasks/SPEC.md`, `docs/systems/tasks.md`.

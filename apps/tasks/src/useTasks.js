@@ -13,6 +13,20 @@ const STREAM_FALLBACK_REFRESH_INTERVAL_MS = 30000;
 // number of detail calls.
 const MAX_TARGETED_REFRESH = 50;
 const TARGETED_REFRESH_CONCURRENCY = 4;
+const SUMMARY_OWNED_FIELDS = [
+  'id', 'title', 'status', 'statusChangedAt', 'priority', 'dueAt',
+  'completedAt', 'assignee', 'archivedAt', 'blocked', 'createdAt',
+  'updatedAt', 'taskType', 'tags', 'dependencyBlocked',
+  'attentionOwners', 'workflowGates'
+];
+
+function preserveSummaryFields(detail, current) {
+  const merged = { ...detail };
+  for (const field of SUMMARY_OWNED_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(current, field)) merged[field] = current[field];
+  }
+  return merged;
+}
 
 export function useTasks(filters, options = {}) {
   const {
@@ -234,6 +248,7 @@ export function useTasks(filters, options = {}) {
   const createTaskComment = useCallback((id, payload) => runMutation(() => createTaskCommentRequest(id, payload)), [runMutation]);
   const refreshTask = useCallback(async (id) => {
     setError('');
+    const listRequestAtStart = latestRequestRef.current;
     try {
       const task = await fetchTaskRequest(id);
       const key = String(id);
@@ -242,7 +257,15 @@ export function useTasks(filters, options = {}) {
       setTasks((current) => {
         const existingIndex = current.findIndex((entry) => String(entry.id) === key);
         if (existingIndex === -1) return [...current, task];
-        return current.map((entry, index) => (index === existingIndex ? { ...entry, ...task } : entry));
+        return current.map((entry, index) => {
+          if (index !== existingIndex) return entry;
+          // A list request that started after this detail read owns the fresh
+          // card projection. Preserve all summary-owned fields so a slower,
+          // older detail response cannot restore stale blocked/owner state.
+          return latestRequestRef.current !== listRequestAtStart
+            ? { ...entry, ...preserveSummaryFields(task, entry) }
+            : { ...entry, ...task };
+        });
       });
       return task;
     } catch (e) {

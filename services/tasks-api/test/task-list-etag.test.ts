@@ -99,6 +99,11 @@ describe('buildListEtag', () => {
     );
   });
 
+  it('changes when a non-database representation input changes', () => {
+    const key = normalizeListQueryKey(baseQuery);
+    expect(buildListEtag(1n, key, 'policy-a')).not.toBe(buildListEtag(1n, key, 'policy-b'));
+  });
+
   it('carries no task data', () => {
     const etag = buildListEtag(7n, normalizeListQueryKey({ ...baseQuery, q: 'secret-title-text' }));
     expect(etag).not.toContain('secret-title-text');
