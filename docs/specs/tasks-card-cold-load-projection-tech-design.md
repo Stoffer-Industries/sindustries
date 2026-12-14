@@ -1,9 +1,9 @@
 ---
-status: draft
+status: shipped
 task_id: c09cd59f-dea4-4807-891a-7d1918b5a004
 product_spec: n/a (regression task; task description is the product contract)
-shipped_pr: null
-shipped_date: null
+shipped_pr: 1225
+shipped_date: 2026-12-14
 ---
 
 # Restore cold-loaded task-card projection — tech design amendment
@@ -15,6 +15,7 @@ shipped_date: null
 - Repository: `Stoffer-Industries/sindustries`
 - Branch: `task-c09cd59f-card-projection`
 - Product intent: a card must not change blocked styling or ownership avatars merely because it was opened, while list reads remain bounded and conditionally cached.
+- Status: **shipped** — PR #1225 (merged 2026-12-14T00:28:16Z). The parent design is `docs/specs/tasks-neon-egress-reduction-tech-design.md` (PR #1179, merged 2026-12-11T11:07:08Z).
 
 ## Ownership boundary and source of truth
 
