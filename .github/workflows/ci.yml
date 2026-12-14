@@ -348,6 +348,15 @@ jobs:
       - name: Apply DB migrations
         run: npm run prisma:migrate --workspace services/tasks-api
 
+      - name: Audit trigger function search_path
+        # Task f6131c8e: a trigger function whose body references a table by an
+        # unqualified name and whose proconfig is empty resolves against the
+        # CALLING session's search_path. The platform tables live in
+        # tasks_api / budget_api / content_scheduler while the production
+        # session runs with "$user", public - so an unpinned trigger turns
+        # every write to its table into a 500. The audit is read-only.
+        run: node scripts/check-trigger-search-path.mjs
+
       - name: Seed DB
         run: npm run prisma:seed --workspace services/tasks-api
 
