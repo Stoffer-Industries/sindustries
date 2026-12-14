@@ -665,6 +665,47 @@ describe('GymTrack MCP OAuth server', () => {
     );
   });
 
+  it('publishes the same machine-readable identity error code as the REST route', async () => {
+    const { app, repo } = makeApp();
+    const consent = await repo.upsertConsent({
+      userId: 'user-1',
+      clerkUserId: null,
+      clientId: 'claude-desktop',
+      scope: 'history:read progression:read workouts:write',
+      grantedAt: new Date('2026-08-03T00:00:00.000Z')
+    });
+    await repo.createToken({
+      consentId: consent.id,
+      userId: 'user-1',
+      clerkUserId: null,
+      clientId: 'claude-desktop',
+      scope: consent.scope,
+      familyId: 'family-1',
+      accessTokenHash: sha256Hex('oauth-access-token'),
+      refreshTokenHash: sha256Hex('oauth-refresh-token'),
+      accessTokenExpiresAt: new Date('2026-08-03T01:00:00.000Z'),
+      refreshTokenExpiresAt: new Date('2026-11-01T00:00:00.000Z')
+    });
+
+    const callsBefore = createPlannedWorkout.mock.calls.length;
+    const call = await request(app)
+      .post('/mcp')
+      .set('Authorization', 'Bearer oauth-access-token')
+      .send({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'plan_workout',
+          arguments: { scheduledFor: '2026-08-03', title: 'Push Day', exercises: [] }
+        }
+      });
+
+    expect(call.status).toBe(409);
+    expect(call.body.error.data.code).toBe('identity_not_linked');
+    expect(createPlannedWorkout.mock.calls.length).toBe(callsBefore);
+  });
+
   it('advertises the bearer challenge header on unauthenticated /mcp requests', async () => {
     const { app } = makeApp();
 

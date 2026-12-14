@@ -320,8 +320,8 @@ function jsonRpcSuccess(id, result) {
   return { jsonrpc: '2.0', id, result };
 }
 
-function jsonRpcError(id, code, message) {
-  return { jsonrpc: '2.0', id, error: { code, message } };
+function jsonRpcError(id, code, message, data) {
+  return { jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } };
 }
 
 async function validateClientRedirect(repo, clientId, redirectUri) {
@@ -884,7 +884,13 @@ export function createApp({
     } catch (error) {
       const status = error?.status ?? 500;
       const code = status === 400 ? -32602 : status === 403 ? -32003 : -32000;
-      return res.status(status).json(jsonRpcError(rpc.id ?? null, code, redactErrorForResponse(error.message)));
+      // A machine-readable error code travels in the JSON-RPC error's `data`,
+      // so this transport publishes the same token the REST route publishes in
+      // `{ error: 'identity_not_linked' }`.
+      const data = typeof error?.code === 'string' ? { code: error.code } : undefined;
+      return res
+        .status(status)
+        .json(jsonRpcError(rpc.id ?? null, code, redactErrorForResponse(error.message), data));
     }
   });
 

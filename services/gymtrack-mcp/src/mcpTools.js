@@ -93,7 +93,11 @@ export async function callMcpTool({ client, identity, name, args }) {
         new Error(
           'This GymTrack profile has no linked Clerk identity, so a planned workout cannot be attributed.'
         ),
-        { status: 409 }
+        // The machine-readable code the REST route publishes in
+        // `{ error: 'identity_not_linked' }`. The MCP transport carries it in
+        // the JSON-RPC error's `data.code`, so both transports publish the
+        // same token for the same failure.
+        { status: 409, code: 'identity_not_linked' }
       );
     }
     const validationError = validatePlannedWorkoutBody(args);
