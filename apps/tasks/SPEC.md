@@ -1,6 +1,6 @@
 # Tasks App — Behavioural Spec
 
-**Last updated:** 2026-12-10 (bounded list summary and conditional read, task f597a4a3)
+**Last updated:** 2026-12-14 (cold-load card projection parity, task c09cd59f)
 **Original design:** `docs/designs/tasks/SPEC.md` (Mowgli/Pulse v12)
 **System doc:** `docs/systems/tasks.md`
 
@@ -296,19 +296,20 @@ conditional read* (task `f597a4a3`).
    detail contract (`TaskDetail`) is a separate type. Reaching for a
    detail-only field on a row is a compile error, not an `undefined` at
    runtime.
-2. The list row carries none of `description`, `comments`, `approvals`,
-   `attentionOwners`, `dependsOn` or `workflowGates`. The collapsed card
-   therefore shows no gate or attention-owner avatars — those rows are
-   detail-only.
+2. The list row carries no `description`, comment thread, approval history,
+   dependency history, or attention-owner audit rows. It does carry the compact
+   card projection: `dependencyBlocked`, ordered `attentionOwners` names, and
+   current derived `workflowGates`. A fresh collapsed card therefore has the
+   same blocked styling and complete role avatar stack as its hydrated form.
 3. Opening a card fetches `GET /tasks/:id` and **hydrates** the row with the
    detail. The editor opens only after the detail has landed, and shows a
    short "Loading task..." state while it is in flight. Editing a row whose
    detail had not loaded could otherwise write an empty description over the
    stored one.
-4. The open card still shows the workflow-gate and attention-owner layers,
-   because the editor renders the hydrated detail. If a compact board
-   indicator later proves product-critical it has to be added as an
-   explicitly named bounded derived scalar.
+4. Opening a card preserves the compact card fields while adding editor-only
+   detail. A later list refresh overwrites those compact fields even when a
+   detail row is cached, so relation-only changes cannot leave stale blocked
+   styling or owner/gate avatars on a previously opened card.
 5. The client keeps one entity tag per normalised query and sends it back as
    `If-None-Match`. A `304` keeps the rows exactly as they are: the same
    array identity, no re-render, and no loading flash. Background polls never
@@ -325,7 +326,7 @@ conditional read* (task `f597a4a3`).
 
 | Flow | Spec file |
 |---|---|
-| Summary/detail parity, the `304` background poll, a draft that survives a changed-data revalidation, and the representative payload size | `test/e2e/summary-conditional-read.spec.js` |
+| Summary/detail parity, cold-load blocked/avatar parity, relation-only refresh, the `304` background poll, a draft that survives revalidation, and representative payload size | `test/e2e/card-projection-cold-load.spec.js`, `test/e2e/summary-conditional-read.spec.js` |
 | Create task, move to doing, archive | `test/e2e/happy-path.spec.js` |
 | Rejected status transition (the board surfaces the API's error message and the card stays in its original column) | `test/e2e/board-rejection.spec.js` |
 | Assignee dropdown (reserved values) | `test/e2e/assignee-dropdown.spec.js` |
@@ -360,6 +361,6 @@ The list of reserved assignees and their display metadata (id → display name, 
 | tags | String[] | Ad-hoc, case-insensitive unique |
 | blockedBy | UUID[] | Dependency references |
 | approvals | TaskApproval[] | Native approvals owned by the tasks-api (see `services/tasks-api/SPEC.md` for the authoritative schema). The Tasks UI mutates this collection only through the structured authenticated approval endpoints and then refreshes the task. |
-| workflowGates | `{ type, owner, state }[]` | Derived view of the one exact current-stage required approval for the task's `taskType` (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`) while it is outstanding. Used for normal gate discovery and card rendering; never persisted into `attentionOwners`. Derived on the **detail** payload only — the list route returns the bounded summary and ships no gate rows (task `f597a4a3`), so a collapsed board card renders no gate layer. A `qa_agent` gate that is dormant (delivery evidence still outstanding) is absent from the detail payload too. The "My outstanding gates" filter still derives the same gates server-side, so it returns the same set the board shows. |
+| workflowGates | `{ type, owner, state }[]` | Derived view of the one exact current-stage required approval for the task's `taskType` (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`) while it is outstanding. Used for normal gate discovery and card rendering; never persisted into `attentionOwners`. Derived on detail and as a compact card field in the bounded list projection, so a cold-loaded collapsed card renders the same current gate layer without shipping approval history. A `qa_agent` gate that is dormant (delivery evidence still outstanding) is absent from the detail payload too. The "My outstanding gates" filter still derives the same gates server-side, so it returns the same set the board shows. |
 | attentionOwners | `string[]` | Ordered explicit attention/escalation role slots. Index 0 wins when present; later entries are dormant escalation targets and repeated names are intentional. Quinn is the exceptional runtime/unblocker escalation. Empty means the queue/card derives the current workflow-gate owner, then falls back to the delivery assignee. |
 | attentionOwnerDetails | `{ id, owner, position, addedBy, note, createdAt }[]` | Full audit rows for `attentionOwners`. Preserves order and per-row context for detail UI. |

@@ -522,6 +522,34 @@ describe('StackedAvatarGroup', () => {
     expect(screen.getByLabelText('workflow-gate owner someone-unknown')).toBeInTheDocument();
   });
 
+  it('keeps the cold summary and hydrated detail avatar stacks in parity', () => {
+    const cardProjection = {
+      status: 'doing',
+      assignee: 'Rowan',
+      attentionOwners: ['Quinn'],
+      workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]
+    };
+    const hydratedDetail = {
+      ...cardProjection,
+      description: 'detail only',
+      approvals: [{ type: 'qa_agent', owner: 'Ash', state: 'pending' }],
+      attentionOwnerDetails: [{ owner: 'Quinn', position: 0, note: 'needs runtime help' }],
+      dependsOn: [{ id: 'dependency', status: 'doing' }]
+    };
+
+    const compact = buildStackedOwnerLayers(cardProjection).entries
+      .map(({ role, owner, gateType }) => ({ role, owner, gateType }));
+    const hydrated = buildStackedOwnerLayers(hydratedDetail).entries
+      .map(({ role, owner, gateType }) => ({ role, owner, gateType }));
+
+    expect(compact).toEqual(hydrated);
+    expect(compact).toEqual([
+      { role: 'attention', owner: 'Quinn', gateType: undefined },
+      { role: 'workflow-gate', owner: 'Ash', gateType: 'qa_agent' },
+      { role: 'delivery', owner: 'Rowan', gateType: undefined }
+    ]);
+  });
+
   it('renders no workflow-gate layer for a delivery-evidence-blocked task (AC5)', () => {
     // The board consumes the list payload. A task whose delivery evidence
     // still blocks QA carries no outstanding `qa_agent` gate in that

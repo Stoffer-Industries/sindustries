@@ -237,6 +237,44 @@ describe('useTasks targeted refresh', () => {
     expect(result.current.isLoading).toBe(false);
   });
 
+  it('overwrites hydrated card relations with a fresh compact summary', async () => {
+    const { result } = await mountBoard();
+
+    fetchTask.mockResolvedValueOnce(task('a', {
+      description: 'detail stays cached',
+      dependencyBlocked: true,
+      attentionOwners: ['Quinn'],
+      workflowGates: [{ gate: 'spec', owner: 'Tom', state: 'outstanding' }]
+    }));
+    await act(async () => {
+      await result.current.refreshTask('a');
+    });
+
+    fetchTasks.mockResolvedValueOnce({
+      tasks: [
+        task('a', {
+          dependencyBlocked: false,
+          attentionOwners: ['Ash'],
+          workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]
+        }),
+        task('b')
+      ],
+      etag: 'W/"tasks-summary-v1-8-def"',
+      notModified: false
+    });
+    await act(async () => {
+      await result.current.reloadTasks({ background: true });
+    });
+
+    const refreshed = result.current.tasks.find((entry) => entry.id === 'a');
+    expect(refreshed).toMatchObject({
+      description: 'detail stays cached',
+      dependencyBlocked: false,
+      attentionOwners: ['Ash'],
+      workflowGates: [{ gate: 'qa_agent', owner: 'Ash', state: 'outstanding' }]
+    });
+  });
+
   it('polls the visible board at 30s', async () => {
     renderHook(() => useTasks(FILTERS, { enableStream: false }));
     await flush();

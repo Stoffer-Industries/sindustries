@@ -11,10 +11,10 @@ import { afterAll, describe, expect, it } from 'vitest';
  * prove the database triggers fire; this test writes through the real
  * database and reads the revision back.
  *
- * Scope of the triggers, per the approved design: `Task`, `TaskTag` and `Tag`
- * advance the revision (they are the summary-visible tables). Comments,
- * approvals, attention owners and dependencies do NOT — their complete
- * state stays on the detail endpoint and must not invalidate the board.
+ * Scope of the triggers: task/tag tables and the compact card relation inputs
+ * advance the revision. Approval, attention-owner, dependency and comment
+ * writes can change workflowGates, attentionOwners or dependencyBlocked even
+ * when the parent Task row is untouched.
  */
 
 const { prisma } = await import('../src/lib/prisma.ts');
@@ -95,7 +95,7 @@ describe('TaskListRevision triggers', () => {
     await prisma.tag.delete({ where: { id: tag.id } });
   });
 
-  it('does NOT advance for a comment — comments are not summary-visible', async () => {
+  it('advances for a comment because delivery-evidence markers can change workflow gates', async () => {
     const before = await readRevision();
     await prisma.taskComment.create({
       data: {
@@ -105,7 +105,55 @@ describe('TaskListRevision triggers', () => {
       }
     });
     const after = await readRevision();
-    expect(after).toBe(before);
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it('advances for workflow-gate approval changes', async () => {
+    const before = await readRevision();
+    await prisma.taskApproval.create({
+      data: {
+        taskId: createdTaskIds[0],
+        type: 'spec',
+        owner: 'Tom',
+        state: 'approved'
+      }
+    });
+    const after = await readRevision();
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it('advances for attention-owner relation changes', async () => {
+    const before = await readRevision();
+    await prisma.taskAttentionOwner.create({
+      data: {
+        taskId: createdTaskIds[0],
+        owner: 'Quinn',
+        position: 0
+      }
+    });
+    const after = await readRevision();
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it('advances when a dependency is linked and when the dependency completes', async () => {
+    const dependency = await prisma.task.create({
+      data: { title: `revision-dependency-${Date.now()}`, status: 'doing', priority: 'medium' }
+    });
+    createdTaskIds.push(dependency.id);
+
+    const beforeLink = await readRevision();
+    await prisma.taskDependency.create({
+      data: { taskId: createdTaskIds[0], dependsOnId: dependency.id }
+    });
+    const afterLink = await readRevision();
+    expect(afterLink).toBeGreaterThan(beforeLink);
+
+    await prisma.task.update({
+      where: { id: dependency.id },
+      data: { status: 'done', completedAt: new Date() }
+    });
+    const afterCompletion = await readRevision();
+    expect(afterCompletion).toBeGreaterThan(afterLink);
   });
 
   it('advances once for a bulk update, not once per row', async () => {
