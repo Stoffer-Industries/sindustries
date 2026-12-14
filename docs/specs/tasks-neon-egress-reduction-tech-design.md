@@ -1,9 +1,9 @@
 ---
-status: draft
+status: shipped
 task_id: f597a4a3-027e-4146-9276-2967a8e43b59
 product_spec: n/a (code task; task description is the source of truth)
-shipped_pr: null
-shipped_date: null
+shipped_pr: 1179
+shipped_date: 2026-12-11
 ---
 
 # Reduce Tasks/Neon egress from full-thread polling — tech design
@@ -17,15 +17,18 @@ shipped_date: null
 - Branch: `task-f597a4a3-neon-egress-reduction`
 - Worktree: `/Volumes/WD1/worktrees/rowan/task-f597a4a3-neon-egress`
 - Repositories involved: `sindustries` only.
+- Status: **shipped** — this design's contract landed in PR #1179 (merged 2026-12-11T11:07:08Z). The card-projection amendment is a separate design, `docs/specs/tasks-card-cold-load-projection-tech-design.md` (PR #1225, merged 2026-12-14T00:28:16Z).
+- Measurement record: `docs/ops/tasks-neon-egress-measurement.md` — AC1 is closed on §4's board-only real-time measurement (2026-12-14).
+- **The sections below are the design as written before implementation.** Where shipped behaviour differs from the plan, the paragraph is annotated in place rather than rewritten, so this stays an honest record of what was planned and of what actually shipped.
 - Clarification: no clarification is needed before implementation because the task fixes an internal read contract with explicit acceptance criteria. The assumptions are that all authenticated Tasks users currently see the same task collection, a global list revision may conservatively invalidate every list filter, and preserving complete data in `GET /tasks/:id` is sufficient for detail/edit flows.
 
 ## Problem and observed baseline
 
-The visible Tasks board calls `GET /api/v1/tasks?sort=priority&limit=10000` every three seconds. Each request currently asks Prisma for tags, delivery-evidence comments, approvals, attention-owner rows, and dependency rows for every task, then maps almost the full task object. Even though list comments are replaced with `[]` before the HTTP response, the database still returns marker comments and all other relation rows to the API process on every poll. There is no conditional request path, so an unchanged board repeats both the database reads and a full HTTP payload.
+The visible Tasks board calls `GET /api/v1/tasks?sort=priority&limit=10000` every three seconds. Each request currently asks Prisma for tags, delivery-evidence comments, approvals, attention-owner rows, and dependency rows for every task, then maps almost the full task object. Even though list comments are replaced with `[]` before the HTTP response, the database still returns marker comments and all other relation rows to the API process on every poll. There is no conditional request path, so an unchanged board repeats both the database reads and a full HTTP payload. *(Shipped behaviour, 2026-12-14: the board calls the same route every **30 s**, not every three seconds — `apps/tasks/src/useTasks.js:5` `DEFAULT_REFRESH_INTERVAL_MS = 30000`, `:11` `STREAM_FALLBACK_REFRESH_INTERVAL_MS = 30000` — and does not poll the list at all while the change stream is live (`:36` `enableStream = true`; `:218-222` `effectiveRefreshIntervalMs = null` when `streamStatus === 'live'`). The conditional request path exists: the list answers `304` with a 0-byte body while the list revision is unchanged, so an unchanged board no longer repeats the database reads and a full payload.)*
 
-The task records a production baseline of 5.53 GB Neon transfer for its measured window and an extrapolated run rate of approximately 21.6 GB/month. A later read during design investigation returned `data_transfer_bytes=1,677,477,162`; that snapshot is useful corroborating evidence but is not treated as the final before/after result because its exact billing window must be recorded alongside the implementation measurement.
+The task records a production baseline of 5.53 GB Neon transfer for its measured window and an extrapolated run rate of approximately 21.6 GB/month. A later read during design investigation returned `data_transfer_bytes=1,677,477,162`; that snapshot is useful corroborating evidence but is not treated as the final before/after result because its exact billing window must be recorded alongside the implementation measurement. *(Corrected 2026-12-14: the ~21.6 GB/month figure is retired — it is these same bytes over the wrong divisor (7.68 d). The production baseline is the branch counter over the launch plan's billing period, `5 531 371 392 B / 2.000 d` = `2.766 GB/day` = **83.0 GB/month** (`docs/ops/tasks-neon-egress-measurement.md` §1). AC1 is now closed on that record's §4 board-only real-time measurement: 192 457 B per board list response at the real cadence ⇒ 78 MB/month at 8 visible hours/day = 1.6 % of the 5.00 GB/month ceiling. The `1,677,477,162 B` snapshot in this paragraph remains corroborating evidence only.)*
 
-Mission Control's content-scheduler tab also polls every ten seconds while mounted, including while hidden. It uses a different API contract, but it contributes avoidable database traffic and is explicitly in this task's scope.
+Mission Control's content-scheduler tab also polls every ten seconds while mounted, including while hidden. It uses a different API contract, but it contributes avoidable database traffic and is explicitly in this task's scope. *(Shipped behaviour, 2026-12-14: Mission Control's content-scheduler scheduler runs on a **30 s** cadence against the separate content-scheduler service base (`apps/mission-control/src/contentSchedulerApi.js:20-27`) rather than every ten seconds, and it contributes **no board-list bytes** — its task read (`fetchAllTasks`, `apps/mission-control/src/tasksApi.js:57`) is a mount-time fetch, not a poll. Both facts are recorded in `docs/ops/tasks-neon-egress-measurement.md` §4.)*
 
 ## Scope
 
@@ -41,7 +44,7 @@ Mission Control's content-scheduler tab also polls every ten seconds while mount
 
 ### Out of scope
 
-- Server-Sent Events or another push transport. Task `a3eaf271-ce86-4362-8a99-6252c4e35ebd` owns that follow-up.
+- Server-Sent Events or another push transport. Task `a3eaf271-ce86-4362-8a99-6252c4e35ebd` owns that follow-up. *(Superseded 2026-12-14: that follow-up shipped as PR #1175, merged 2026-12-09T17:07:14Z — the durable change cursor and the throttled SSE task change stream — and the board consumes it by default with a polling fallback, so SSE is no longer out of scope.)*
 - Changing task write semantics, workflow gates, authentication, or authorization.
 - Caching private task bodies in shared/CDN caches.
 - Replacing cursor pagination or changing filter semantics.
