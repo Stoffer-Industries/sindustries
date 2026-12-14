@@ -66,7 +66,7 @@ A focused task management surface for Tom and the agent team. Supports capturing
 
 ### 4. Filter the backlog
 1. User applies filters: status, priority, assignee, tag, due date range, text search
-2. Text search matches a case-insensitive substring of the title or the description, and additionally matches a task when the search term is that task's complete UUID
+2. Text search matches a case-insensitive substring of the title or the description, and additionally matches a task when the search term is that task's complete UUID (app wiring covered by `apps/tasks/test/e2e/task-search.spec.js`)
 3. List updates to show matching tasks only
 4. Filter state is preserved in URL query parameters
 5. No ownership filter is applied on load. The backlog opens on the normal active task set, including tasks that have no workflow gate or attention-owner handoff. `MY GATES` and `NEEDS MY ATTENTION` are explicit, user-selected filters only — silently defaulting either one hides ordinary work from signed-in users on first load.
