@@ -46,7 +46,7 @@ The manifest is the source of truth for every name in this table. If a name here
 
 Every production value is scanned before anything is registered. The provisioner refuses the **whole payload** — no partial registration — when a value carries:
 
-- a staging or dev hostname (`staging.sindustries.co.nz`, `.staging.`, `sindustries-platform-staging`, `sindustries-health-probe-staging`, the retired per-service staging app names, `sindustries.dev`);
+- a staging or dev hostname (`staging.sindustries.co.nz`, `.staging.`, `sindustries-platform-staging`, `sindustries-health-probe-staging`, the retired per-service staging app names, `sindustries.dev`) — the retired names stay on the denylist even though those apps no longer exist, because a name an operator still has in a copy-pasted config is exactly what must never reach production;
 - a provider endpoint whose host carries a non-production environment label (`ep-dev-…neon.tech`, `eu1-dev-redis.upstash.io`, `staging-db.neon.tech`, `staging.upstash.io`);
 - a placeholder (`REPLACE_ME`) or a loopback address (`localhost`, `127.0.0.1`).
 

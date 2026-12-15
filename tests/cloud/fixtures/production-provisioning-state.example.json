@@ -332,13 +332,6 @@
           "content": "sindustries-platform-staging.fly.dev",
           "proxied": false,
           "createdOn": "2026-11-15T00:00:00.000Z"
-        },
-        {
-          "name": "health-probe.staging.sindustries.co.nz",
-          "type": "CNAME",
-          "content": "sindustries-health-probe-staging.fly.dev",
-          "proxied": false,
-          "createdOn": "2026-11-15T00:00:00.000Z"
         }
       ]
     }

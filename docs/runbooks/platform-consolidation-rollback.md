@@ -23,10 +23,14 @@ Quinn, 2026-11-05). The system-level description is
 > `sindustries-content-scheduler-api-staging`,
 > `sindustries-auto-post-worker-staging`) were **destroyed ahead of the
 > cutover**, so the per-app backout that section 3 planned for no longer
-> exists. Verified 2026-11-10: `flyctl apps list` shows only
-> `sindustries-platform-staging` and `sindustries-health-probe-staging`, and
-> the four retired `*.fly.dev` hosts still resolve to Fly's proxy but answer
-> HTTP 502 because no app is behind them. Section 4 states the backout that
+> exists. Verified 2026-11-10 — a dated reading, not the current state:
+> `flyctl apps list` showed the consolidated staging platform app and the
+> staging health-probe app, and the four retired `*.fly.dev` hosts still
+> resolved to Fly's proxy but answered HTTP 502 because no app was behind
+> them. The staging health-probe app was retired after that (task
+> `39b79a40`): its DNS record, its Fly certificate and the app itself were
+> destroyed on 2026-12-15, so `flyctl apps list` now shows only
+> `sindustries-platform-staging`. Section 4 states the backout that
 > exists now.
 
 ---
@@ -236,9 +240,11 @@ URLs** move to the stable hostnames. Quinn owns the probe's secrets.
 Two different failures need two different responses.
 
 > **The per-app backout no longer exists.** The four per-service staging apps
-> were destroyed ahead of the 2026-11-07 cutover (verified 2026-11-10:
-> `flyctl apps list` shows only `sindustries-platform-staging` and
-> `sindustries-health-probe-staging`). The "the platform app itself must go"
+> were destroyed ahead of the 2026-11-07 cutover (a 2026-11-10 reading showed
+> only the consolidated staging platform app and the staging health-probe app;
+> the staging health-probe app was then retired by task `39b79a40` — app, DNS
+> record and certificate destroyed 2026-12-15 — so only
+> `sindustries-platform-staging` remains). The "the platform app itself must go"
 > procedure below therefore has **no per-app fallback**: there is nothing to
 > move the DNS back to and nothing to scale back up. Restoring per-service
 > hosting is a forward remediation — re-create the apps and redeploy them —

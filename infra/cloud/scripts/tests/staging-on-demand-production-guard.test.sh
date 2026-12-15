@@ -42,6 +42,63 @@ if grep -qF 'sindustries-health-probe-staging' "${ROOT}/infra/cloud/observabilit
   fail "evidence-capture.sh defaults to the retired staging probe"
 fi
 
+# ---------- the DESTROYED staging probe must not reappear in a live surface ----------
+#
+# The staging health-probe app, its DNS record and its Fly certificate
+# were destroyed on 2026-12-15 (task 39b79a40). A live config or an
+# operator-facing document that still names it is drift in two
+# directions at once: an operator reading it looks for an app that does
+# not exist, and a deploy path that resolved it would fail against a
+# name Fly no longer knows.
+#
+# The guard is on the LIVE surfaces only, and deliberately NOT on the
+# negative tests that PROVE the retired name is refused (the
+# deploy-contract test, the provisioning-state test, the
+# stable-hostname leak guard): those keep the name on purpose, because a
+# refusal is only proven by a test that names the thing it refuses. The
+# dated history under docs/repo-audits and docs/specs records what used
+# to be true and is left as written.
+RETIRED_PROBE_APP='sindustries-health-probe-staging'
+RETIRED_PROBE_HOST='health-probe.staging.sindustries.co.nz'
+
+LIVE_SURFACES=(
+  infra/cloud/observability/health-probe/fly.toml
+  infra/cloud/observability/health-probe/fly.production.overlay.toml
+  infra/cloud/observability/health-probe/Dockerfile
+  infra/cloud/hostname-matrix.json
+  infra/cloud/README.md
+  docs/cloud/production-blockers.md
+  docs/runbooks/platform-consolidation-rollback.md
+  docs/runbooks/staging-on-demand.md
+  docs/systems/cloud-platform.md
+  docs/systems/observability.md
+  tests/cloud/fixtures/production-provisioning-state.example.json
+)
+for surface in "${LIVE_SURFACES[@]}"; do
+  path="${ROOT}/${surface}"
+  if [[ ! -f "$path" ]]; then
+    fail "${surface} is missing — the retired-probe cleanup lost a surface"
+    continue
+  fi
+  for retired in "${RETIRED_PROBE_APP}" "${RETIRED_PROBE_HOST}"; do
+    if grep -qF "$retired" "$path"; then
+      fail "${surface} still names the retired staging probe ${retired}"
+    fi
+  done
+done
+
+# ---------- ... but the PRODUCTION DENYLIST must still name it ----------
+#
+# The retired app name is exactly the string an operator still has in a
+# copy-pasted secret value or a stale config, so it stays on the
+# production secret denylist even though the app is gone. Dropping it
+# would only widen the hole; this assertion keeps that defense in
+# place, and keeps it visible that the name is deliberate rather than
+# an oversight.
+if ! grep -qF "${RETIRED_PROBE_APP}" "${ROOT}/infra/cloud/platform/platform-environments.mjs"; then
+  fail "the production secret denylist no longer names ${RETIRED_PROBE_APP} — the retired app name must stay refused"
+fi
+
 node --input-type=module - "${ROOT}" <<'NODE'
 import fs from 'node:fs';
 const root = process.argv[2];
