@@ -44,7 +44,7 @@ import json
 import sys
 import urllib.parse
 
-from _common import cutoff_utc, fetch, fetch_terminal_tasks, parse_iso
+from _common import cutoff_utc, fetch, fetch_tasks, fetch_terminal_tasks, parse_iso
 
 # Upper bound on the number of pages fetched for a single task. The
 # endpoint's own page cap (2,000 events) means a task with a pathological
@@ -140,7 +140,7 @@ def main() -> None:
     # week's terminal tasks.
     task_ids: set[str] = set()
     for status in ("doing", "ready", "acceptance"):
-        for t in fetch(f"/tasks?status={status}&limit=100").get("data", []):
+        for t in fetch_tasks(f"/tasks?status={status}&limit=100").get("data", []):
             if t.get("taskType") == "feature":
                 task_ids.add(t["id"])
     for t in terminal_tasks:

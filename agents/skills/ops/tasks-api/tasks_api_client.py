@@ -24,11 +24,16 @@ from that file rather than pinning prodlike here.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -213,15 +218,10 @@ def resolve_default_token() -> str:
 def api_request(method: str, base_url: str, path: str, payload=None, *, token: str | None = None):
     url = f"{base_url.rstrip('/')}{path}"
     data = None
-    headers = {"content-type": "application/json"}
-    # Per-call `token` overrides automatic agent-scoped resolution. This lets
-    # trusted service processes authenticate with a specific credential while
-    # heartbeat/CLI callers use their own `<AGENT>_TASKS_API_APPROVAL_TOKEN`.
-    # The generic TASKS_API_APPROVAL_TOKEN remains the fallback for callers
-    # without an identifiable agent.
-    resolved_token = (token if token is not None else resolve_default_token()).strip()
-    if resolved_token:
-        headers["authorization"] = f"Bearer {resolved_token}"
+    # One credential-resolution path for the whole client: `_auth_headers`
+    # resolves the per-call `token` override, then the agent-scoped token,
+    # then the generic fallback.
+    headers = _auth_headers(token)
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
 
@@ -247,6 +247,300 @@ def api_request(method: str, base_url: str, path: str, payload=None, *, token: s
     except Exception as e:  # noqa: BLE001
         print(f"API {method} {path} failed: {e}", file=sys.stderr)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Conditional list reads (task a610bbf9)
+# ---------------------------------------------------------------------------
+#
+# The Tasks API answers a list read with a query-specific ``ETag`` and a
+# ``304 Not Modified`` when the request carries a matching ``If-None-Match``
+# (services/tasks-api/src/routes/tasks/_etag.ts). A 304 costs a few bytes
+# instead of the full summary payload.
+#
+# Almost every automation caller is a short-lived process (a heartbeat, a
+# cron, one Lobster pass), so the validator and the last-good body have to
+# survive *between* processes. A process-memory cache would never hit, so the
+# cache is a durable file:
+#
+#     ~/.openclaw/cache/tasks-api/<agent>/list-responses-v1.json
+#
+# The file holds derived, disposable operational state only: the list body the
+# caller could already read, plus the validator. It never holds a credential.
+#
+# Two namespaces sit above the query key, and both are load-bearing:
+#
+#   * the base URL, so a local, staging and production read cannot collide;
+#   * the authorization scope, because task data is per-user. The server sets
+#     ``Vary: Authorization``; a client that reused one caller's body for a
+#     caller with a different credential would be a cross-user data leak.
+#
+# Deleting the file is the recovery action: the next read is an ordinary 200.
+
+LIST_CACHE_VERSION = 1
+LIST_CACHE_FILENAME = "list-responses-v1.json"
+LIST_CACHE_ENV_VAR = "TASKS_API_LIST_CACHE_PATH"
+
+
+class ListCacheProtocolError(RuntimeError):
+    """The server answered ``304`` for a request that carried no cached entry.
+
+    A conditional read is only ever sent when a structurally valid entry
+    exists, so a 304 without one means the server answered a request the
+    client never made conditionally. Returning empty data or re-querying
+    would both hide that, so it is raised.
+    """
+
+
+def list_cache_path() -> pathlib.Path:
+    """Resolve the durable list-response cache file for this caller.
+
+    ``TASKS_API_LIST_CACHE_PATH`` overrides the location (tests and
+    operators use it). The default is per agent, so two agents never share
+    one file; a caller with no agent identity falls back to ``default``.
+    """
+    override = (os.getenv(LIST_CACHE_ENV_VAR) or "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    agent = resolve_agent_id() or "default"
+    return pathlib.Path.home() / ".openclaw" / "cache" / "tasks-api" / agent / LIST_CACHE_FILENAME
+
+
+def list_cache_scope_id(headers: dict | None) -> str:
+    """A stable, non-reversible label for the authorization scope of a read.
+
+    The credential itself is never stored or logged — only a short digest of
+    the ``Authorization`` header, so two callers with different credentials
+    can never read each other's cached body out of a shared namespace.
+    """
+    for key, value in (headers or {}).items():
+        if key.lower() == "authorization":
+            auth = value or ""
+            if not auth:
+                return "anon"
+            return hashlib.sha256(auth.encode("utf-8")).hexdigest()[:16]
+    return "anon"
+
+
+def normalized_list_path(params: dict) -> str:
+    """Build the canonical ``/tasks?...`` key for a list query.
+
+    Parameters are sorted so two calls that mean the same query produce one
+    key regardless of the order the caller assembled them in, and the key is
+    the exact path that goes on the wire — the cache entry is the request,
+    not a summary of it.
+    """
+    return "/tasks?" + urllib.parse.urlencode(sorted(params.items()))
+
+
+@contextlib.contextmanager
+def _cache_lock(path: pathlib.Path, *, exclusive: bool):
+    """Hold an advisory lock on the cache file for the duration of the block.
+
+    Concurrent agent processes share one file. Without the lock, two
+    read-modify-write cycles can erase each other's entries, so reads take a
+    shared lock and writes an exclusive one.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        # A cache that cannot be locked is a cache miss, never a reason to
+        # fail the read.
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _load_cache(path: pathlib.Path) -> dict:
+    """Read the cache envelope. Anything unreadable is an empty cache."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != LIST_CACHE_VERSION:
+        return {}
+    if not isinstance(data.get("origins"), dict):
+        return {}
+    return data
+
+
+def _store_cache(path: pathlib.Path, cache: dict) -> None:
+    """Write the cache atomically and privately.
+
+    The payload is written to a sibling temporary file, flushed, locked down
+    to ``0600`` and then moved into place with ``os.replace``, so a reader
+    never sees a partial file and a crash never leaves one behind.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(cache, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> dict | None:
+    """Return the cached entry for one query, or ``None`` for a miss."""
+    try:
+        with _cache_lock(path, exclusive=False):
+            cache = _load_cache(path)
+    except OSError:
+        return None
+    scope_map = ((cache.get("origins") or {}).get(origin) or {}).get(scope) or {}
+    entry = scope_map.get(key)
+    if not isinstance(entry, dict):
+        return None
+    etag = entry.get("etag")
+    body = entry.get("body")
+    # An entry is reusable only when it carries BOTH a validator and a body.
+    # A partial entry is a miss, so it can never be replayed as a truth.
+    if not isinstance(etag, str) or not etag.strip():
+        return None
+    if not isinstance(body, dict):
+        return None
+    return {"etag": etag, "body": body}
+
+
+def list_cache_store(
+    path: pathlib.Path, origin: str, scope: str, key: str, entry: dict | None
+) -> None:
+    """Replace (or evict) one cache entry under an exclusive lock.
+
+    ``entry=None`` evicts. Eviction matters for a ``200`` that carries no
+    validator: the response is live and correct, but it is not reusable, so
+    the older entry for that query must not survive it.
+    """
+    try:
+        with _cache_lock(path, exclusive=True):
+            cache = _load_cache(path)
+            origins = cache.get("origins") if isinstance(cache.get("origins"), dict) else {}
+            scope_map = origins.get(origin)
+            scope_map = dict(scope_map) if isinstance(scope_map, dict) else {}
+            inner = scope_map.get(scope)
+            inner = dict(inner) if isinstance(inner, dict) else {}
+            if entry is None:
+                inner.pop(key, None)
+            else:
+                inner[key] = entry
+            if inner:
+                scope_map[scope] = inner
+            else:
+                scope_map.pop(scope, None)
+            if scope_map:
+                origins[origin] = scope_map
+            else:
+                origins.pop(origin, None)
+            _store_cache(path, {"version": LIST_CACHE_VERSION, "origins": origins})
+    except OSError:
+        # A cache that cannot be written is not a reason to fail the read.
+        return
+
+
+def _proxy_free_opener():
+    """An opener that never traverses the secret-egress proxy.
+
+    The ambient HTTP_PROXY/HTTPS_PROXY exists to substitute protected secret
+    sentinels into requests bound for approved *external* destinations.
+    TASKS_API_BASE_URL is always a local service call, and the proxy refuses
+    non-allowlisted destinations with a 502 that reads like an outage.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def conditional_get_json(
+    base_url: str,
+    path: str,
+    headers: dict | None = None,
+    *,
+    fresh: bool = False,
+    cache_path: str | pathlib.Path | None = None,
+) -> tuple[int, dict, bool]:
+    """GET ``path`` with conditional-read support.
+
+    Returns ``(status, body, served_from_cache)``. ``status`` is ``304``
+    when the server confirmed the cached body is still current, and ``200``
+    for a live response.
+
+    ``fresh=True`` sends no validator — that is the supported
+    write-then-verify path — but a successful ``200`` still refreshes the
+    cache, so the next conditional read is cheap.
+
+    The cache is never an offline fallback: only a server-confirmed ``304``
+    authorises reuse. Every other failure propagates, and the last-good body
+    is left untouched.
+    """
+    base = base_url.rstrip("/")
+    url = f"{base}{path}"
+    file_path = pathlib.Path(cache_path) if cache_path else list_cache_path()
+    origin = base
+    scope = list_cache_scope_id(headers)
+    entry = None if fresh else list_cache_lookup(file_path, origin, scope, path)
+
+    request_headers = dict(headers or {})
+    if entry:
+        request_headers["if-none-match"] = entry["etag"]
+
+    req = urllib.request.Request(url, headers=request_headers, method="GET")
+    try:
+        opener = _proxy_free_opener()
+        with opener.open(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            body = json.loads(raw) if raw else {}
+            etag = resp.headers.get("ETag")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            if entry is None:
+                raise ListCacheProtocolError(
+                    f"the server answered 304 Not Modified for {path} but no cached "
+                    "entry existed to replay; the conditional read contract is broken"
+                ) from exc
+            return 304, entry["body"], True
+        print(f"API GET {path} failed: {exc}", file=sys.stderr)
+        raise
+    except Exception as e:  # noqa: BLE001
+        print(f"API GET {path} failed: {e}", file=sys.stderr)
+        raise
+
+    if isinstance(body, dict) and isinstance(etag, str) and etag.strip():
+        list_cache_store(file_path, origin, scope, path, {"etag": etag, "body": body})
+    else:
+        # A 200 with no validator is live and correct but not reusable, so
+        # any older entry for this query is dropped rather than left to
+        # answer a later conditional read.
+        list_cache_store(file_path, origin, scope, path, None)
+    return 200, body if isinstance(body, dict) else {}, False
+
+
+def _auth_headers(token: str | None = None) -> dict:
+    """Request headers carrying the resolved Tasks API credential."""
+    headers = {"content-type": "application/json"}
+    # Per-call `token` overrides automatic agent-scoped resolution. The
+    # generic TASKS_API_APPROVAL_TOKEN remains the fallback for callers
+    # without an identifiable agent.
+    resolved = (token if token is not None else resolve_default_token()).strip()
+    if resolved:
+        headers["authorization"] = f"Bearer {resolved}"
+    return headers
 
 
 def service_token_env(name: str) -> str | None:
@@ -304,9 +598,9 @@ def get_workflow_projection(task_id: str, base_url: str | None = None) -> dict:
     return resp if isinstance(resp, dict) else {}
 
 
-def list_tasks(
+def _list_query_params(
     limit: int = 20,
-    status: str | list[str] | None = None,
+    status: str | None = None,
     assignee: str | None = None,
     blocked: bool | None = None,
     ready: bool | None = None,
@@ -314,21 +608,9 @@ def list_tasks(
     q: str | None = None,
     workflow_gate_owner: str | None = None,
     attention_owner: str | None = None,
-    base_url: str | None = None,
     **extra_params,
-) -> list:
-    """List tasks with optional filters. Returns list of task dicts."""
-    base = base_url or get_base_url()
-    # If multiple statuses requested, fan out one call per status and merge.
-    if isinstance(status, list):
-        results = []
-        for s in status:
-            results.extend(list_tasks(limit=limit, status=s, assignee=assignee,
-                                       blocked=blocked, ready=ready, priority=priority,
-                                       q=q, workflow_gate_owner=workflow_gate_owner,
-                                       attention_owner=attention_owner,
-                                       base_url=base_url, **extra_params))
-        return results
+) -> dict:
+    """Build the query parameters for one list request."""
     params = {"limit": str(limit)}
     if status is not None:
         params["status"] = status
@@ -355,11 +637,104 @@ def list_tasks(
         if ao:
             params["attentionOwner"] = ao
     params.update(extra_params)
-    path = "/tasks?" + urllib.parse.urlencode(params)
-    resp = api_request("GET", base, path)
-    if isinstance(resp, dict) and "data" in resp:
-        return resp["data"] if isinstance(resp["data"], list) else []
-    return []
+    return params
+
+
+def list_tasks_envelope(
+    limit: int = 20,
+    status: str | None = None,
+    assignee: str | None = None,
+    blocked: bool | None = None,
+    ready: bool | None = None,
+    priority: str | None = None,
+    q: str | None = None,
+    workflow_gate_owner: str | None = None,
+    attention_owner: str | None = None,
+    base_url: str | None = None,
+    *,
+    fresh: bool = False,
+    token: str | None = None,
+    **extra_params,
+) -> dict:
+    """Fetch one list page and return the server's raw envelope.
+
+    The envelope is the server's own ``{"data": [...], "page": {...}}`` body,
+    so a caller that needs the pagination metadata gets it without growing a
+    second transport. This is the ONE conditional read path in the client:
+    ``list_tasks`` and ``cmd_list`` both go through it.
+    """
+    base = base_url or get_base_url()
+    params = _list_query_params(
+        limit=limit,
+        status=status,
+        assignee=assignee,
+        blocked=blocked,
+        ready=ready,
+        priority=priority,
+        q=q,
+        workflow_gate_owner=workflow_gate_owner,
+        attention_owner=attention_owner,
+        **extra_params,
+    )
+    path = normalized_list_path(params)
+    _status, body, _from_cache = conditional_get_json(
+        base, path, _auth_headers(token), fresh=fresh
+    )
+    return body if isinstance(body, dict) else {}
+
+
+def list_tasks(
+    limit: int = 20,
+    status: str | list[str] | None = None,
+    assignee: str | None = None,
+    blocked: bool | None = None,
+    ready: bool | None = None,
+    priority: str | None = None,
+    q: str | None = None,
+    workflow_gate_owner: str | None = None,
+    attention_owner: str | None = None,
+    base_url: str | None = None,
+    *,
+    fresh: bool = False,
+    token: str | None = None,
+    **extra_params,
+) -> list:
+    """List tasks with optional filters. Returns list of task dicts.
+
+    The read is conditional: the client's durable cache holds the ETag and
+    the last-good body for this exact query, so an unchanged board answers
+    with a 304 instead of a full collection payload. ``fresh=True`` forces
+    an unconditional read — that is the write-then-verify path.
+    """
+    base = base_url or get_base_url()
+    # If multiple statuses requested, fan out one call per status and merge.
+    if isinstance(status, list):
+        results = []
+        for s in status:
+            results.extend(list_tasks(limit=limit, status=s, assignee=assignee,
+                                       blocked=blocked, ready=ready, priority=priority,
+                                       q=q, workflow_gate_owner=workflow_gate_owner,
+                                       attention_owner=attention_owner,
+                                       base_url=base_url, fresh=fresh, token=token,
+                                       **extra_params))
+        return results
+    envelope = list_tasks_envelope(
+        limit=limit,
+        status=status,
+        assignee=assignee,
+        blocked=blocked,
+        ready=ready,
+        priority=priority,
+        q=q,
+        workflow_gate_owner=workflow_gate_owner,
+        attention_owner=attention_owner,
+        base_url=base_url,
+        fresh=fresh,
+        token=token,
+        **extra_params,
+    )
+    data = envelope.get("data")
+    return data if isinstance(data, list) else []
 
 
 def remove_self_from_attention_owners(
@@ -516,14 +891,19 @@ def _blocking_comment(task: dict) -> str | None:
 
 
 def _fetch_tasks_multi_status(statuses: list[str], base: str, limit: int, extra_q: dict) -> list:
-    """Fetch tasks across multiple statuses, one API call per status."""
+    """Fetch tasks across multiple statuses, one API call per status.
+
+    Each status is its own query and therefore its own cache entry, so an
+    unchanged status costs a 304 rather than a full collection query. The
+    read goes through the shared conditional transport — there is no second
+    list implementation in this client.
+    """
     seen: set[str] = set()
     result = []
+    filters = {k: v for k, v in (extra_q or {}).items() if k != "limit"}
     for status in statuses:
-        q = {"limit": str(limit), "status": status, **extra_q}
-        path = "/tasks?" + urllib.parse.urlencode(q)
-        resp = api_request("GET", base, path)
-        for task in (resp.get("data") if isinstance(resp, dict) else []) or []:
+        envelope = list_tasks_envelope(limit=limit, status=status, base_url=base, **filters)
+        for task in envelope.get("data") or []:
             tid = task.get("id", "")
             if tid and tid not in seen:
                 seen.add(tid)
@@ -533,42 +913,43 @@ def _fetch_tasks_multi_status(statuses: list[str], base: str, limit: int, extra_
 
 def cmd_list(args):
     base = get_base_url()
+    fresh = bool(getattr(args, "fresh", False))
     # Heartbeat view: all Acceptance, Doing, Ready, plus 10 from Open
     if getattr(args, "heartbeat", False):
         tasks = []
         for status in ["acceptance", "doing", "ready"]:
-            tasks.extend(list_tasks(limit=args.limit, status=status, base_url=base))
-        tasks.extend(list_tasks(limit=10, status="open", base_url=base))
+            tasks.extend(list_tasks(limit=args.limit, status=status, base_url=base, fresh=fresh))
+        tasks.extend(list_tasks(limit=10, status="open", base_url=base, fresh=fresh))
         print(json.dumps({"data": tasks}, indent=2))
         return
 
-    extra_q: dict = {}
+    filters: dict = {}
     if args.priority:
-        extra_q["priority"] = args.priority
+        filters["priority"] = args.priority
     if args.q:
-        extra_q["q"] = args.q
+        filters["q"] = args.q
     if getattr(args, "assignee", None):
-        extra_q["assignee"] = args.assignee
+        filters["assignee"] = args.assignee
     if getattr(args, "blocked", None):
-        extra_q["blocked"] = args.blocked
+        filters["blocked"] = args.blocked == "true"
     if getattr(args, "ready", None):
-        extra_q["ready"] = args.ready
+        filters["ready"] = args.ready == "true"
 
     statuses: list[str] = args.status or []
 
     if getattr(args, "workflow_gate_owner", None):
-        extra_q["workflowGateOwner"] = args.workflow_gate_owner
+        filters["workflow_gate_owner"] = args.workflow_gate_owner
     if getattr(args, "attention_owner", None):
-        extra_q["attentionOwner"] = args.attention_owner
+        filters["attention_owner"] = args.attention_owner
 
     if len(statuses) > 1:
         # Multi-status: group output by status, include blocking comment per task
         groups: dict[str, list] = {}
         for status in statuses:
-            q = {"limit": str(args.limit), "status": status, **extra_q}
-            path = "/tasks?" + urllib.parse.urlencode(q)
-            resp = api_request("GET", base, path)
-            groups[status] = (resp.get("data") if isinstance(resp, dict) else []) or []
+            envelope = list_tasks_envelope(
+                limit=args.limit, status=status, base_url=base, fresh=fresh, **filters
+            )
+            groups[status] = envelope.get("data") or []
 
         if getattr(args, "summary", False):
             for status, tasks in groups.items():
@@ -585,13 +966,13 @@ def cmd_list(args):
             all_tasks = [t for tasks in groups.values() for t in tasks]
             print(json.dumps({"data": all_tasks}, indent=2))
     elif statuses:
-        q = {"limit": str(args.limit), "status": statuses[0], **extra_q}
-        path = "/tasks?" + urllib.parse.urlencode(q)
-        print(json.dumps(api_request("GET", base, path), indent=2))
+        envelope = list_tasks_envelope(
+            limit=args.limit, status=statuses[0], base_url=base, fresh=fresh, **filters
+        )
+        print(json.dumps(envelope, indent=2))
     else:
-        q = {"limit": str(args.limit), **extra_q}
-        path = "/tasks?" + urllib.parse.urlencode(q)
-        print(json.dumps(api_request("GET", base, path), indent=2))
+        envelope = list_tasks_envelope(limit=args.limit, base_url=base, fresh=fresh, **filters)
+        print(json.dumps(envelope, indent=2))
 
 
 def cmd_create(args):
@@ -762,6 +1143,9 @@ def build_parser():
                    help="All acceptance/doing/ready tasks + 10 open — useful for agent heartbeat passes")
     l.add_argument("--summary", action="store_true",
                    help="Human-readable grouped output per status with latest blocking comment inline")
+    l.add_argument("--fresh", action="store_true",
+                   help="Bypass the cached list response and force an unconditional GET "
+                        "(use after a write, when the next read must not be served from cache)")
     l.set_defaults(func=cmd_list)
 
     c = sub.add_parser("create", help="Create a new task")
