@@ -165,13 +165,17 @@ test('Tom requests a qa_agent human override with a required reason', async ({ p
   await expect(overrideButton).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'QA (Ash) approval' })).toHaveCount(0);
 
+  // Scope the status/alert assertions to the approvals section: the board
+  // shell renders its own role="status" regions.
+  const approvalsSection = page.getByLabel('Approvals', { exact: true });
+
   await overrideButton.click();
   const dialog = page.getByRole('dialog', { name: 'Request human override' });
   await expect(dialog).toBeVisible();
 
   // The reason is mandatory: an empty submit never reaches the API.
   await dialog.getByRole('button', { name: 'Request override' }).click();
-  await expect(page.getByRole('alert')).toContainText('A reason is required');
+  await expect(approvalsSection.getByRole('alert')).toContainText('A reason is required');
   expect(overrideRequests).toHaveLength(0);
 
   await dialog.getByLabel('Override reason (required)').fill('Ash is unavailable; QA reviewed manually.');
@@ -180,6 +184,6 @@ test('Tom requests a qa_agent human override with a required reason', async ({ p
   await expect(dialog).toHaveCount(0);
   // Exactly one request, and the client never supplies the actor.
   expect(overrideRequests).toEqual([{ reason: 'Ash is unavailable; QA reviewed manually.' }]);
-  await expect(page.getByRole('status')).toContainText('Override requested by Tom');
+  await expect(approvalsSection.getByRole('status')).toContainText('Override requested by Tom');
   await expect(page.getByRole('button', { name: 'Request human override' })).toHaveCount(0);
 });
