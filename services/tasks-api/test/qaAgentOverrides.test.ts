@@ -189,7 +189,7 @@ describe('qa_agent human-override routes (task 6e0bd691)', () => {
       ['   ', 'whitespace-only'],
       ['x'.repeat(1001), 'too long'],
       [42, 'non-string']
-    ])('returns 400 INVALID_OVERRIDE_REASON for a %s (%s) reason', async (reason) => {
+    ])('returns 400 INVALID_OVERRIDE_REASON for a %s (%s) reason', async (reason, _label) => {
       const res = await request(createApp()).post(PATH).set(tomSessionAuth()).send({ reason });
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('INVALID_OVERRIDE_REASON');
@@ -360,7 +360,7 @@ describe('qa_agent human-override routes (task 6e0bd691)', () => {
       [{ prNumber: 0, headSha: 'a'.repeat(40), acSectionDigest: 'deadbeef' }, 'non-positive prNumber'],
       [{ prNumber: 1.5, headSha: 'a'.repeat(40), acSectionDigest: 'deadbeef' }, 'non-integer prNumber'],
       [{ prNumber: '1234', headSha: 'a'.repeat(40), acSectionDigest: 'deadbeef' }, 'string prNumber']
-    ])('returns 400 INVALID_OVERRIDE_EVIDENCE for %s (%s)', async (body) => {
+    ])('returns 400 INVALID_OVERRIDE_EVIDENCE for %s (%s)', async (body, _label) => {
       const res = await request(createApp()).post(PATH).set(serviceAuth(LOBSTER_TOKEN)).send(body);
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('INVALID_OVERRIDE_EVIDENCE');
