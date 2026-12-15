@@ -1,9 +1,9 @@
 ---
-status: draft
+status: shipped
 task_id: a610bbf9-f1b7-4123-b286-28705b1d1365
 product_spec: n/a (code task; task description is the source of truth)
-shipped_pr: null
-shipped_date: null
+shipped_pr: 1235
+shipped_date: 2026-12-16
 ---
 
 # Tasks API Python client conditional reads — tech design
