@@ -79,6 +79,13 @@ akahuRouter.get(
   asyncHandler(async (req, res) => {
     const userId = req.session!.userId;
 
+    // Personal mode is intentionally checked first. OAuth remains configured
+    // for the future, but must not send the allowlisted personal user through
+    // the browser flow while the personal token is enabled.
+    if (await personalAkahuAccessTokenForUser(userId)) {
+      return res.status(200).json({ mode: 'personal' });
+    }
+
     const clientId = process.env.AKAHU_CLIENT_ID;
     const redirectUri = process.env.AKAHU_REDIRECT_URI;
     if (clientId && redirectUri) {
@@ -92,10 +99,6 @@ akahuRouter.get(
       url.searchParams.set('redirect_mode', 'deep_link');
 
       return res.status(200).json({ authorizeUrl: url.toString(), mode: 'oauth' });
-    }
-
-    if (await personalAkahuAccessTokenForUser(userId)) {
-      return res.status(200).json({ mode: 'personal' });
     }
 
     return jsonError(res, 500, 'INTERNAL_SERVER_ERROR', 'Akahu env not configured');
@@ -127,8 +130,11 @@ akahuRouter.post(
     const endMs = typeof req.body?.endMs === 'number' ? req.body.endMs : undefined;
     const force = req.body?.force === true;
 
-    const conn = await getAkahuConnectionForUser(userId);
-    const personalAccessToken = conn ? null : await personalAkahuAccessTokenForUser(userId);
+    const personalAccessToken = await personalAkahuAccessTokenForUser(userId);
+    // When personal mode is enabled for this user, it deliberately wins over
+    // any older OAuth connection so the app cannot silently use a different
+    // account. Other users retain the normal OAuth-linked connection.
+    const conn = personalAccessToken ? null : await getAkahuConnectionForUser(userId);
     if (!conn) {
       // Personal apps do not use OAuth. Auto-link only the one explicitly
       // configured user; the legacy dev shortcut remains for development.
