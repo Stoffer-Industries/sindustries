@@ -1,8 +1,21 @@
-.PHONY: bootstrap up down reset-db migrate-db test test-api test-app test-website test-e2e test-all clean-generated check-migrations
+.PHONY: bootstrap check up down reset-db migrate-db test test-api test-app test-website test-e2e test-all clean-generated check-migrations
 
 MODE ?= dev
 
 # $(OBSERVABILITY) passed as argv so BSD make (macOS default) works.
+
+# Validation tiers (audit: docs/repo-audits/2026-W51.md, Milestone 0).
+#
+#   make check    - fast pre-push tier. design-token sync check + design-system
+#                   lint + root script lint tests. No database, no credentials,
+#                   no browsers.
+#   make test-all - full local tier. Tasks/Budget APIs, website, Tasks app and
+#                   e2e. Needs the local dev services.
+#   CI only       - Mission Control, content scheduler, GymTrack, MCP, agent
+#                   verification, typecheck gates, deploy contracts
+#                   (.github/workflows/ci.yml).
+check:
+	npm run check
 
 bootstrap:
 	./scripts/dev/bootstrap.sh
