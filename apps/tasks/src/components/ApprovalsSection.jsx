@@ -4,7 +4,8 @@ import {
   createTaskApproval,
   deleteTaskApproval,
   fetchAuthSession,
-  fetchRequiredApprovals
+  fetchRequiredApprovals,
+  requestQaAgentOverride
 } from '../tasksApi.ts';
 import { assigneeDisplayName, findAssigneeUser } from '../users/assignees.js';
 
@@ -14,6 +15,16 @@ const APPROVAL_LABELS = {
   qa_agent: 'QA (Ash)',
   accepted: 'Accepted'
 };
+
+const QA_AGENT_TYPE = 'qa_agent';
+
+/**
+ * The API caps an override reason at 1,000 characters (design contract in
+ * docs/specs/qa-agent-gate-human-override-tasks-ui-tech-design.md). The UI
+ * mirrors that cap so the textarea cannot produce a request the API will
+ * reject with `INVALID_OVERRIDE_REASON`.
+ */
+const OVERRIDE_MAX_REASON = 1000;
 
 function findApprovalForType(approvals, type) {
   if (!Array.isArray(approvals)) return null;
@@ -59,6 +70,10 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
   const [error, setError] = useState(null);
   const [actor, setActor] = useState(null);
   const [authStatus, setAuthStatus] = useState('loading');
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideError, setOverrideError] = useState(null);
+  const [overridePending, setOverridePending] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +169,57 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
     }
   }
 
+  function openOverrideModal() {
+    setOverrideReason('');
+    setOverrideError(null);
+    setOverrideOpen(true);
+  }
+
+  function closeOverrideModal() {
+    if (overridePending) return;
+    setOverrideOpen(false);
+    setOverrideReason('');
+    setOverrideError(null);
+  }
+
+  /**
+   * Ask the API for Tom's human override of the `qa_agent` gate.
+   *
+   * The request is NOT a grant: the API records a pending request (server
+   * derived requester/time/reason) and the next `verify_delivery` workflow
+   * pass seals it with live PR evidence pins. The UI says so explicitly so
+   * nobody reads "requested" as "approved".
+   */
+  async function submitOverride() {
+    const reason = overrideReason.trim();
+    if (!reason) {
+      setOverrideError('A reason is required for a human override.');
+      return;
+    }
+    setOverridePending(true);
+    setOverrideError(null);
+    try {
+      const result = await requestQaAgentOverride(task.id, { reason });
+      setApprovals((current) => replaceApproval(current, QA_AGENT_TYPE, result));
+      setOverrideOpen(false);
+      setOverrideReason('');
+      if (onTaskRefresh) {
+        try {
+          await onTaskRefresh(task.id);
+        } catch {
+          setRowErrors((current) => ({
+            ...current,
+            [QA_AGENT_TYPE]: 'Override requested, but the task could not be refreshed.'
+          }));
+        }
+      }
+    } catch (err) {
+      setOverrideError(err instanceof Error ? err.message : 'Failed to request a QA override');
+    } finally {
+      setOverridePending(false);
+    }
+  }
+
   if (!taskType) {
     return (
       <div className="approvals-section" aria-label="Approvals">
@@ -164,6 +230,11 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
   }
 
   const isImmutable = Boolean(task?.archivedAt) || task?.status === 'done';
+  // The API authorises the override request for a live Clerk session whose
+  // actor is exactly "Tom" (`requireQaOverrideRequester`). The client mirrors
+  // that rule so no other actor is even offered the control — the server
+  // refuses them regardless.
+  const isTom = authStatus === 'authenticated' && actor?.actor === 'Tom';
 
   return (
     <div className="approvals-section" aria-label="Approvals">
@@ -192,10 +263,22 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
             const tooltip = authStatus === 'authenticated' && !isAuthorized
               ? `${APPROVAL_LABELS[type]} approval requires an authorized actor`
               : approvalTooltip(approval, type, isPending);
+            // A `qa_agent` grant always runs the attestation gate, so an
+            // ordinary Tom POST is refused with QA_EVIDENCE_GATE_BLOCKED. On
+            // an unapproved QA row Tom therefore gets the override action
+            // instead of a checkbox that could only ever fail.
+            const isQaRow = type === QA_AGENT_TYPE;
+            const hasPendingOverride = isQaRow && !isApproved && Boolean(approval?.overrideRequestId);
+            const showOverrideAction = isQaRow && isTom && !isApproved && !hasPendingOverride;
+            // Tom never gets the ordinary QA GRANT checkbox: every qa_agent
+            // grant runs the attestation gate, so a bare Tom POST is refused
+            // with QA_EVIDENCE_GATE_BLOCKED. The REVOKE path is unchanged —
+            // an already-granted QA row still renders its checkbox.
+            const hideQaCheckbox = isQaRow && isTom && !isApproved;
 
-            return (
-              <li key={type} className="approvals-row" data-state={state}>
-                <label className="approvals-row-label" title={tooltip} aria-label={tooltip}>
+            const label = (
+              <span className="approvals-row-label" title={tooltip} aria-label={tooltip}>
+                {hideQaCheckbox ? null : (
                   <input
                     type="checkbox"
                     checked={isApproved}
@@ -204,15 +287,44 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
                     aria-label={`${APPROVAL_LABELS[type]} approval`}
                     aria-describedby={rowErrors[type] ? `approval-error-${type}` : undefined}
                   />
-                  <Avatar
-                    size="sm"
-                    src={ownerUser?.avatarSrc ?? null}
-                    alt={ownerLabel}
-                    aria-label={ownerLabel}
-                    className={`approvals-avatar${isApproved ? ' is-approved' : ''}${isRevoked ? ' is-revoked' : ' is-pending'}`}
-                  />
-                  <span className="approvals-row-type">{APPROVAL_LABELS[type]}</span>
-                </label>
+                )}
+                <Avatar
+                  size="sm"
+                  src={ownerUser?.avatarSrc ?? null}
+                  alt={ownerLabel}
+                  aria-label={ownerLabel}
+                  className={`approvals-avatar${isApproved ? ' is-approved' : ''}${isRevoked ? ' is-revoked' : ' is-pending'}`}
+                />
+                <span className="approvals-row-type">{APPROVAL_LABELS[type]}</span>
+              </span>
+            );
+
+            return (
+              <li key={type} className="approvals-row" data-state={state}>
+                {label}
+                {showOverrideAction ? (
+                  <button
+                    type="button"
+                    className="approvals-override-button"
+                    onClick={openOverrideModal}
+                    disabled={isImmutable || isPending}
+                  >
+                    Request human override
+                  </button>
+                ) : null}
+                {hasPendingOverride ? (
+                  <span className="small approvals-override-pending" role="status">
+                    Override requested by {approval.overrideRequestedBy || 'Tom'}
+                    {approval.overrideRequestedAt ? ` on ${formatApprovalTimestamp(approval.overrideRequestedAt)}` : ''}
+                    {' — awaiting the delivery workflow'}
+                    {approval.overrideReason ? ` · Reason: ${approval.overrideReason}` : ''}
+                  </span>
+                ) : null}
+                {isApproved && approval?.qaGrantSource ? (
+                  <span className="small approvals-grant-source">
+                    {approval.qaGrantSource === 'human_override' ? 'human override' : 'attested'}
+                  </span>
+                ) : null}
                 {rowErrors[type] ? (
                   <span id={`approval-error-${type}`} className="small approvals-error" role="alert">
                     {rowErrors[type]}
@@ -223,6 +335,35 @@ export function ApprovalsSection({ task, onTaskRefresh }) {
           })}
         </ul>
       )}
+      {overrideOpen ? (
+        <div className="approvals-override-modal" role="dialog" aria-modal="true" aria-labelledby="approval-override-title">
+          <h5 id="approval-override-title" className="si-font-display">Request human override</h5>
+          <p className="small">
+            Overrides the QA (Ash) gate on this task. The request is recorded with your name and the
+            time, and is sealed by the delivery workflow on its next pass — it is not an approval yet.
+          </p>
+          <label className="small" htmlFor="approval-override-reason">Override reason (required)</label>
+          <textarea
+            id="approval-override-reason"
+            className="approvals-override-reason"
+            value={overrideReason}
+            maxLength={OVERRIDE_MAX_REASON}
+            onChange={(event) => setOverrideReason(event.target.value)}
+            aria-describedby="approval-override-hint"
+            disabled={overridePending}
+          />
+          <p id="approval-override-hint" className="small">
+            Stored permanently as a task comment. Do not include secrets.
+          </p>
+          {overrideError ? <span className="small approvals-error" role="alert">{overrideError}</span> : null}
+          <div className="approvals-override-actions">
+            <button type="button" onClick={closeOverrideModal} disabled={overridePending}>Cancel</button>
+            <button type="button" onClick={submitOverride} disabled={overridePending}>
+              {overridePending ? 'Requesting…' : 'Request override'}
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -137,6 +137,15 @@ export interface CreateCommentPayload {
 export type ApprovalType = 'spec' | 'tech_design' | 'qa_agent' | 'accepted';
 export type ApprovalState = 'approved' | 'revoked';
 
+/**
+ * How a `qa_agent` gate was granted (task `6e0bd691`).
+ *
+ * `attested` is Ash's evidence-backed grant. `human_override` is Tom's
+ * override, which only ever exists after a request AND a workflow
+ * fulfilment that sealed it with live PR evidence pins.
+ */
+export type QaGrantSource = 'attested' | 'human_override';
+
 export interface TaskApproval {
   id: string;
   type: ApprovalType;
@@ -147,6 +156,16 @@ export interface TaskApproval {
   note: string | null;
   createdAt: string;
   updatedAt: string;
+  /** `qa_agent` only: which path granted the gate. */
+  qaGrantSource?: QaGrantSource | null;
+  /** `qa_agent` only: the id of a pending override request. */
+  overrideRequestId?: string | null;
+  /** `qa_agent` only: the server-derived requester of an override. */
+  overrideRequestedBy?: string | null;
+  /** `qa_agent` only: when the override was requested. */
+  overrideRequestedAt?: string | null;
+  /** `qa_agent` only: the mandatory reason for an override. */
+  overrideReason?: string | null;
 }
 
 export interface RequiredApprovals {
@@ -480,6 +499,25 @@ export async function createTaskApproval(
   payload: CreateTaskApprovalPayload
 ): Promise<TaskApproval> {
   return api<TaskApproval>(`/tasks/${id}/approvals`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+/**
+ * Request a human override of the `qa_agent` gate (task `6e0bd691`).
+ *
+ * This is a REQUEST, not a grant: the API records the server-derived
+ * requester, the time and the required reason on the pending approval row,
+ * and the delivery workflow seals it with live PR evidence on its next
+ * pass. Only Tom may call it — the API refuses every other actor with
+ * `QA_OVERRIDE_FORBIDDEN`.
+ */
+export async function requestQaAgentOverride(
+  id: string | number,
+  payload: { reason: string }
+): Promise<TaskApproval> {
+  return api<TaskApproval>(`/tasks/${id}/approvals/qa_agent/override-requests`, {
     method: 'POST',
     body: JSON.stringify(payload)
   });
