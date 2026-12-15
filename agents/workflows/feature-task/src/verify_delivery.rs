@@ -314,15 +314,15 @@ fn match_attested_pr(pins: &RecordedPins, live: &[(String, LiveEvidence)]) -> At
 /// *intent* while the wiring did something else. Splitting the decision out
 /// makes the shipped path provable without a live PR or a Tasks API.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct QaInvalidationPlan {
-    drift: EvidenceDrift,
+pub(crate) struct QaInvalidationPlan {
+    pub(crate) drift: EvidenceDrift,
     /// Index into `live` of the PR this grant was verified against. `None`
     /// when the attested PR is no longer one of the task's current delivery
     /// PRs, or when the row pinned nothing to begin with.
-    matched: Option<usize>,
+    pub(crate) matched: Option<usize>,
     /// Index into `live` of a *current* delivery PR to re-verify against when
     /// nothing matched. Never the attested PR — see `plan_qa_invalidation`.
-    recovery: Option<usize>,
+    pub(crate) recovery: Option<usize>,
 }
 
 /// Decide whether a granted `qa_agent` approval is still trustworthy, and if
@@ -349,7 +349,7 @@ struct QaInvalidationPlan {
 /// read at all: `live_delivery_pins` already fails closed on that path and
 /// records a blocking failure, so revoking on an unreadable PR would revoke a
 /// grant we could not *check* rather than one we know to be stale.
-fn plan_qa_invalidation(
+pub(crate) fn plan_qa_invalidation(
     pins: &RecordedPins,
     live: &[(String, LiveEvidence)],
 ) -> Option<QaInvalidationPlan> {
@@ -386,7 +386,7 @@ fn plan_qa_invalidation(
     }
 }
 
-fn invalidate_stale_qa_approval(
+pub(crate) fn invalidate_stale_qa_approval(
     args: &StageArgs,
     env: &mut Envelope,
     live: &[(String, LiveEvidence)],
@@ -488,7 +488,7 @@ fn revoke_and_route_stale_qa_approval(
 /// `None` when there is nothing to seal: no `qa_agent` row, a row with no
 /// request id, or a row that is already `approved` (an Ash attestation that
 /// raced the request wins and clears the request fields).
-fn pending_override_request(task: &Task) -> Option<String> {
+pub(crate) fn pending_override_request(task: &Task) -> Option<String> {
     task.approvals
         .iter()
         .find(|approval| {

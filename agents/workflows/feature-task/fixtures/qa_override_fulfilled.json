@@ -1,0 +1,38 @@
+{
+  "id": "6e0bd691-fb0d-43cb-bd02-a81586afb5f8",
+  "title": "Tom has no way to override the qa_agent gate in the Tasks UI",
+  "description": "**Spec:** brain/tasks/specs/open/qa-gate-human-override-2026-11-24.md",
+  "status": "doing",
+  "assignee": "Rowan",
+  "blocked": false,
+  "dependencyBlocked": false,
+  "taskType": "feature",
+  "tags": ["feature-factory"],
+  "comments": [],
+  "approvals": [
+    {
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "type": "tech_design",
+      "state": "approved",
+      "owner": "Quinn",
+      "approvedAt": "2026-12-14T22:19:00.000Z"
+    },
+    {
+      "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "type": "qa_agent",
+      "state": "approved",
+      "owner": "Tom",
+      "note": "Ash's verifier is unavailable for this delivery; I reviewed the PR evidence myself.",
+      "approvedAt": "2026-12-15T09:00:00.000Z",
+      "verifiedPrNumber": 1234,
+      "verifiedPrHeadSha": "1111111111111111111111111111111111111111",
+      "verifiedAcSectionDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "qaGrantSource": "human_override",
+      "overrideRequestId": "a1b2c3d4-0000-4000-8000-000000000003",
+      "overrideRequestedBy": "Tom",
+      "overrideRequestedAt": "2026-12-15T08:59:00.000Z",
+      "overrideReason": "Ash's verifier is unavailable for this delivery; I reviewed the PR evidence myself."
+    }
+  ],
+  "attentionOwners": []
+}
