@@ -437,7 +437,7 @@ The auth reporting surface is **context-only**. Callers reduce the provider enve
   | `VITE_TELEMETRY_TOKEN` | GymTrack Vercel project, `production` | the **same** value as above; `--no-sensitive`, because it ships inside the browser bundle by design |
   | `VITE_TELEMETRY_ENABLED` | GymTrack Vercel project, `production` | literal `1` |
   | `TELEMETRY_RELAY_TOKEN` | `gymtrack-mcp` Fly app secret | the **same** value as above, provisioned with `fly secrets set` reading from the same `.env.local` file — the Fly relay validates the browser's bearer token against it |
-  | `VITE_TELEMETRY_RELAY_URL` | GymTrack Vercel project, `production` | the Fly relay origin plus `/api/telemetry` (e.g. `https://gymtrack-mcp.fly.dev/api/telemetry`); unset keeps the same-origin `/api/telemetry` path |
+  | `VITE_TELEMETRY_RELAY_URL` | GymTrack Vercel project, `production` | the Fly relay origin plus `/api/telemetry` (e.g. `https://gymtrack-mcp.fly.dev/api/telemetry` <!-- stable-fallback: live production provider host; the browser relay calls it directly and there is no stable sindustries.co.nz hostname for it -->); unset keeps the same-origin `/api/telemetry` path |
 
   Confirm both arms hold the same value without printing either one — fingerprints only:
 
