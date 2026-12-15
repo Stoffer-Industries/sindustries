@@ -173,7 +173,7 @@ discovered by reading CI YAML:
 
 | Tier | Command | Covers | Needs credentials or a database | CI mapping |
 | --- | --- | --- | --- | --- |
-| Fast (pre-push) | `npm run check` | design-token sync check, design-system lint, root script lint tests | no | `design-system-sync` job runs `npm run check:design-sync`; the root lint tests run under `node --test` |
+| Fast (pre-push) | `npm run check` (or `make check`) | design-token sync check, design-system lint, root script lint tests | no | `design-system-sync` job runs `npm run check:design-sync`; the root lint tests run under `node --test` |
 | Full (local) | `make test-all` | Tasks/Budget APIs, website, Tasks app + e2e | local dev services | convenience target only — it is not a CI parity, see below |
 | CI only | — | Mission Control, content scheduler, GymTrack, MCP, agent verification, typecheck gates, deploy contracts | CI secrets | every job in `.github/workflows/ci.yml` |
 
