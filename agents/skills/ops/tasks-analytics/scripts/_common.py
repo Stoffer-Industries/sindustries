@@ -8,8 +8,10 @@ directory. Keeps the `TASKS_API_BASE_URL` convention consistent with
 from __future__ import annotations
 
 import datetime
+import importlib.util
 import json
 import os
+import pathlib
 import sys
 import urllib.request
 
@@ -27,12 +29,41 @@ del _sys, _p, _w
 
 from agents.lib.tasks_api_auth import auth_headers
 
+# The shared client owns the conditional-read mechanism (task a610bbf9). The
+# analytics scripts reuse it for task-list reads instead of growing a second
+# ETag implementation.
+_CLIENT_PATH = (
+    pathlib.Path(__file__).resolve().parents[4]
+    / "skills"
+    / "ops"
+    / "tasks-api"
+    / "tasks_api_client.py"
+)
+_client_spec = importlib.util.spec_from_file_location("tasks_api_client", _CLIENT_PATH)
+tasks_api_client = importlib.util.module_from_spec(_client_spec)
+assert _client_spec.loader is not None
+_client_spec.loader.exec_module(tasks_api_client)
+
 
 def get_base_url() -> str:
     base = (os.getenv("TASKS_API_BASE_URL") or "").strip()
     if not base:
         raise SystemExit("TASKS_API_BASE_URL is required")
     return base.rstrip("/")
+
+
+def fetch_tasks(path: str, base_url: str | None = None) -> dict:
+    """Conditional read of a Tasks list path.
+
+    Routed through the shared client's conditional transport so an unchanged
+    board costs a 304 instead of a full collection payload, and so there is
+    exactly one conditional-read implementation to maintain (task a610bbf9).
+    """
+    base = base_url or get_base_url()
+    _status, body, _from_cache = tasks_api_client.conditional_get_json(
+        base, path, auth_headers()
+    )
+    return body
 
 
 def fetch(path: str, base_url: str | None = None) -> dict:
@@ -84,7 +115,7 @@ def fetch_terminal_tasks(
     out: list[dict] = []
     for status in statuses:
         try:
-            data = fetch(f"/tasks?status={status}&limit=50", base_url).get("data", [])
+            data = fetch_tasks(f"/tasks?status={status}&limit=50", base_url).get("data", [])
         except Exception:  # noqa: BLE001
             continue
         for t in data:
