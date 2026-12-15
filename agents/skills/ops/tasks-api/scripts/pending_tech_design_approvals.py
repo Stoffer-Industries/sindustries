@@ -20,8 +20,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
+import pathlib
 import sys
 import urllib.error
 import urllib.parse
@@ -40,6 +42,15 @@ if _w is not None and str(_w) not in _sys.path:
 del _sys, _p, _w
 
 from agents.lib.tasks_api_auth import auth_headers
+
+# The shared client owns the conditional-read mechanism (task a610bbf9). This
+# script imports it rather than growing a second ETag implementation; the
+# transport is shared, the credential is still this script's own.
+_CLIENT_PATH = pathlib.Path(__file__).resolve().parents[1] / "tasks_api_client.py"
+_client_spec = importlib.util.spec_from_file_location("tasks_api_client", _CLIENT_PATH)
+tasks_api_client = importlib.util.module_from_spec(_client_spec)
+assert _client_spec.loader is not None
+_client_spec.loader.exec_module(tasks_api_client)
 
 DEFAULT_BASE_URL_ENV = "TASKS_API_BASE_URL"
 DEFAULT_PAGE_SIZE = 100
@@ -134,14 +145,19 @@ def list_tasks(base_url: str, statuses: list[str]) -> list[dict]:
     out: list[dict] = []
     cursor: str | None = None
     while True:
-        params: list[tuple[str, str]] = [
-            ("includeArchived", "false"),
-            ("limit", str(DEFAULT_PAGE_SIZE)),
-        ]
+        params: dict[str, str] = {
+            "includeArchived": "false",
+            "limit": str(DEFAULT_PAGE_SIZE),
+        }
         if cursor:
-            params.append(("cursor", cursor))
-        path = "/tasks?" + urllib.parse.urlencode(params)
-        response = api_request("GET", base_url, path)
+            params["cursor"] = cursor
+        path = tasks_api_client.normalized_list_path(params)
+        # The shared client's conditional transport: an unchanged page is a
+        # 304 answered from the durable per-agent cache, not a second
+        # collection query (task a610bbf9).
+        _status, response, _from_cache = tasks_api_client.conditional_get_json(
+            base_url, path, auth_headers()
+        )
         page = response.get("data") or []
         out.extend(page)
         page_meta = response.get("page") or {}

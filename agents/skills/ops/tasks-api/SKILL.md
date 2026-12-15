@@ -108,6 +108,34 @@ branch without rewriting the reviewed commits — see the "When the merge is
 refused because the branch is behind `main`" section of
 `agents/skills/dev/pr-process/SKILL.md`.
 
+### Conditional list reads (ETag / 304)
+
+`GET /tasks` answers a matching `If-None-Match` with `304 Not Modified`. The
+shared client uses that: every list read keeps the response's `ETag` and its
+last-good body in a durable per-agent cache, and a later read of the same
+query sends the validator and replays the cached body instead of re-running
+the collection query.
+
+- **One implementation.** `agents/skills/ops/tasks-api/tasks_api_client.py` owns
+  the mechanism. `list_tasks()`, `list_tasks_envelope()` and the `list` CLI all
+  go through it, and the discovery scripts (`agent_task_queue.py`,
+  `pending_tech_design_approvals.py`, `identify_skipped_qa_tasks.py`, the
+  tasks-analytics scripts) reuse it — there is no second copy to keep in step.
+- **Cache location.** `~/.openclaw/cache/tasks-api/<agent>/list-responses-v1.json`,
+  mode `0600`, written atomically under an advisory lock. Override the path
+  with `TASKS_API_LIST_CACHE_PATH`. It is derived state: delete the file and
+  the next read is an ordinary `200`.
+- **Isolation.** Entries are namespaced by base URL *and* by authorization
+  scope, so a local, staging or production read — and two different
+  credentials — never share an entry.
+- **Forcing a fresh read.** `list_tasks(..., fresh=True)`, or
+  `python3 tasks_api_client.py list --fresh`, sends no validator. Use it after
+  a write, when the next read must not be served from cache. A successful
+  `200` still refreshes the cache.
+- **The cache is never an offline fallback.** Only a server-confirmed `304`
+  authorises reuse; every other failure propagates and leaves the last-good
+  entry untouched.
+
 ### Status transition enforcement (task `fb5c4e40`)
 
 Two status transitions are validated at the API boundary. `PATCH /tasks/:id`
