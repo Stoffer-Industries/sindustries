@@ -109,7 +109,13 @@ qaAgentOverridesRouter.post(
       }
 
       const reasonValidation = validateOverrideReason(req.body?.reason);
-      if (!reasonValidation.ok) {
+      // `reasonValidation.ok === false`, not `!reasonValidation.ok`: with
+      // `strictNullChecks` off (this service's tsconfig), TS only narrows a
+      // discriminated union through an explicit literal-equality check on
+      // the discriminant (same caveat documented on `evaluateQaAttestation`
+      // in qaEvidenceAttestation.ts) — negation does not narrow `.message`
+      // into scope below.
+      if (reasonValidation.ok === false) {
         return badRequest(res, 'INVALID_OVERRIDE_REASON', reasonValidation.message);
       }
 
