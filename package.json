@@ -5,6 +5,7 @@
     "sync:budgeting-pen": "node scripts/design/sync-budgeting-pen.mjs",
     "sync:design-systems-pen": "node scripts/design/sync-design-systems-pen.mjs",
     "sync:design-systems-lib": "node scripts/design/sync-design-systems-lib.mjs",
+    "check": "npm run check:design-sync && npm run lint:design-system && npm run test:lint",
     "check:design-sync": "node scripts/design/check-design-sync.mjs",
     "build:tailwind-theme": "node scripts/build-tailwind-theme.mjs",
     "lint:no-legacy-approval-marker": "node scripts/check-no-legacy-approval-marker.mjs",
