@@ -19,6 +19,7 @@ import http from 'node:http';
 
 import {
   buildRows,
+  buildEvidence,
   runMatrix,
   parseArgs,
   jwtExpiryMs,
@@ -65,6 +66,7 @@ function startServer(overrides = {}) {
     delayMs: overrides.delayMs ?? 0,
     delayForAuthorization: overrides.delayForAuthorization ?? null,
     acceptBearer: overrides.acceptBearer ?? null,
+    platformUp: overrides.platformUp ?? true,
   };
 
   const server = http.createServer((req, res) => {
@@ -101,6 +103,25 @@ function startServer(overrides = {}) {
         }
         finish();
       };
+
+      // The liveness surface answers WITHOUT a credential, exactly as the
+      // deployed API does. `platformUp: false` emulates the platform being
+      // stopped -- which is what the deploy's cleanup leaves behind.
+      if (req.url === '/api/v1/content-scheduler/auto-post/health') {
+        if (!state.platformUp) {
+          send(502, { error: { code: 'BAD_GATEWAY', message: 'platform stopped' } });
+          return;
+        }
+        send(200, {
+          data: {
+            status: 'ok',
+            adapter: 'bullmq',
+            scope: 'liveness',
+            now: new Date().toISOString(),
+          },
+        });
+        return;
+      }
 
       if (!auth) {
         send(state.signedOutStatus, state.signedOutBody);
@@ -427,5 +448,64 @@ test('a failed row outranks an incomplete run', async () => {
     const { summary } = await runMatrix(matrixOptions(server.apiBase));
     assert.ok(summary.fail > 0);
     assert.equal(exitCodeFor(summary), 1, 'a real failure is reported as a failure');
+  });
+});
+
+test('the run observes the platform liveness at the moment of the run', async () => {
+  await withServer({}, async (server) => {
+    const { platformObservation } = await runMatrix(matrixOptions(server.apiBase));
+    assert.equal(platformObservation.healthy, true);
+    assert.equal(platformObservation.status, 200);
+    assert.equal(platformObservation.scope, 'liveness');
+    assert.ok(platformObservation.observedAt, 'the observation carries its timestamp');
+    assert.ok(
+      platformObservation.detail.includes('answered'),
+      `unexpected detail: ${platformObservation.detail}`,
+    );
+  });
+});
+
+test('the evidence file carries the platform observation', async () => {
+  await withServer({}, async (server) => {
+    const options = matrixOptions(server.apiBase);
+    const { results, summary, warnings, platformObservation } = await runMatrix(options);
+    const evidence = buildEvidence({ options, results, summary, warnings, platformObservation });
+    assert.ok(evidence.platformObservation, 'the evidence names the platform state');
+    assert.equal(evidence.platformObservation.healthy, true);
+    assert.ok(evidence.platformObservation.observedAt);
+  });
+});
+
+test('a platform that is not up makes the run INCOMPLETE, not FAILED', async () => {
+  await withServer({ platformUp: false }, async (server) => {
+    const { results, summary, platformObservation } = await runMatrix(
+      matrixOptions(server.apiBase),
+    );
+    assert.equal(platformObservation.healthy, false, 'the platform did not answer');
+    assert.equal(summary.fail, 0, 'a stopped platform is not a contract violation');
+    assert.equal(summary.pass, 0, 'nothing was tested, so nothing passed');
+    assert.ok(summary.skipped > 0, 'the rows were never tested');
+    assert.equal(summary.complete, false);
+    assert.equal(exitCodeFor(summary), 3, 'incomplete has its own exit code');
+    const row = rowResult(results, 'signed_out_read_is_401_json');
+    assert.equal(row.status, 'skipped');
+    assert.ok(
+      row.detail.includes('not tested'),
+      `the reason must say the row was never tested: ${row.detail}`,
+    );
+  });
+});
+
+test('a stopped platform does not hide a missing credential', async () => {
+  await withServer({ platformUp: false }, async (server) => {
+    const { results } = await runMatrix(
+      matrixOptions(server.apiBase, { bearer: undefined }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.ok(
+      row.detail.includes('no credential supplied'),
+      `the credential reason is the specific one: ${row.detail}`,
+    );
   });
 });
