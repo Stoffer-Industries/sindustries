@@ -39,7 +39,16 @@
 // signature; the API still does the verifying.
 //
 // Exit codes: 0 = every executed row passed, 1 = at least one row failed,
-// 2 = usage or configuration error.
+// 2 = usage or configuration error, 3 = incomplete (a row was skipped, so
+// the run did not test the whole contract).
+//
+// The platform's liveness is OBSERVED at the moment of the run and recorded
+// in the evidence file. The deploy workflow stops every platform Machine
+// when its window ends, so "the platform is up" is a claim with a timestamp,
+// not a state -- and a deploy cannot grant "one machine running for the
+// operator run". A platform that does not answer makes the run INCOMPLETE,
+// not FAILED: the rows never reached the API, so they cannot be evidence of
+// a contract violation.
 
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -47,6 +56,14 @@ import http from 'node:http';
 import https from 'node:https';
 
 export const READ_PATH = '/api/v1/content-scheduler/today-status';
+/**
+ * The scheduler API's liveness surface, answered WITHOUT a credential.
+ *
+ * It is the same path the stable-hostname verification harness probes for
+ * this surface (`tests/cloud/scripts/stable-hostname-verification.mjs`), so
+ * a 200 here means the DEPLOYED platform answered -- not a local stub.
+ */
+export const PLATFORM_HEALTH_PATH = '/api/v1/content-scheduler/auto-post/health';
 export const DEFAULT_FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
 export const DEFAULT_TIMEOUT_MS = 10000;
 
@@ -469,6 +486,53 @@ export function httpRequest(baseUrl, { method, path, headers, timeoutMs }) {
 }
 
 /**
+ * Observe the platform's liveness at the moment of the run.
+ *
+ * "The platform is up" is a claim with a timestamp, not a state: the deploy
+ * workflow stops every platform Machine when its window ends, and a
+ * hand-started machine has been observed stopping minutes later. A deploy
+ * cannot grant "one machine running for the operator run" -- so the
+ * precondition is CHECKED here, at the moment of the run, and the
+ * observation is recorded in the evidence file.
+ *
+ * A platform that does not answer is not a contract violation: the rows
+ * never reached the API, so they are skipped (see `runMatrix`).
+ */
+export async function probePlatform(options, requestImpl = httpRequest) {
+  const observedAt = new Date().toISOString();
+  const path = options.platformHealthPath ?? PLATFORM_HEALTH_PATH;
+  try {
+    const res = await requestImpl(options.apiBase, {
+      method: 'GET',
+      path,
+      headers: {},
+      timeoutMs: options.timeoutMs,
+    });
+    const healthy = res.status === 200;
+    const scope = res.json?.data?.scope ?? null;
+    return {
+      observedAt,
+      path,
+      status: res.status,
+      healthy,
+      scope,
+      detail: healthy
+        ? `the platform answered the liveness probe with HTTP 200${scope ? ` (scope=${scope})` : ''}`
+        : `the platform did not answer the liveness probe (HTTP ${res.status})`,
+    };
+  } catch (err) {
+    return {
+      observedAt,
+      path,
+      status: null,
+      healthy: false,
+      scope: null,
+      detail: `the platform did not answer the liveness probe: ${err.message}`,
+    };
+  }
+}
+
+/**
  * Run the matrix. Returns one record per row plus a summary.
  * A row whose credential was not supplied is `skipped`, never `pass`.
  */
@@ -477,6 +541,13 @@ export async function runMatrix(options, requestImpl = httpRequest) {
   const results = [];
   const warnings = [];
   const startedAt = Date.now();
+
+  // The platform's liveness is observed FIRST, at the moment of the run,
+  // because the matrix cannot be evidence of anything if the platform does
+  // not answer: the deploy stops every platform Machine when its window
+  // ends, and a hand-started machine has been observed stopping minutes
+  // later. The observation goes into the evidence file either way.
+  const platformObservation = await probePlatform(options, requestImpl);
 
   // A credential that was already expired when the request went out did not
   // test the API at all, so its row is SKIPPED with a reason -- never a
@@ -518,6 +589,20 @@ export async function runMatrix(options, requestImpl = httpRequest) {
         status: 'skipped',
         expectation: row.expectation,
         detail: `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested`,
+      });
+      continue;
+    }
+    if (!platformObservation.healthy) {
+      // The platform did not answer, so this row never reached the API. It
+      // is SKIPPED, never a failure: a failure verdict would blame the
+      // contract for a deployment state (the same rule an expired
+      // credential follows).
+      results.push({
+        id: row.id,
+        ac: row.ac,
+        status: 'skipped',
+        expectation: row.expectation,
+        detail: `not tested -- ${platformObservation.detail} at ${platformObservation.observedAt}`,
       });
       continue;
     }
@@ -576,7 +661,32 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     // say. The exit code reads this, and the evidence file carries it.
     complete: results.every((r) => r.status !== 'skipped'),
   };
-  return { results, summary, warnings };
+  return { results, summary, warnings, platformObservation };
+}
+
+/**
+ * Build the evidence file. Exported so the shape it writes is testable
+ * without shelling out to the CLI.
+ */
+export function buildEvidence({ options, results, summary, warnings, platformObservation }) {
+  return {
+    generatedAt: new Date().toISOString(),
+    apiBase: options.apiBase,
+    shellOrigin: options.shellOrigin,
+    foreignOrigin: options.foreignOrigin,
+    note: 'Credentials are never recorded in this file.',
+    rows: results,
+    // The platform's state at the moment of the run, with its timestamp.
+    // "The platform is up" is a claim with a timestamp, not a state.
+    platformObservation,
+    manualBrowserRows: MANUAL_BROWSER_ROWS,
+    credentialWarnings: warnings,
+    // Top-level, greppable: `complete: false` means the run did not test
+    // every row, whatever the counts in `summary` say. The AC4 sign-off
+    // must not accept a run whose evidence says it was incomplete.
+    complete: summary.complete,
+    summary,
+  };
 }
 
 /**
@@ -652,6 +762,10 @@ export function usage() {
     'row (skipped, never a failure). A Clerk session token is short-lived --',
     'mint it immediately before the run.',
     '',
+    'The platform liveness is observed once, before the rows, and recorded in',
+    'the evidence file. A platform that does not answer makes the run',
+    'INCOMPLETE (exit 3), never a failure -- the rows never reached the API.',
+    '',
     'Exit codes:',
     '  0  every row ran and passed (a complete run)',
     '  1  at least one row failed',
@@ -683,7 +797,7 @@ async function main(argv) {
     serviceBearer: process.env[CREDENTIAL_ENV.serviceBearer],
   };
 
-  const { results, summary, warnings } = await runMatrix({
+  const { results, summary, warnings, platformObservation } = await runMatrix({
     apiBase: options.apiBase,
     shellOrigin: options.shellOrigin,
     foreignOrigin: options.foreignOrigin,
@@ -691,22 +805,17 @@ async function main(argv) {
     ...credentials,
   });
 
-  const evidence = {
-    generatedAt: new Date().toISOString(),
-    apiBase: options.apiBase,
-    shellOrigin: options.shellOrigin,
-    foreignOrigin: options.foreignOrigin,
-    note: 'Credentials are never recorded in this file.',
-    rows: results,
-    manualBrowserRows: MANUAL_BROWSER_ROWS,
-    credentialWarnings: warnings,
-    // Top-level, greppable: `complete: false` means the run did not test
-    // every row, whatever the counts in `summary` say. The AC4 sign-off
-    // must not accept a run whose evidence says it was incomplete.
-    complete: summary.complete,
+  const evidence = buildEvidence({
+    options,
+    results,
     summary,
-  };
+    warnings,
+    platformObservation,
+  });
 
+  console.log(
+    `${platformObservation.healthy ? 'PLATFORM UP  ' : 'PLATFORM DOWN'} ${platformObservation.detail} at ${platformObservation.observedAt}`,
+  );
   for (const row of results) {
     const mark = row.status === 'pass' ? 'PASS' : row.status === 'fail' ? 'FAIL' : 'SKIP';
     const status = row.httpStatus ? ` [HTTP ${row.httpStatus}]` : '';
