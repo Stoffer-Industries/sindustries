@@ -256,7 +256,7 @@ are thin wrappers over `bootstrap-platform.sh --environment staging|production`.
 | Source contract (placeholders only) | `infra/cloud/env/bootstrap-staging.env.example` | `infra/cloud/env/bootstrap-production.env.example` |
 | Operator contract | this file | `docs/cloud/production-source-contract.md` |
 | Platform app | `sindustries-platform-staging` | `sindustries-platform-production` |
-| Health-probe app | `sindustries-health-probe-staging` | `sindustries-health-probe-production` |
+| Health-probe app | *(no staging target; retired by task `39b79a40`)* | `sindustries-health-probe-production` |
 | Deploy gate | `STAGING_PLATFORM_DEPLOY_ENABLED=true` | `PRODUCTION_PLATFORM_DEPLOY_ENABLED=true` |
 | Provision gate (CI) | — | `PRODUCTION_PLATFORM_PROVISION_ENABLED=true` |
 | Migrations gate | `STAGING_PLATFORM_MIGRATIONS_ENABLED=true` | `PRODUCTION_PLATFORM_MIGRATIONS_ENABLED=true` |
