@@ -21,11 +21,29 @@ import {
   buildRows,
   runMatrix,
   parseArgs,
+  jwtExpiryMs,
   MANUAL_BROWSER_ROWS,
 } from '../ops/content-scheduler-staging-matrix.mjs';
 
 const SHELL_ORIGIN = 'https://mission-control.staging.example';
 const FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
+
+/**
+ * Build an unsigned JWT with the given payload.
+ *
+ * The runner only reads the `exp` claim and never verifies the signature --
+ * the API does that -- so an unsigned token is enough to exercise the
+ * expiry handling.
+ */
+function makeJwt(payload) {
+  const encode = (value) =>
+    Buffer.from(JSON.stringify(value))
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  return `${encode({ alg: 'none' })}.${encode(payload)}.signature`;
+}
 
 /**
  * Build a local server that emulates the scheduler API contract.
@@ -43,6 +61,9 @@ function startServer(overrides = {}) {
     forbiddenBody: overrides.forbiddenBody ?? {
       error: { code: 'AUTH_FORBIDDEN', message: 'not authorized' },
     },
+    delayMs: overrides.delayMs ?? 0,
+    delayForAuthorization: overrides.delayForAuthorization ?? null,
+    acceptBearer: overrides.acceptBearer ?? null,
   };
 
   const server = http.createServer((req, res) => {
@@ -65,16 +86,30 @@ function startServer(overrides = {}) {
       }
 
       const send = (status, body) => {
-        res.statusCode = status;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify(body));
+        const finish = () => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(body));
+        };
+        const delayed =
+          state.delayMs &&
+          (!state.delayForAuthorization || state.delayForAuthorization === auth);
+        if (delayed) {
+          setTimeout(finish, state.delayMs);
+          return;
+        }
+        finish();
       };
 
       if (!auth) {
         send(state.signedOutStatus, state.signedOutBody);
         return;
       }
-      if (auth === 'Bearer good-jwt' || auth === 'Bearer service-jwt') {
+      if (
+        auth === 'Bearer good-jwt' ||
+        auth === 'Bearer service-jwt' ||
+        (state.acceptBearer && auth === state.acceptBearer)
+      ) {
         send(200, { ok: true, items: [] });
         return;
       }
@@ -254,6 +289,74 @@ test('the matrix covers every AC4 API-observable row and the manual browser rows
     assert.ok(row.expected.length > 0, `${row.id} needs an expected observation`);
     assert.ok('blocker' in row, `${row.id} needs a blocker field`);
   }
+});
+
+test('an expired credential skips its row instead of failing it', async () => {
+  const expired = makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 });
+  await withServer({}, async (server) => {
+    const { results, summary } = await runMatrix(
+      matrixOptions(server.apiBase, { bearer: expired }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped', JSON.stringify(row, null, 2));
+    assert.match(row.detail, /credential expired/);
+    assert.equal(summary.fail, 0, 'an expired credential is not a contract failure');
+    // The row was never tested, so the request was never sent.
+    const sent = server.state.requests.filter((r) => r.headers.authorization === `Bearer ${expired}`);
+    assert.equal(sent.length, 0, 'an expired credential must not be sent');
+  });
+});
+
+test('an already-expired credential is reported as a warning that carries no credential', async () => {
+  const expired = makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 });
+  await withServer({}, async (server) => {
+    const { warnings } = await runMatrix(matrixOptions(server.apiBase, { bearer: expired }));
+    assert.equal(warnings.length, 1, JSON.stringify(warnings, null, 2));
+    assert.equal(warnings[0].credential, 'CONTENT_SCHEDULER_MATRIX_BEARER');
+    assert.match(warnings[0].note, /already expired/);
+    assert.ok(!JSON.stringify(warnings).includes(expired), 'no credential material in the warnings');
+  });
+});
+
+test('a credential that expires while the request is in flight keeps the failure and says why', async () => {
+  const shortLived = makeJwt({ exp: Math.floor(Date.now() / 1000) + 2 });
+  const server = await startServer({
+    delayMs: 3000,
+    delayForAuthorization: `Bearer ${shortLived}`,
+  });
+  try {
+    const { results } = await runMatrix(matrixOptions(server.apiBase, { bearer: shortLived }));
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'fail', 'an in-flight expiry is still a tested row');
+    assert.match(row.detail, /expired during this request/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('a credential that is still valid is unaffected by the expiry handling', async () => {
+  const valid = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 });
+  const server = await startServer({ acceptBearer: `Bearer ${valid}` });
+  try {
+    const { results, summary, warnings } = await runMatrix(
+      matrixOptions(server.apiBase, { bearer: valid }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'pass', JSON.stringify(row, null, 2));
+    assert.equal(summary.fail, 0);
+    assert.equal(warnings.length, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('jwtExpiryMs reads exp without verifying the signature and tolerates junk', () => {
+  const token = makeJwt({ exp: 1893456000 });
+  assert.equal(jwtExpiryMs(token), 1893456000000);
+  assert.equal(jwtExpiryMs('not-a-jwt'), null);
+  assert.equal(jwtExpiryMs(''), null);
+  assert.equal(jwtExpiryMs(undefined), null);
+  assert.equal(jwtExpiryMs('a.b.c'), null);
 });
 
 test('parseArgs rejects an unknown argument and reads the documented flags', () => {

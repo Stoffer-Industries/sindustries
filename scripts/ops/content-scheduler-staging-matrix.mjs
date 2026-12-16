@@ -30,6 +30,14 @@
 // Credentials are read from the environment and are NEVER written to the
 // evidence file or to stdout.
 //
+// A short-lived credential is a skip, not a failure. A Clerk session token
+// lives for 60 seconds by default, and the operator copies it out of the
+// browser before running this command. A credential that was already expired
+// when the request went out never tested the API, so the row is recorded as
+// `skipped` with the reason -- it is never reported as a contract failure.
+// The expiry is read from the token's `exp` claim without verifying the
+// signature; the API still does the verifying.
+//
 // Exit codes: 0 = every executed row passed, 1 = at least one row failed,
 // 2 = usage or configuration error.
 
@@ -122,6 +130,40 @@ function allowOriginHeader(res) {
 
 function allowHeadersHeader(res) {
   return String(res.headers['access-control-allow-headers'] || '');
+}
+
+/**
+ * Read the expiry of a JWT WITHOUT verifying it.
+ *
+ * The runner never validates the signature -- the API does that. This only
+ * reads the `exp` claim so that a credential which was already expired when
+ * the request went out is reported as a skip ("this row was never actually
+ * tested") instead of a contract failure ("the API answered wrongly").
+ *
+ * That distinction is the difference between an operator re-minting a
+ * short-lived Clerk session token and an operator going to debug a healthy
+ * API. A Clerk session token lives for 60 seconds by default, and the
+ * operator copies it out of the browser before running this command.
+ *
+ * Returns the expiry in milliseconds, or `null` when the token is not a
+ * readable JWT (an opaque machine credential, for example).
+ */
+export function jwtExpiryMs(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length < 2) return null;
+  let payload;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=');
+    payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!payload || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    return null;
+  }
+  return payload.exp * 1000;
 }
 
 /**
@@ -433,16 +475,49 @@ export function httpRequest(baseUrl, { method, path, headers, timeoutMs }) {
 export async function runMatrix(options, requestImpl = httpRequest) {
   const rows = buildRows(options);
   const results = [];
+  const warnings = [];
+  const startedAt = Date.now();
+
+  // A credential that was already expired when the request went out did not
+  // test the API at all, so its row is SKIPPED with a reason -- never a
+  // failure. Reading `exp` does not verify the token (the API does that); it
+  // only tells us whether the credential could still have been valid.
+  const expiry = new Map();
+  for (const key of Object.keys(CREDENTIAL_ENV)) {
+    const expMs = jwtExpiryMs(options[key]);
+    if (expMs === null) continue;
+    expiry.set(key, expMs);
+    if (expMs <= startedAt) {
+      warnings.push({
+        credential: CREDENTIAL_ENV[key],
+        expiresAt: new Date(expMs).toISOString(),
+        note: 'the supplied credential was already expired when the run started; rows that need it are skipped, not failed',
+      });
+    }
+  }
 
   for (const row of rows) {
-    const credential = row.requires ? options[row.requires] : undefined;
-    if (row.requires && !credential) {
+    const key = row.requires;
+    const credential = key ? options[key] : undefined;
+    if (key && !credential) {
       results.push({
         id: row.id,
         ac: row.ac,
         status: 'skipped',
         expectation: row.expectation,
-        detail: `no credential supplied (${CREDENTIAL_ENV[row.requires]})`,
+        detail: `no credential supplied (${CREDENTIAL_ENV[key]})`,
+      });
+      continue;
+    }
+    const expMs = key ? expiry.get(key) : undefined;
+    const sentAt = Date.now();
+    if (expMs !== undefined && expMs <= sentAt) {
+      results.push({
+        id: row.id,
+        ac: row.ac,
+        status: 'skipped',
+        expectation: row.expectation,
+        detail: `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested`,
       });
       continue;
     }
@@ -452,13 +527,21 @@ export async function runMatrix(options, requestImpl = httpRequest) {
         timeoutMs: options.timeoutMs,
       });
       const verdict = row.check(res);
+      const answeredAt = Date.now();
+      // A credential that expired WHILE the request was in flight may still
+      // be the reason for a 401, so say so rather than asserting the API is
+      // wrong. It stays a failure -- the row was genuinely tested -- but the
+      // detail carries the ambiguity instead of hiding it.
+      const expiredInFlight = expMs !== undefined && expMs <= answeredAt && !verdict.pass;
       results.push({
         id: row.id,
         ac: row.ac,
         status: verdict.pass ? 'pass' : 'fail',
         expectation: row.expectation,
         httpStatus: res.status,
-        detail: verdict.detail,
+        detail: expiredInFlight
+          ? `${verdict.detail} (the ${CREDENTIAL_ENV[key]} credential expired during this request; a 401 here may be expiry rather than a contract violation)`
+          : verdict.detail,
       });
     } catch (err) {
       results.push({
@@ -471,13 +554,24 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     }
   }
 
+  const finishedAt = Date.now();
+  for (const [key, expMs] of expiry) {
+    if (expMs > startedAt && expMs <= finishedAt) {
+      warnings.push({
+        credential: CREDENTIAL_ENV[key],
+        expiresAt: new Date(expMs).toISOString(),
+        note: 'the supplied credential expired during the run; rows after that point are not evidence',
+      });
+    }
+  }
+
   const summary = {
     total: results.length,
     pass: results.filter((r) => r.status === 'pass').length,
     fail: results.filter((r) => r.status === 'fail').length,
     skipped: results.filter((r) => r.status === 'skipped').length,
   };
-  return { results, summary };
+  return { results, summary, warnings };
 }
 
 export function parseArgs(argv) {
@@ -532,6 +626,10 @@ export function usage() {
     `  ${CREDENTIAL_ENV.bearer}            allow-listed Clerk JWT`,
     `  ${CREDENTIAL_ENV.forbiddenBearer}   valid Clerk JWT, subject not allow-listed`,
     `  ${CREDENTIAL_ENV.serviceBearer}     scheduler service bearer`,
+    '',
+    'A credential that was already expired when the request went out skips its',
+    'row (skipped, never a failure). A Clerk session token is short-lived --',
+    'mint it immediately before the run.',
   ].join('\n');
 }
 
@@ -557,7 +655,7 @@ async function main(argv) {
     serviceBearer: process.env[CREDENTIAL_ENV.serviceBearer],
   };
 
-  const { results, summary } = await runMatrix({
+  const { results, summary, warnings } = await runMatrix({
     apiBase: options.apiBase,
     shellOrigin: options.shellOrigin,
     foreignOrigin: options.foreignOrigin,
@@ -573,6 +671,7 @@ async function main(argv) {
     note: 'Credentials are never recorded in this file.',
     rows: results,
     manualBrowserRows: MANUAL_BROWSER_ROWS,
+    credentialWarnings: warnings,
     summary,
   };
 
@@ -587,6 +686,11 @@ async function main(argv) {
   console.log(
     `${MANUAL_BROWSER_ROWS.length} browser rows are manual -- record them in the evidence file or the task comment.`,
   );
+  for (const warning of warnings) {
+    console.log(
+      `WARN  ${warning.credential} expires at ${warning.expiresAt} -- ${warning.note}`,
+    );
+  }
 
   if (options.out) {
     await mkdir(dirname(options.out), { recursive: true });
