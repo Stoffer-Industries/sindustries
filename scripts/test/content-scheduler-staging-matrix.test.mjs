@@ -22,9 +22,14 @@ import {
   buildEvidence,
   runMatrix,
   parseArgs,
+  validateOptions,
+  probePlatform,
+  probePlatformOnce,
   jwtExpiryMs,
   exitCodeFor,
   MANUAL_BROWSER_ROWS,
+  MIN_PLATFORM_POLL_INTERVAL_MS,
+  DEFAULT_PLATFORM_MAX_ATTEMPTS,
 } from '../ops/content-scheduler-staging-matrix.mjs';
 
 const SHELL_ORIGIN = 'https://mission-control.staging.example';
@@ -746,4 +751,147 @@ test('the documented default waits for the platform it wakes', () => {
   ]);
   assert.equal(explicit.platformWaitMs, 1500);
   assert.equal(explicit.platformPollIntervalMs, 250);
+});
+
+// ---------------------------------------------------------------------------
+// The wait has TWO bounds (PR #1241, slice 15 -- Quinn review 11 §4).
+//
+// The window alone is not a budget: a 1ms poll interval against the
+// shipped 60s window asks the platform ~60,000 times while it is still
+// booting, and the evidence file then carries a six-digit `attempts`
+// number that reads like a fact about the PLATFORM rather than a fact
+// about the CLIENT's configuration.
+//
+// So the wait also has an attempt budget, the poll interval has a floor,
+// and the window is a real wall-clock budget: a probe request may not
+// outlive it, so the wait is at most the window (not the window plus one
+// more request timeout). Both bounds fail CLOSED -- a platform that is
+// still not ready when the wait ends is `healthy: false`, the rows are
+// skipped and the run exits 3, never a pass.
+// ---------------------------------------------------------------------------
+
+test('the poll interval has a floor, and the attempt cap is the client-side bound', () => {
+  const base = {
+    apiBase: 'https://api.example',
+    shellOrigin: SHELL_ORIGIN,
+    timeoutMs: 5000,
+    platformWaitMs: 60000,
+    platformMaxAttempts: DEFAULT_PLATFORM_MAX_ATTEMPTS,
+  };
+  assert.equal(
+    validateOptions({ ...base, platformPollIntervalMs: 1 }),
+    `--platform-poll-interval-ms must be at least ${MIN_PLATFORM_POLL_INTERVAL_MS}ms`,
+    'a readiness wait must not turn into a load test against a booting machine',
+  );
+  assert.equal(
+    validateOptions({ ...base, platformPollIntervalMs: MIN_PLATFORM_POLL_INTERVAL_MS }),
+    null,
+    'the floor itself is accepted',
+  );
+  assert.equal(
+    validateOptions({ ...base, platformPollIntervalMs: 2000 }),
+    null,
+    'the shipped default is accepted',
+  );
+  assert.equal(
+    validateOptions({ ...base, platformPollIntervalMs: 2000, platformMaxAttempts: 0 }),
+    '--platform-max-attempts must be a positive integer',
+  );
+  assert.equal(
+    validateOptions({ ...base, platformPollIntervalMs: 2000, platformMaxAttempts: 1.5 }),
+    '--platform-max-attempts must be a positive integer',
+  );
+});
+
+test('the wait stops at the attempt cap, and says which bound ended it', async () => {
+  await withServer({ platformUp: false }, async (server) => {
+    const { summary, platformObservation } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        platformWaitMs: 60000,
+        platformPollIntervalMs: 5,
+        platformMaxAttempts: 3,
+      }),
+    );
+    assert.equal(platformObservation.attempts, 3, 'the client asked exactly three times');
+    assert.equal(platformObservation.waitEndedBy, 'attempt-cap');
+    assert.equal(platformObservation.attemptCap, 3);
+    assert.equal(platformObservation.healthy, false);
+    assert.ok(
+      platformObservation.detail.includes('attempt cap (3)'),
+      `the detail must name the bound that ended the wait: ${platformObservation.detail}`,
+    );
+    assert.equal(summary.fail, 0, 'a platform that never woke up is not a contract violation');
+    assert.equal(summary.complete, false);
+    assert.equal(exitCodeFor(summary), 3);
+  });
+});
+
+test('the evidence file carries the attempt cap and the bound that ended the wait', async () => {
+  await withServer({}, async (server) => {
+    const options = matrixOptions(server.apiBase);
+    const { results, summary, warnings, platformObservation } = await runMatrix(options);
+    const evidence = buildEvidence({ options, results, summary, warnings, platformObservation });
+    assert.equal(
+      evidence.platformObservation.attemptCap,
+      DEFAULT_PLATFORM_MAX_ATTEMPTS,
+      'the cap is in the evidence, so a large attempts count reads as client behaviour',
+    );
+    assert.equal(evidence.platformObservation.waitEndedBy, 'ready');
+  });
+});
+
+test('the after-failure observation stays a single request, with no cap and no wait', async () => {
+  const requestImpl = async () => ({ status: 502, json: {} });
+  const observation = await probePlatformOnce(
+    { apiBase: 'http://example.invalid', timeoutMs: 10000 },
+    requestImpl,
+  );
+  assert.equal(observation.attempts, 1);
+  assert.equal(observation.waitedMs, 0);
+  assert.equal(observation.attemptCap, null);
+  assert.equal(observation.waitEndedBy, 'single-request');
+});
+
+test('a probe request cannot outlive the wait window', async () => {
+  const seenTimeouts = [];
+  const requestImpl = async (_apiBase, request) => {
+    seenTimeouts.push(request.timeoutMs);
+    return { status: 502, json: {} };
+  };
+  const observation = await probePlatform(
+    {
+      apiBase: 'http://example.invalid',
+      timeoutMs: 10000,
+      platformWaitMs: 60,
+      platformPollIntervalMs: 5,
+      platformMaxAttempts: DEFAULT_PLATFORM_MAX_ATTEMPTS,
+    },
+    requestImpl,
+    async (ms) => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    },
+  );
+  assert.equal(observation.healthy, false);
+  assert.equal(observation.waitEndedBy, 'window');
+  assert.ok(seenTimeouts.length >= 2, 'the probe asked more than once');
+  for (const timeoutMs of seenTimeouts) {
+    assert.ok(
+      timeoutMs <= 60,
+      `a probe request may not outlive the window: ${timeoutMs}ms against a 60ms window`,
+    );
+  }
+});
+
+test('the CLI reads the attempt cap, and its default is documented', () => {
+  const options = parseArgs(['--api-base', 'https://api.example', '--shell-origin', SHELL_ORIGIN]);
+  assert.equal(options.platformMaxAttempts, DEFAULT_PLATFORM_MAX_ATTEMPTS);
+  const explicit = parseArgs([
+    '--api-base',
+    'https://api.example',
+    '--shell-origin',
+    SHELL_ORIGIN,
+    '--platform-max-attempts',
+    '12',
+  ]);
+  assert.equal(explicit.platformMaxAttempts, 12);
 });
