@@ -1642,7 +1642,11 @@ describe('the global npmrc file', () => {
     const builtin = npmrcFile('builtin.npmrc', 'prefix = /opt/npm-prefix\n');
     const paths = defaultNpmrcPaths(
       {},
-      { home: '/home/somebody', builtinConfigPath: builtin },
+      {
+        home: join(dir, 'empty-home'),
+        projectNpmrcPath: join(dir, 'no-project.npmrc'),
+        builtinConfigPath: builtin,
+      },
     );
     assert.equal(paths.length, 3);
     assert.equal(paths[2], '/opt/npm-prefix/etc/npmrc');
@@ -1655,7 +1659,14 @@ describe('the global npmrc file', () => {
     // versioned directory the node executable happens to live in.
     const builtin = npmrcFile('builtin-prefix.npmrc', 'prefix = /opt/homebrew\n');
     assert.equal(
-      npmGlobalPrefix({}, { builtinConfigPath: builtin }),
+      npmGlobalPrefix(
+        {},
+        {
+          home: join(dir, 'empty-home'),
+          projectNpmrcPath: join(dir, 'no-project.npmrc'),
+          builtinConfigPath: builtin,
+        },
+      ),
       '/opt/homebrew',
     );
   });
@@ -1665,14 +1676,22 @@ describe('the global npmrc file', () => {
     assert.equal(
       npmGlobalPrefix(
         { npm_config_prefix: '/opt/from-env' },
-        { builtinConfigPath: builtin },
+        {
+          home: join(dir, 'empty-home'),
+          projectNpmrcPath: join(dir, 'no-project.npmrc'),
+          builtinConfigPath: builtin,
+        },
       ),
       '/opt/from-env',
     );
     assert.equal(
       npmGlobalPrefix(
         { NPM_CONFIG_PREFIX: '/opt/from-upper' },
-        { builtinConfigPath: builtin },
+        {
+          home: join(dir, 'empty-home'),
+          projectNpmrcPath: join(dir, 'no-project.npmrc'),
+          builtinConfigPath: builtin,
+        },
       ),
       '/opt/from-upper',
     );
@@ -1682,7 +1701,15 @@ describe('the global npmrc file', () => {
     // Nothing names a prefix and npm's builtin file is not there: npm
     // falls back to the executable's directory's parent.
     assert.equal(
-      npmGlobalPrefix({}, { path: '', execPath: '/opt/node/bin/node' }),
+      npmGlobalPrefix(
+        {},
+        {
+          home: join(dir, 'empty-home'),
+          projectNpmrcPath: join(dir, 'no-project.npmrc'),
+          path: '',
+          execPath: '/opt/node/bin/node',
+        },
+      ),
       '/opt/node',
     );
   });
@@ -1703,7 +1730,14 @@ describe('the global npmrc file', () => {
       join(root, 'npmrc'),
     );
     assert.equal(
-      npmGlobalPrefix({}, { builtinConfigPath: join(root, 'npmrc') }),
+      npmGlobalPrefix(
+        {},
+        {
+          home: join(dir, 'empty-home'),
+          projectNpmrcPath: join(dir, 'no-project.npmrc'),
+          builtinConfigPath: join(root, 'npmrc'),
+        },
+      ),
       '/opt/fake-prefix',
     );
   });
@@ -1749,5 +1783,157 @@ describe('the global npmrc file', () => {
       if (previous === undefined) delete process.env.npm_config_prefix;
       else process.env.npm_config_prefix = previous;
     }
+  });
+});
+
+/**
+ * The prefix the npmrc files name.
+ *
+ * npm's global config file is `<prefix>/etc/npmrc`, so the prefix decides
+ * WHERE that file is -- and npm reads the prefix from the user's
+ * `.npmrc` as well as from the environment. Quinn review 22 found the
+ * gap: the derivation resolved the prefix from the environment and npm's
+ * builtin file only, so on a machine whose user's `.npmrc` names a prefix
+ * (`npm config set prefix <dir>` writes exactly that key) the derivation
+ * named the builtin prefix's global file while npm read the one the
+ * user's `.npmrc` points at -- the same false-negative direction as
+ * review 21, one tier deeper.
+ *
+ * Measured on npm 11.20.0:
+ *
+ *   - no env, no user `.npmrc`  -> `/opt/homebrew` (npm's builtin file)
+ *   - user `.npmrc` names one   -> that prefix, and `npm config get
+ *                                  globalconfig` answered
+ *                                  `<that prefix>/etc/npmrc`
+ *   - env AND user `.npmrc`     -> the environment's
+ *   - project `.npmrc` names one -> that prefix (npm logs "prefix cannot
+ *                                  be changed from project config" and
+ *                                  then uses it anyway), and the
+ *                                  environment beats it
+ */
+describe('the prefix the npmrc files name', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-prefix-'));
+  const noProject = join(dir, 'no-project.npmrc');
+
+  function npmrcFile(name, content) {
+    const path = join(dir, name);
+    writeFileSync(path, content, 'utf8');
+    return path;
+  }
+
+  function homeWith(name, content) {
+    const home = join(dir, name);
+    mkdirSync(home, { recursive: true });
+    if (content !== null) {
+      writeFileSync(join(home, '.npmrc'), content, 'utf8');
+    }
+    return home;
+  }
+
+  it('reads the prefix the USER .npmrc names', () => {
+    const home = homeWith('home-user', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-user.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        {},
+        { home, projectNpmrcPath: noProject, builtinConfigPath: builtin },
+      ),
+      '/opt/user-prefix',
+    );
+  });
+
+  it('MOVES the global file to the prefix the user .npmrc names', () => {
+    // npm's global config file IS `<prefix>/etc/npmrc`, so a prefix in
+    // the user's `.npmrc` moves it -- measured, `npm config get
+    // globalconfig` answered `<user prefix>/etc/npmrc`.
+    const home = homeWith('home-move', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-move.npmrc', 'prefix = /opt/builtin\n');
+    const paths = defaultNpmrcPaths(
+      { HOME: home },
+      { home, projectNpmrcPath: noProject, builtinConfigPath: builtin },
+    );
+    assert.equal(paths[1], join(home, '.npmrc'));
+    assert.equal(paths[2], '/opt/user-prefix/etc/npmrc');
+  });
+
+  it('prefers the ENVIRONMENT over the user .npmrc', () => {
+    const home = homeWith('home-env', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-env.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        { npm_config_prefix: '/opt/from-env' },
+        { home, projectNpmrcPath: noProject, builtinConfigPath: builtin },
+      ),
+      '/opt/from-env',
+    );
+  });
+
+  it('prefers the PROJECT .npmrc over the user .npmrc', () => {
+    // npm reads the project's config file before the user's, and for
+    // `prefix` it uses it -- npm logs "config prefix cannot be changed
+    // from project config" and then reads the global file under THAT
+    // prefix anyway (measured: `workspaces=true` in that prefix's
+    // `etc/npmrc` ran the script in BOTH workspaces).
+    const project = npmrcFile('project-tier.npmrc', 'prefix = /opt/project-prefix\n');
+    const home = homeWith('home-project', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-project.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        {},
+        { home, projectNpmrcPath: project, builtinConfigPath: builtin },
+      ),
+      '/opt/project-prefix',
+    );
+  });
+
+  it('prefers the ENVIRONMENT over the project .npmrc', () => {
+    const project = npmrcFile('project-env.npmrc', 'prefix = /opt/project-prefix\n');
+    const home = homeWith('home-project-env', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-project-env.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        { NPM_CONFIG_PREFIX: '/opt/from-env' },
+        { home, projectNpmrcPath: project, builtinConfigPath: builtin },
+      ),
+      '/opt/from-env',
+    );
+  });
+
+  it('covers a child the global file runs in every workspace when the USER .npmrc names the prefix', () => {
+    // Quinn review 22's counter-example, as a test: the user's `.npmrc`
+    // names a prefix, so npm's global file moves to that prefix. A chain
+    // that keeps naming the builtin prefix's file reads a file npm does
+    // not -- and the child npm runs in EVERY workspace is read as one
+    // that runs nowhere.
+    const prefix = join(dir, 'user-prefix');
+    mkdirSync(join(prefix, 'etc'), { recursive: true });
+    writeFileSync(join(prefix, 'etc', 'npmrc'), 'workspaces=true\n', 'utf8');
+    const home = homeWith('home-counter', `prefix = ${prefix}\n`);
+
+    const child = {
+      name: 'user-prefix-plural',
+      command: ['npm', 'run', 'start'],
+      defaults: { HOME: home },
+    };
+
+    // The child's chain names the global file npm reads.
+    const chain = defaultNpmrcPaths(
+      { HOME: home },
+      { home, projectNpmrcPath: noProject },
+    );
+    assert.equal(chain[2], join(prefix, 'etc', 'npmrc'));
+    assert.equal(
+      chain.includes(join(prefix, 'etc', 'npmrc')),
+      true,
+      'the chain names the global file npm reads',
+    );
+
+    // And the child npm runs in every workspace is covered in every
+    // workspace.
+    assert.equal(childRunsInEveryWorkspace(child, {}), true);
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [child],
+    );
   });
 });

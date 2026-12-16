@@ -1044,6 +1044,51 @@ export function npmBuiltinConfigPath(options = {}) {
 }
 
 /**
+ * The USER `.npmrc` file -- `$HOME/.npmrc`.
+ *
+ * npm reads the user's config file after the project's and before the
+ * global one, and a `prefix` in it MOVES the global file: npm's global
+ * config file is `<prefix>/etc/npmrc`, so the prefix decides where that
+ * file lives. Measured on npm 11.20.0: with `$HOME/.npmrc` naming
+ * `prefix = /tmp/qpP`, `npm config get prefix` answered `/tmp/qpP` and
+ * `npm config get globalconfig` answered `/tmp/qpP/etc/npmrc`.
+ *
+ * The tier is ordinary, not exotic: `npm config set prefix <dir>` writes
+ * exactly this key into exactly this file.
+ *
+ * @param {object} [env]     the environment npm would see (the CHILD's
+ *   effective environment, not the supervisor's)
+ * @param {object} [options] `{ home }` -- an explicit home directory, so
+ *   the rule can be pinned by a test instead of by whatever happens to sit
+ *   in a home directory
+ * @returns {string|null} the path, or null when there is no home
+ */
+function userNpmrcPath(env = process.env, options = {}) {
+  const home = options.home ?? env?.HOME ?? env?.USERPROFILE ?? homedir();
+  return home ? resolve(home, '.npmrc') : null;
+}
+
+/**
+ * The PROJECT `.npmrc` file -- the app directory's own `.npmrc`.
+ *
+ * npm reads the project's config file FIRST, and for `prefix` it is a
+ * tier npm actually uses: npm logs "config prefix cannot be changed from
+ * project config" and then reads the global file under THAT prefix
+ * anyway. Measured on npm 11.20.0: with the project's `.npmrc` naming
+ * `prefix = /tmp/qpP`, the global file `/tmp/qpP/etc/npmrc` WAS read --
+ * `workspaces=true` in it ran the script in BOTH workspaces of a
+ * two-workspace project, while the same file was not read at all when
+ * nothing named that prefix. The message is a log, not a rejection.
+ *
+ * @param {object} [options] `{ projectNpmrcPath }` -- an explicit project
+ *   file, so the rule can be pinned by a test
+ * @returns {string} the path
+ */
+function projectNpmrcPath(options = {}) {
+  return options.projectNpmrcPath ?? resolve(REPO_ROOT, '.npmrc');
+}
+
+/**
  * The prefix npm would use for a child.
  *
  * npm's global config file lives at `<prefix>/etc/npmrc`, and npm reads
@@ -1052,23 +1097,45 @@ export function npmBuiltinConfigPath(options = {}) {
  * SHORTER chain than npm does, and a child that the global file runs in
  * every workspace is read as one that runs nowhere (Quinn review 21).
  *
- * npm's prefix, in npm's own order of precedence:
+ * npm's prefix, in npm's own order of precedence -- measured on npm
+ * 11.20.0, and read out of npm's own config loader:
  *
  *   1. the ENVIRONMENT -- `npm_config_prefix` / `NPM_CONFIG_PREFIX`;
- *   2. npm's BUILTIN config file, which is where a node installation names
+ *   2. the PROJECT `.npmrc` -- npm reads it after the environment and
+ *      BEFORE the user's (measured: with the environment naming one
+ *      prefix and the project's `.npmrc` naming another, the
+ *      environment's prefix won);
+ *   3. the USER `.npmrc` -- `$HOME/.npmrc` (measured: `npm config get
+ *      prefix` answered the prefix this file names, and `npm config get
+ *      globalconfig` answered `<that prefix>/etc/npmrc`, so a prefix here
+ *      MOVES the global file);
+ *   4. npm's BUILTIN config file, which is where a node installation names
  *      its prefix (measured: `prefix = /opt/homebrew` on this host);
- *   3. otherwise the prefix the node installation lives in -- the
+ *   5. otherwise the prefix the node installation lives in -- the
  *      executable's directory's parent, which is what npm falls back to
  *      when nothing names a prefix.
  *
+ * The USER tier was the gap Quinn review 22 found: without it the
+ * derivation names the builtin prefix's global file while npm reads the
+ * one the user's `.npmrc` points at -- the same false-negative direction
+ * as review 21, one tier deeper.
+ *
  * @param {object} [env]     the environment npm would see (the CHILD's
  *   effective environment, not the supervisor's)
- * @param {object} [options] `{ builtinConfigPath, path, execPath }`
+ * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
+ *   path, execPath }`
  * @returns {string} the prefix
  */
 export function npmGlobalPrefix(env = process.env, options = {}) {
   const named = env?.npm_config_prefix ?? env?.NPM_CONFIG_PREFIX;
   if (named) return resolve(named);
+  const projectPrefix = npmrcEntries(projectNpmrcPath(options)).get('prefix');
+  if (projectPrefix) return resolve(projectPrefix);
+  const userFile = userNpmrcPath(env, options);
+  const userPrefix = userFile
+    ? npmrcEntries(userFile).get('prefix')
+    : undefined;
+  if (userPrefix) return resolve(userPrefix);
   const builtin = options.builtinConfigPath ?? npmBuiltinConfigPath(options);
   const builtinPrefix = builtin
     ? npmrcEntries(builtin).get('prefix')
@@ -1095,6 +1162,12 @@ export function npmGlobalPrefix(env = process.env, options = {}) {
  * file runs in every workspace is read as one that runs nowhere
  * (Quinn review 21).
  *
+ * WHERE the global file lives follows the prefix, and the prefix is
+ * resolved from the user's `.npmrc` as well as from the environment
+ * (measured: `npm config get globalconfig` answered
+ * `<user prefix>/etc/npmrc` when the user's `.npmrc` named a prefix), so
+ * the global file in the chain is the one npm reads (Quinn review 22).
+ *
  * The prefix is resolved from the CHILD's effective environment, not the
  * supervisor's: the chain is built from the environment the child is
  * spawned with, so the supervisor's own environment cannot decide it
@@ -1105,13 +1178,15 @@ export function npmGlobalPrefix(env = process.env, options = {}) {
  * in it is `prefix`). It IS read, for the prefix it names.
  *
  * @param {object} [env]     the environment npm would see (the CHILD's)
- * @param {object} [options] `{ home, builtinConfigPath, path, execPath }`
+ * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
+ *   path, execPath }`
  * @returns {string[]} the chain, nearest first
  */
 export function defaultNpmrcPaths(env = process.env, options = {}) {
-  const paths = [resolve(REPO_ROOT, '.npmrc')];
-  const home = options.home ?? env?.HOME ?? env?.USERPROFILE ?? homedir();
-  if (home) paths.push(resolve(home, '.npmrc'));
+  const paths = [
+    projectNpmrcPath(options),
+    userNpmrcPath(env, options),
+  ].filter(Boolean);
   paths.push(resolve(npmGlobalPrefix(env, options), 'etc', 'npmrc'));
   return paths;
 }
