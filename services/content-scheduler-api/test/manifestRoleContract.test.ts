@@ -53,7 +53,7 @@ import {
   CONTENT_SCHEDULER_CONFIG_MODULE,
   CONTENT_SCHEDULER_WORKSPACE,
   buildChildEnv,
-  commandWorkspaces,
+  childrenRunningInWorkspace,
 } from '../../../infra/cloud/platform/platform-services.mjs';
 
 /**
@@ -96,11 +96,20 @@ const WORKER_CHILD = LOADER_CHILDREN.find(
  * the child did not run in the workspace it names -- the same hole one
  * level up. The derivation now asks whether ANY of the workspaces the
  * command names is the one this test cares about.
+ *
+ * Slice 17 (Ash pass 166 findings (a) and (c), finding 4): the derivation
+ * now LIVES IN THE SHIPPED MODULE (`childrenRunningInWorkspace`), because
+ * a rule kept inside this test is a rule nothing pins -- reverting it to
+ * the slice-10 element-match left the whole shipped suite green. It is
+ * also no longer argv-only and path-only: npm takes a SELECTOR (the
+ * package name as well as the directory path), and npm also reads the
+ * selector from the ENVIRONMENT when argv names no workspace. Both were
+ * measured against npm.
  */
-const WORKSPACE_CHILDREN = CHILDREN.filter((child) =>
-  commandWorkspaces(child.command).some((workspace) =>
-    workspace.includes(CONTENT_SCHEDULER_WORKSPACE),
-  ),
+const WORKSPACE_CHILDREN = childrenRunningInWorkspace(
+  CHILDREN,
+  CONTENT_SCHEDULER_WORKSPACE,
+  platformParentEnv(),
 );
 
 /**
