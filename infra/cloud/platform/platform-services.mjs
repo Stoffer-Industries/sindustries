@@ -127,9 +127,22 @@ export const ROUTER_STATUS_PATH = '/__status';
  * contract test derives both the SET of covered children and the module it
  * loads from the manifest, instead of naming either of them by hand
  * (PR #1241 slice 9, Quinn review 6).
+ *
+ * The workspace is exported alongside it, and the module path is composed
+ * from the workspace, so the two cannot drift apart: a child that runs in
+ * this workspace and the loader it loads are named by the same constant
+ * (PR #1241 slice 10, Quinn review 7).
+ */
+export const CONTENT_SCHEDULER_WORKSPACE = 'services/content-scheduler-api';
+
+/**
+ * The configuration module the content-scheduler children load.
+ *
+ * Composed from the workspace so the marker and the workspace it names can
+ * never disagree.
  */
 export const CONTENT_SCHEDULER_CONFIG_MODULE =
-  'services/content-scheduler-api/src/config/env.ts';
+  `${CONTENT_SCHEDULER_WORKSPACE}/src/config/env.ts`;
 
 export const CHILDREN = [
   {
