@@ -5,8 +5,18 @@
 // the two Mission Control dev modes. All methods throw on non-2xx with the
 // parsed error body attached.
 //
+// Browser identity: the Content Scheduler API accepts a Clerk session bearer
+// token (the shared Sindustries identity) or a scheduler service bearer.
+// The browser no longer relies on a cross-subdomain cookie — `credentials:
+// 'include'` is gone and every request carries `Authorization: Bearer
+// <Clerk session JWT>` obtained through the existing in-memory
+// `getAccessToken()` seam. A token-acquisition failure performs no fetch.
+//
 // Task: 115e8d89-be43-4b81-9e0e-9ab422810f5f
 // Tech design: docs/specs/content-scheduler-tab-tech-design.md
+// Tech design: docs/specs/content-scheduler-clerk-auth-tech-design.md
+
+import { getAccessToken } from './auth/token.js';
 
 const DEFAULT_API_BASE_BY_PORT = {
   '5173': 'http://localhost:4000/api/v1',
@@ -24,13 +34,16 @@ export function contentSchedulerApiBaseUrl() {
 }
 
 async function request(path, { method = 'GET', body, actor } = {}) {
+  // A fresh token per request: the Clerk session token is short-lived and
+  // is never cached, stored, or persisted by the app.
+  const token = await getAccessToken();
   const res = await fetch(`${contentSchedulerApiBaseUrl()}${path}`, {
     method,
     headers: {
       'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
       ...(actor ? { 'x-actor': actor } : {})
     },
-    credentials: 'include',
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
   let parsed = null;

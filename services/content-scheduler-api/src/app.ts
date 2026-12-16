@@ -13,7 +13,7 @@ import {
 } from './routes/contentSchedulerJobs.ts';
 import { processAutoPostJob } from './workers/autoPostWorker.ts';
 import { createRateLimit } from './middleware/rateLimit.ts';
-import { methodGate, requireAuthenticatedUser } from './middleware/requireAuth.ts';
+import { requireAuthenticatedUser } from './middleware/requireAuth.ts';
 import { healthRouter } from './routes/health.ts';
 import { sendError } from './lib/http.ts';
 
@@ -77,7 +77,9 @@ export function createApp() {
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      // Browser credentials are bearer tokens, not cookies: the scheduler
+      // never reads a cross-subdomain app cookie, so credentialed CORS is
+      // not part of this contract (docs/specs/content-scheduler-clerk-auth-tech-design.md).
       res.setHeader(
         'Access-Control-Allow-Methods',
         'GET, POST, PATCH, DELETE, OPTIONS',
@@ -129,9 +131,9 @@ export function createApp() {
   //
   // The response carries ONLY the caller's own identity: the actor name
   // and the middleware's own `kind` discriminator ('service' for a Bearer
-  // service credential, 'browser_session' for a cookie session). It never
-  // returns token material, the configured credential list, other actors'
-  // names, approval types, or digests/hashes.
+  // service credential, 'clerk_session' for a verified Clerk browser
+  // session). It never returns token material, the configured credential
+  // list, other actors' names, approval types, or digests/hashes.
   app.get('/api/v1/auth/principal', requireAuthenticatedUser, (req, res) => {
     const user = req.user;
     if (!user) {
@@ -159,28 +161,27 @@ export function createApp() {
   // that 401s the CTO-Craft import path in production.
   app.use('/api/v1', contentSchedulerServiceRouter);
 
-  // Gate every mutation (POST/PATCH/DELETE) under
-  // /api/v1/content-scheduler/items* and /api/v1/content-scheduler/reorder
-  // on either an authenticated browser session (tasks_api_session cookie)
-  // or a Bearer service credential
+  // Gate the browser-facing Content Scheduler surface on either a verified
+  // Clerk session bearer token or a scheduler service bearer credential
   // (CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS).
   //
-  // The gate is method-scoped via methodGate(): `app.use(path, mw)` fires
-  // the middleware on EVERY method under that path prefix, which would
-  // 401 the public GETs the tech design keeps open. methodGate(WRITE_METHODS, ...)
-  // restricts the middleware to mutation methods so the GET surface
-  // (/items, /items/:id, /today-status, /health) stays public per the
-  // Phase-1 Auth matrix in
-  // docs/specs/content-scheduler-auth-tech-design.md (task bd755ad4 / W36 A1).
-  const WRITE_METHODS = new Set(['POST', 'PATCH', 'DELETE']);
-  app.use(
-    '/api/v1/content-scheduler/items',
-    methodGate(WRITE_METHODS, requireAuthenticatedUser)
-  );
-  app.use(
-    '/api/v1/content-scheduler/reorder',
-    methodGate(WRITE_METHODS, requireAuthenticatedUser)
-  );
+  // Reads are gated as well as writes: the Phase-1 "public GET" matrix from
+  // docs/specs/content-scheduler-auth-tech-design.md (task bd755ad4 / W36 A1)
+  // is superseded by docs/specs/content-scheduler-clerk-auth-tech-design.md,
+  // which requires that an unauthenticated visitor cannot VIEW scheduler data
+  // (AC1) and that a verified-but-unauthorized Clerk subject gets 403
+  // AUTH_FORBIDDEN (AC3). The gate runs before any route handler and before
+  // Prisma, so an unauthenticated request never reaches the database.
+  //
+  // The worker/import routes are mounted ABOVE this gate on purpose: they own
+  // their own machine credentials (`x-actor-secret`, `x-content-ingest-secret`)
+  // and must not be shadowed by the browser gate.
+  app.use('/api/v1/content-scheduler/items', requireAuthenticatedUser);
+  app.use('/api/v1/content-scheduler/reorder', requireAuthenticatedUser);
+  app.use('/api/v1/content-scheduler/today-status', requireAuthenticatedUser);
+  // Auto-post diagnostics and reconciliation expose scheduler item data and
+  // queue state; they are no longer public.
+  app.use('/api/v1/content-scheduler/auto-post', requireAuthenticatedUser);
 
   app.use('/api/v1', healthRouter);
   app.use('/api/v1', contentSchedulerRouter);

@@ -223,6 +223,7 @@ specimen mount.
 ## Data Sources
 
 - **Tasks API** at `http://localhost:4001/api/v1/tasks` (port-overridable).
+- **Content Scheduler API** at `http://localhost:4003/api/v1` (port-overridable). Browser requests carry the shared Sindustries Clerk session as `Authorization: Bearer <session JWT>` obtained from the existing in-memory `getAccessToken()` seam; no cookie is sent (`credentials: 'include'` was removed with the Clerk cutover). A token that cannot be acquired means no request is made. The scheduler API answers `401 AUTH_REQUIRED` when no valid credential is presented and `403 AUTH_FORBIDDEN` when a verified Clerk subject is not on the scheduler allowlist — a signed-in Mission Control user can still be refused by the scheduler.
 - **No new backend, no new analytics warehouse.** All metrics are computed
   client-side from the tasks API response.
 - **Cross-origin theme broadcast.** The shell and the Tasks app run on

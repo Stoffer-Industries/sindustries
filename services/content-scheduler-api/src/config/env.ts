@@ -47,6 +47,32 @@ const envSchema = z.object({
     .string()
     .optional(),
 
+  // Content Scheduler — Clerk session verification for the browser surface.
+  //
+  // The scheduler reuses the shared Sindustries Clerk application and user
+  // pool (same identity as Mission Control and the Tasks app); it never
+  // creates a second application, user pool, or sign-up flow. Email is
+  // display metadata and is never an authorization key — the allowlist is
+  // keyed by the immutable Clerk `sub`.
+  //
+  // CLERK_JWT_KEY is preferred because it verifies the session token
+  // offline; CLERK_SECRET_KEY is the fallback that fetches JWKS.
+  CLERK_JWT_KEY: z.string().min(1).optional(),
+  CLERK_SECRET_KEY: z.string().min(1).optional(),
+  CONTENT_SCHEDULER_API_CLERK_ISSUER: z.string().url().optional(),
+  // JSON array of { clerkUserId, actor }.
+  CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS: z.string().default('[]'),
+  // Comma-separated EXACT origins (no wildcards, no paths).
+  CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES: z
+    .string()
+    .default('')
+    .transform((raw) =>
+      raw
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+    ),
+
   // Content Scheduler — X (Twitter) publishing.
   X_CLIENT: z.enum(['fake', 'real']).default('fake'),
   X_API_KEY: z.string().min(1).optional(),
@@ -84,6 +110,125 @@ const envSchema = z.object({
   OTEL_ENVIRONMENT: z.string().optional(),
   OTEL_SDK_DISABLED: z.string().optional(),
 }).superRefine((cfg, ctx) => {
+  // Clerk subject allowlist: a JSON array of { clerkUserId, actor } with
+  // non-blank strings and no duplicate subjects. Validated here so a
+  // malformed allowlist fails process boot, not the first browser request.
+  let authorizedUsers: unknown = [];
+  let authorizedUserCount = 0;
+  try {
+    authorizedUsers = JSON.parse(cfg.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS);
+  } catch {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS'],
+      message:
+        'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS must be valid JSON'
+    });
+  }
+  if (Array.isArray(authorizedUsers)) {
+    authorizedUserCount = authorizedUsers.length;
+    const seen = new Set<string>();
+    authorizedUsers.forEach((value, index) => {
+      const row = value as { clerkUserId?: unknown; actor?: unknown };
+      if (
+        typeof row?.clerkUserId !== 'string' ||
+        !row.clerkUserId.trim() ||
+        typeof row?.actor !== 'string' ||
+        !row.actor.trim()
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS'],
+          message: `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS[${index}] must contain non-blank clerkUserId and actor strings`
+        });
+        return;
+      }
+      if (seen.has(row.clerkUserId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS'],
+          message: `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS contains duplicate clerkUserId ${row.clerkUserId}`
+        });
+      }
+      seen.add(row.clerkUserId);
+    });
+  } else if (authorizedUsers !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS'],
+      message: 'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS must be a JSON array'
+    });
+  }
+
+  // Authorized parties must be EXACT origins — no wildcard, no path, no
+  // trailing slash. A wildcard would silently widen the browser boundary.
+  cfg.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES.forEach((origin, index) => {
+    try {
+      const url = new URL(origin);
+      if (
+        origin.includes('*') ||
+        url.origin !== origin ||
+        !['http:', 'https:'].includes(url.protocol)
+      ) {
+        throw new Error('not an exact origin');
+      }
+    } catch {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES'],
+        message: `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES[${index}] must be an exact HTTP(S) origin`
+      });
+    }
+  });
+
+  // Production fails closed: without verification material, an issuer, an
+  // exact party list, or a subject mapping, the scheduler cannot authorize a
+  // browser request and must not start.
+  if (cfg.NODE_ENV === 'production') {
+    if (!cfg.CLERK_JWT_KEY && !cfg.CLERK_SECRET_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CLERK_JWT_KEY'],
+        message:
+          'CLERK_JWT_KEY or CLERK_SECRET_KEY is required in production'
+      });
+    }
+    if (!cfg.CONTENT_SCHEDULER_API_CLERK_ISSUER) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CONTENT_SCHEDULER_API_CLERK_ISSUER'],
+        message: 'CONTENT_SCHEDULER_API_CLERK_ISSUER is required in production'
+      });
+    }
+    if (cfg.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES'],
+        message:
+          'at least one authorized party is required in production'
+      });
+    }
+    if (
+      cfg.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES.some(
+        (origin) => !origin.startsWith('https://')
+      )
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES'],
+        message: 'production authorized parties must use HTTPS'
+      });
+    }
+    if (authorizedUserCount === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS'],
+        message:
+          'at least one authorized Clerk subject is required in production'
+      });
+    }
+  }
+
   if (cfg.X_CLIENT === 'real') {
     for (const key of ['X_API_KEY', 'X_API_SECRET', 'X_ACCESS_TOKEN', 'X_ACCESS_TOKEN_SECRET'] as const) {
       if (!cfg[key]) {
