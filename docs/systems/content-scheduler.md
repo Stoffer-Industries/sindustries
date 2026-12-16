@@ -125,7 +125,13 @@ Mission Control surfaces the new drafts through the existing Content Scheduler l
 
 ## API surface
 
-All routes are mounted under `/api/v1` from `services/content-scheduler-api/src/app.ts`. Mutation routes require a valid shared Tasks session cookie or `Authorization: Bearer <service credential>`. Automated callers use a token represented in `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS`; the authenticated identity is authoritative for actor attribution.
+All routes are mounted under `/api/v1` from `services/content-scheduler-api/src/app.ts`.
+
+Browser-facing routes (the scheduler reads and mutations under `/content-scheduler/items*`, `/content-scheduler/reorder`, `/content-scheduler/today-status`, and `/content-scheduler/auto-post/**`) require a bearer credential: either a Clerk session JWT issued by the shared Sindustries Clerk application, or a scheduler service credential from `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS`. The authenticated identity is authoritative for actor attribution — `x-actor` never selects an actor. A missing, malformed, expired, wrong-issuer, or wrong-party credential is `401 AUTH_REQUIRED`; a valid Clerk token for a subject outside `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS` is `403 AUTH_FORBIDDEN`. Both are answered before any route handler or Prisma query runs.
+
+The legacy `tasks_api_session` cookie path (cookie parsing plus the cross-schema `tasks_api."ApprovalSession"` read) was removed with the Clerk cutover: the browser credential for this service is a bearer token, never a cookie. Machine callers are unaffected — they keep their own route-specific secrets (`x-actor-secret` for the publish worker, `x-content-ingest-secret` for the CTO Craft import), and those routes are mounted before the browser gate so the gate can never shadow them.
+
+Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` (task `7f3ba2e1`).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -268,6 +274,11 @@ The auto-post flow is a delayed-job trigger that fires **once** at each item's `
 - `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` — OAuth 1.0a credentials for X. Missing one returns `null` from `getXClient()`.
 - `CONTENT_SCHEDULER_JOB_ADAPTER` — `in-process` (default) or `bullmq`. The API entrypoint must install the matching adapter at boot.
 - `CONTENT_SCHEDULER_REDIS_URL` / `REDIS_URL` — Redis connection string. Used by the (not-yet-wired) BullMQ adapter.
+- `CLERK_JWT_KEY` (preferred — offline verification) or `CLERK_SECRET_KEY` — Clerk session verification material for the browser surface.
+- `CONTENT_SCHEDULER_API_CLERK_ISSUER` — the exact Clerk issuer for this environment. A token from any other issuer is rejected.
+- `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS` — JSON array of `{ "clerkUserId": "user_...", "actor": "..." }`. The allowlist is keyed by the immutable Clerk `sub`; email is never an authorization key.
+- `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES` — comma-separated EXACT origins (no wildcards, no paths) allowed to present a Clerk session token.
+- In production all of the above are required: the service fails to boot rather than start with an un-authorizable browser surface.
 
 ---
 

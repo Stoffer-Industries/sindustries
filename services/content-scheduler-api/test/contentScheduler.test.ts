@@ -796,50 +796,45 @@ describe('contentScheduler routes', () => {
   });
 });
 
-// --- Public-GET regression guards (audit 2026-W36 A1, pr-deep-review) ---
+// --- Browser-GET gate guards (task 7f3ba2e1, Clerk cutover) ---
 //
-// `app.use('/api/v1/content-scheduler/items', requireAuthenticatedUser)`
-// gates every method at that path prefix — including GETs. That broke the
-// Phase-1 GETs-stay-public contract in docs/specs/content-scheduler-auth-tech-design.md
-// §"Auth matrix (Phase-1)". The fix wraps requireAuthenticatedUser in
-// methodGate(WRITE_METHODS, ...) so only POST/PATCH/DELETE go through
-// auth, while GETs skip the gate and remain public.
+// The Phase-1 "GETs stay public" matrix in
+// docs/specs/content-scheduler-auth-tech-design.md §"Auth matrix (Phase-1)"
+// is superseded by docs/specs/content-scheduler-clerk-auth-tech-design.md:
+// an unauthenticated visitor must not be able to VIEW scheduler data (AC1),
+// and the failure must happen before any Prisma read (AC6).
 //
-// These tests assert the GETs return 200 without any Authorization header
-// (or session cookie). Without them, every CI run shaped like the existing
-// `authedRequest(app)` suite would stay green even if the gate regressed
-// to bare app.use(...) — the auto-reactivate marker audit 2026-W35 T1.2
-// called out.
-describe('public GET routes stay reachable without auth (methodGate scope guard)', () => {
-  it('GET /api/v1/content-scheduler/items returns 200 without Authorization header', async () => {
+// These tests assert the READ surface is gated — the opposite contract to
+// the retired methodGate(WRITE_METHODS, ...) scope guard.
+describe('browser GET routes are gated by the Clerk-or-service boundary', () => {
+  it('GET /api/v1/content-scheduler/items returns 401 without Authorization header', async () => {
     prismaMock.contentSchedulerItem.findMany.mockResolvedValue([]);
     const app = createApp();
     const res = await request(app).get('/api/v1/content-scheduler/items');
-    expect(res.status).toBe(200);
-    expect(res.body.data).toEqual([]);
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('AUTH_REQUIRED');
+    expect(prismaMock.contentSchedulerItem.findMany).not.toHaveBeenCalled();
   });
 
-  it('GET /api/v1/content-scheduler/items/:id returns 200 without Authorization header when the route exists (Phase-1 auth matrix)', async () => {
-    // GET /items/:id is part of the Phase-1 public GET contract even
-    // though the current implementation only mounts PATCH/POST
-    // sub-routes. We assert that no auth middleware sits in the path
-    // by hitting the *fallback 404 handler* — its response confirms
-    // requireAuthenticatedUser did not fire first (which would have
-    // returned 401 instead of 404).
+  it('GET /api/v1/content-scheduler/items/:id is gated before the 404 fallback', async () => {
+    // GET /items/:id is not mounted (only PATCH/POST sub-routes), so the
+    // fallback 404 handler answers. The gate still fires first — which is
+    // the point: the request is refused before it can reach a handler.
     const app = createApp();
     const res = await request(app).get(
       '/api/v1/content-scheduler/items/11111111-1111-1111-1111-111111111111'
     );
-    expect(res.status).toBe(404);
-    expect(res.body.error).toBe('NotFound');
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('AUTH_REQUIRED');
   });
 
-  it('GET /api/v1/content-scheduler/today-status returns 200 without Authorization header', async () => {
+  it('GET /api/v1/content-scheduler/today-status returns 401 without Authorization header', async () => {
     prismaMock.contentSchedulerItem.findMany.mockResolvedValue([]);
     const app = createApp();
     const res = await request(app).get('/api/v1/content-scheduler/today-status');
-    expect(res.status).toBe(200);
-    expect(res.body.data.cap).toBe(3);
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('AUTH_REQUIRED');
+    expect(prismaMock.contentSchedulerItem.findMany).not.toHaveBeenCalled();
   });
 });
 

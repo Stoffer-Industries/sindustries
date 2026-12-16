@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { getAccessTokenMock } = vi.hoisted(() => ({ getAccessTokenMock: vi.fn() }));
+vi.mock('./auth/token.js', () => ({ getAccessToken: getAccessTokenMock }));
+
 import {
   createItem,
   updateItem,
@@ -7,6 +11,8 @@ import {
   publishItem,
   removeItem,
   reorderItems,
+  listItems,
+  getTodayStatus,
   contentSchedulerApiBaseUrl
 } from './contentSchedulerApi.js';
 
@@ -59,55 +65,83 @@ describe('contentSchedulerApiBaseUrl', () => {
 });
 
 // The Content Scheduler API runs on a different port than Mission Control —
-// a cross-origin request. Without credentials: 'include' the session cookie
-// set by the Tasks app's login() is never sent, so every mutation (including
-// the drag-to-reschedule "move tweet" flow) 401s.
-describe('contentSchedulerApi mutations send the browser session cookie', () => {
+// a cross-origin request. The browser credential is now a Clerk session
+// bearer token (the shared Sindustries identity), not a cookie: every
+// request carries `Authorization: Bearer <token>` and no cookie is sent.
+describe('contentSchedulerApi requests carry the Clerk session bearer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete import.meta.env.VITE_CONTENT_SCHEDULER_API_BASE_URL;
+    getAccessTokenMock.mockResolvedValue('clerk-session-jwt');
   });
 
   it('createItem', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await createItem({ body: 'hi', source: 'manual', scheduledFor: '2026-08-20T00:00:00Z' });
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('updateItem (drag-to-reschedule)', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await updateItem(1, { scheduledFor: '2026-08-21T00:00:00Z' });
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('approveItem', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await approveItem(1, 'Tom');
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('unapproveItem', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await unapproveItem(1, 'Tom');
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('publishItem', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await publishItem(1, 'Tom');
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('removeItem', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse({ id: 1 }));
     await removeItem(1, 'Tom');
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
   });
 
   it('reorderItems', async () => {
     mockFetch.mockResolvedValueOnce(mockResponse(null));
     await reorderItems([1, 2, 3], 'Tom');
-    expect(mockFetch.mock.calls[0][1].credentials).toBe('include');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
+  });
+
+  it('gates the READ surface with the same bearer', async () => {
+    mockFetch.mockResolvedValueOnce(mockResponse([]));
+    await listItems('scheduled');
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
+  });
+
+  it('gates today-status with the same bearer', async () => {
+    mockFetch.mockResolvedValueOnce(mockResponse({}));
+    await getTodayStatus();
+    expect(mockFetch.mock.calls[0][1].headers.authorization).toBe('Bearer clerk-session-jwt');
+    expect(mockFetch.mock.calls[0][1].credentials).toBeUndefined();
+  });
+
+  it('performs no fetch when the token cannot be acquired', async () => {
+    getAccessTokenMock.mockRejectedValue(new Error('Authentication is not ready'));
+    await expect(listItems('scheduled')).rejects.toThrow('Authentication is not ready');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
@@ -119,6 +153,7 @@ describe('createItem thread payload (task 1016cbff PR B)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete import.meta.env.VITE_CONTENT_SCHEDULER_API_BASE_URL;
+    getAccessTokenMock.mockResolvedValue('clerk-session-jwt');
   });
 
   it('sends `parts` (not `body`) when kind=thread', async () => {
