@@ -882,6 +882,70 @@ test('a probe request cannot outlive the wait window', async () => {
   }
 });
 
+// The operator-facing detail line must name the bound that ACTUALLY ended
+// the wait. When the attempt cap ends it, the window was never covered,
+// so naming the window there asserts a bound the wait never reached
+// (PR #1241 review 12: the string said 60000ms, the wait covered 1.9s).
+// The detail IS the operator's headline (`PLATFORM DOWN <detail>`), so it
+// has to be true, not merely informative.
+// ---------------------------------------------------------------------------
+
+test('when the attempt cap ends the wait, the detail names the attempt budget', async () => {
+  const requestImpl = async () => ({ status: 502, json: {} });
+  const observation = await probePlatform(
+    {
+      apiBase: 'http://example.invalid',
+      timeoutMs: 10000,
+      platformWaitMs: 60000,
+      platformPollIntervalMs: 100,
+      platformMaxAttempts: 20,
+    },
+    requestImpl,
+    async () => {}, // no sleep: the cap binds long before the window
+  );
+  assert.equal(observation.waitEndedBy, 'attempt-cap');
+  assert.equal(observation.attempts, 20);
+  assert.equal(observation.healthy, false);
+  assert.ok(
+    !observation.detail.includes('within 60000ms'),
+    `the detail must not claim a window the wait never covered: ${observation.detail}`,
+  );
+  assert.ok(
+    observation.detail.includes('it did not become ready in 20 attempt(s)'),
+    `the detail must name the attempt budget: ${observation.detail}`,
+  );
+  assert.ok(
+    observation.detail.includes('the attempt cap (20) was reached'),
+    `the detail must name the bound that ended the wait: ${observation.detail}`,
+  );
+});
+
+test('when the window ends the wait, the detail still names the window', async () => {
+  const requestImpl = async () => ({ status: 502, json: {} });
+  const observation = await probePlatform(
+    {
+      apiBase: 'http://example.invalid',
+      timeoutMs: 10000,
+      platformWaitMs: 60,
+      platformPollIntervalMs: 5,
+      platformMaxAttempts: DEFAULT_PLATFORM_MAX_ATTEMPTS,
+    },
+    requestImpl,
+    async (ms) => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    },
+  );
+  assert.equal(observation.waitEndedBy, 'window');
+  assert.ok(
+    observation.detail.includes('within 60ms'),
+    `the window bound is the one that ended the wait, so the detail names it: ${observation.detail}`,
+  );
+  assert.ok(
+    !observation.detail.includes('attempt cap'),
+    `the attempt cap did not end this wait, so the detail does not claim it: ${observation.detail}`,
+  );
+});
+
 test('the CLI reads the attempt cap, and its default is documented', () => {
   const options = parseArgs(['--api-base', 'https://api.example', '--shell-origin', SHELL_ORIGIN]);
   assert.equal(options.platformMaxAttempts, DEFAULT_PLATFORM_MAX_ATTEMPTS);
