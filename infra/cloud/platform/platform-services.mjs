@@ -193,6 +193,14 @@ export const CHILDREN = [
       // BullMQ is the production adapter; `in-process` would not survive a
       // restart. Matches the existing content-scheduler-api fly.toml [env].
       CONTENT_SCHEDULER_JOB_ADAPTER: 'bullmq',
+      // Both children of this workspace DECLARE their role. The API is
+      // strict by declaration, not by absence: buildChildEnv copies the
+      // app-level environment into every child before the child's own
+      // defaults, so an app-level CONTENT_SCHEDULER_PROCESS_ROLE=worker
+      // would otherwise reach this child and exempt the API from the
+      // browser-auth requirement it exists to enforce (PR #1241 slice 8,
+      // Quinn review 5).
+      CONTENT_SCHEDULER_PROCESS_ROLE: 'api',
     },
     envMap: {
       DATABASE_URL: 'PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL',
@@ -306,6 +314,11 @@ export const MIGRATION_STEPS = [
  */
 export const RESERVED_CHILD_VARIABLES = new Set([
   'PORT',
+  // The process role is DECLARED per child (in `defaults`), never inherited
+  // from the app environment. A child that forgets to declare its role must
+  // fail at boot, and an app-level role must never exempt a child that did
+  // not ask for the exemption.
+  'CONTENT_SCHEDULER_PROCESS_ROLE',
   ...new Set(CHILDREN.flatMap((child) => Object.keys(child.envMap ?? {}))),
 ]);
 

@@ -356,7 +356,7 @@ describe('buildChildEnv', () => {
     );
   });
 
-  it('marks the auto-post worker as the worker role and leaves the API strict', () => {
+  it('declares a role for both scheduler children — the worker is exempt, the API is strict', () => {
     const worker = CHILDREN.find((c) => c.name === 'auto-post-worker');
     const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
 
@@ -371,13 +371,66 @@ describe('buildChildEnv', () => {
       'worker',
     );
 
-    // The API keeps the strict default. The exemption is opt-in, so a child
-    // that does not declare the role still refuses to start without
-    // verification material.
-    assert.equal(scheduler.defaults.CONTENT_SCHEDULER_PROCESS_ROLE, undefined);
+    // The API declares 'api' explicitly (Quinn review 5). It used to be
+    // strict by ABSENCE -- it relied on the loader's default -- and
+    // buildChildEnv copies the app-level environment into every child
+    // before the child's own defaults, so an app-level
+    // CONTENT_SCHEDULER_PROCESS_ROLE=worker would have reached this child
+    // and exempted the API from the requirement it exists to enforce.
+    assert.equal(scheduler.defaults.CONTENT_SCHEDULER_PROCESS_ROLE, 'api');
     assert.equal(
       buildChildEnv(scheduler, fullParentEnv()).CONTENT_SCHEDULER_PROCESS_ROLE,
-      undefined,
+      'api',
+    );
+  });
+
+  it('never lets an app-level role reach a child', () => {
+    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+    const worker = CHILDREN.find((c) => c.name === 'auto-post-worker');
+
+    // The role is declared per child and is never inherited from the app
+    // environment, so an app-level value can neither exempt the API nor
+    // relax the worker.
+    const parentEnv = { ...fullParentEnv(), CONTENT_SCHEDULER_PROCESS_ROLE: 'worker' };
+    assert.equal(
+      buildChildEnv(scheduler, parentEnv).CONTENT_SCHEDULER_PROCESS_ROLE,
+      'api',
+    );
+    assert.equal(
+      buildChildEnv(worker, parentEnv).CONTENT_SCHEDULER_PROCESS_ROLE,
+      'worker',
+    );
+  });
+
+  it('gives the worker none of the API browser-auth variables', () => {
+    const worker = CHILDREN.find((c) => c.name === 'auto-post-worker');
+    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+
+    // The worker authenticates with the machine credential. Handing it a
+    // Clerk instance key would be privilege without function, so the
+    // mapping must not carry one -- and the API's mapping must carry all
+    // four, or the scheduler refuses to boot in production.
+    const workerEnv = buildChildEnv(worker, fullParentEnv());
+    for (const name of [
+      'CLERK_JWT_KEY',
+      'CLERK_SECRET_KEY',
+      'CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
+      'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
+    ]) {
+      assert.equal(workerEnv[name], undefined, `${name} must not reach the worker`);
+    }
+
+    const apiEnv = buildChildEnv(scheduler, fullParentEnv());
+    assert.equal(apiEnv.CLERK_SECRET_KEY, 'sk_test_fixture');
+    assert.equal(apiEnv.CONTENT_SCHEDULER_API_CLERK_ISSUER, 'https://clerk.example.test');
+    assert.equal(
+      apiEnv.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS,
+      '[{"clerkUserId":"user_test","actor":"Tom"}]',
+    );
+    assert.equal(
+      apiEnv.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES,
+      'https://mission-control.staging.sindustries.co.nz',
     );
   });
 
