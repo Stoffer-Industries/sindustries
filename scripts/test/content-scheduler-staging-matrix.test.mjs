@@ -43,6 +43,9 @@ import {
 
 const SHELL_ORIGIN = 'https://mission-control.staging.example';
 const FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
+// The scheduler API's liveness surface. The probe answers it WITHOUT a
+// credential, exactly as the deployed API does.
+const HEALTH_PATH = '/api/v1/content-scheduler/auto-post/health';
 
 // The runner's own CLI, for the pins that are about what the operator SEES
 // on the command line (and about what it does NOT write).
@@ -102,6 +105,11 @@ function startServer(overrides = {}) {
     },
     delayMs: overrides.delayMs ?? 0,
     delayForAuthorization: overrides.delayForAuthorization ?? null,
+    // The API rows are slow but the liveness probe answers at once --
+    // the shape of a warm platform whose rows take time. `apiDelayMs`
+    // delays the API rows only; `delayMs` delays everything, the probe
+    // included.
+    apiDelayMs: overrides.apiDelayMs ?? 0,
     acceptBearer: overrides.acceptBearer ?? null,
     platformUp: overrides.platformUp ?? true,
     // The platform is WAKING UP: it answers 502 for the first N liveness
@@ -159,10 +167,13 @@ function startServer(overrides = {}) {
           res.end(JSON.stringify(body));
         };
         const delayed =
-          state.delayMs &&
+          (req.url === HEALTH_PATH ? state.delayMs : state.apiDelayMs || state.delayMs) &&
           (!state.delayForAuthorization || state.delayForAuthorization === auth);
         if (delayed) {
-          setTimeout(finish, state.delayMs);
+          setTimeout(
+            finish,
+            req.url === HEALTH_PATH ? state.delayMs : state.apiDelayMs || state.delayMs,
+          );
           return;
         }
         finish();
@@ -171,7 +182,7 @@ function startServer(overrides = {}) {
       // The liveness surface answers WITHOUT a credential, exactly as the
       // deployed API does. `platformUp: false` emulates the platform being
       // stopped -- which is what the deploy's cleanup leaves behind.
-      if (req.url === '/api/v1/content-scheduler/auto-post/health') {
+      if (req.url === HEALTH_PATH) {
         if (state.dieAfterProbe) state.probeAnswered = true;
         state.healthProbes += 1;
         if (!state.platformUp) {
@@ -967,6 +978,100 @@ test('a row skipped because the platform wait spent the credential says so, and 
     assert.match(row.detail, /the platform wait spent it/);
     assert.match(row.detail, /Mint the credential after the platform answers/);
   });
+});
+
+// ---------------------------------------------------------------------------
+// The skip reason names WHICH of the three things happened (PR #1241,
+// slice 20 -- Quinn review 16, finding 1).
+//
+// The note and the runbook said three: already expired when the run
+// started, spent by the platform wait, or expired between rows. The code
+// had TWO, and the else-branch covered the first AND the third -- so a
+// credential that died WHILE THE ROWS WERE RUNNING was reported with the
+// "already expired when the run started" sentence and the advice "mint it
+// right before the run", which is exactly what the operator had just
+// done. The advice does not converge, so the runner must say which of the
+// three happened -- in a DIFFERENT SENTENCE, not only a different
+// timestamp.
+test('a credential that dies between rows is not reported as one that was already expired', async () => {
+  // The platform answers at once and every API row takes 300 ms, so a
+  // credential that lives 250 ms past the start of the run is ALIVE when
+  // the run starts and DEAD by the time its row is sent. The wait did not
+  // spend it (the platform answered at once): it died BETWEEN rows.
+  await withServer({ apiDelayMs: 300 }, async (server) => {
+    const token = makeJwt({ exp: (Date.now() + 250) / 1000 });
+    const { results } = await runMatrix(matrixOptions(server.apiBase, { bearer: token }));
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.match(row.detail, /died between rows/);
+    assert.doesNotMatch(
+      row.detail,
+      /already expired when the run started/,
+      'a credential that died between rows is not one that was already expired',
+    );
+    assert.match(row.detail, /Mint it again and re-run/);
+    assert.doesNotMatch(
+      row.detail,
+      /Mint it right before the run/,
+      'the advice for a credential that died between rows must not be the advice the operator already followed',
+    );
+  });
+});
+
+test('a credential that was already expired when the run started says THAT, and not that it died between rows', async () => {
+  await withServer({ apiDelayMs: 300 }, async (server) => {
+    const token = makeJwt({ exp: (Date.now() - 250) / 1000 });
+    const { results } = await runMatrix(matrixOptions(server.apiBase, { bearer: token }));
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.match(row.detail, /already expired when the run started/);
+    assert.doesNotMatch(row.detail, /died between rows/);
+    assert.match(row.detail, /Mint it right before the run/);
+  });
+});
+
+test('the three skip reasons are three different sentences, not one sentence with three timestamps', async () => {
+  // Quinn's observation: strip the timestamp and the two sentences were
+  // byte-identical, so the runner could not tell the operator which of
+  // the two had happened -- and it told them to fix the one that was not
+  // broken. So the pin is on the DIFFERENCE, not on a phrase.
+  const details = {};
+  await withServer({ apiDelayMs: 300 }, async (server) => {
+    const already = makeJwt({ exp: (Date.now() - 250) / 1000 });
+    const a = await runMatrix(matrixOptions(server.apiBase, { bearer: already }));
+    details.already = rowResult(a.results, 'authorized_read_is_200').detail;
+    // Minted RIGHT BEFORE the run: a token minted before the previous
+    // run would be stale by the time this one starts, which is the
+    // already-expired case and not this one.
+    const between = makeJwt({ exp: (Date.now() + 250) / 1000 });
+    const b = await runMatrix(matrixOptions(server.apiBase, { bearer: between }));
+    details.between = rowResult(b.results, 'authorized_read_is_200').detail;
+  });
+  await withServer({ platformUp: false }, async (server) => {
+    const spent = makeJwt({ exp: (Date.now() + 2000) / 1000 });
+    const c = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: spent,
+        platformWaitMs: 2400,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    details.spent = rowResult(c.results, 'authorized_read_is_200').detail;
+  });
+
+  // Strip the timestamp (and the env var name that follows it): what is
+  // left is the sentence the operator actually reads.
+  const sentences = Object.fromEntries(
+    Object.entries(details).map(([k, v]) => [
+      k,
+      v.replace(/credential expired at [^;]+;/, 'credential expired at <time>;'),
+    ]),
+  );
+  assert.equal(
+    new Set(Object.values(sentences)).size,
+    3,
+    `the three reasons must be three different sentences: ${JSON.stringify(sentences, null, 2)}`,
+  );
 });
 
 test('--wake-only waits for the platform, runs no rows, and says which way it went', async () => {
