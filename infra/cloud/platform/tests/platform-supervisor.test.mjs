@@ -27,6 +27,7 @@ import {
   ROUTER,
   backoffDelay,
   buildChildEnv,
+  commandWorkspace,
   invalidRequiredSources,
   missingRequiredSources,
 } from '../platform-services.mjs';
@@ -320,6 +321,82 @@ describe('the nginx router render boundary', () => {
   it('refuses a value carrying nginx punctuation or whitespace', () => {
     assert.throws(() => assertSafeHostValue('a b', 'the app name'), /is not a plain hostname/);
     assert.throws(() => assertSafeHostValue('app;rm -rf /', 'the app name'), /is not a plain hostname/);
+  });
+});
+
+describe('commandWorkspace', () => {
+  it('reads the workspace when the flag and its value are separate elements', () => {
+    assert.equal(
+      commandWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--workspace',
+        'services/content-scheduler-api',
+      ]),
+      'services/content-scheduler-api',
+    );
+  });
+
+  it('reads the workspace when the flag and its value share one element', () => {
+    // npm accepts this spelling too. A detector that compares argv
+    // elements for equality misses it, and a child written this way is
+    // silently uncovered (PR #1241 slice 11, Quinn review 8).
+    assert.equal(
+      commandWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--workspace=services/content-scheduler-api',
+      ]),
+      'services/content-scheduler-api',
+    );
+  });
+
+  it('reads the short flag in both spellings', () => {
+    assert.equal(
+      commandWorkspace(['npm', 'run', 'start', '-w', 'services/tasks-api']),
+      'services/tasks-api',
+    );
+    assert.equal(
+      commandWorkspace(['npm', 'run', 'start', '-w=services/tasks-api']),
+      'services/tasks-api',
+    );
+  });
+
+  it('returns null when the command names no workspace', () => {
+    assert.equal(commandWorkspace(['nginx', '-c', '/tmp/nginx.conf']), null);
+    assert.equal(commandWorkspace(['npm', 'run', 'start']), null);
+  });
+
+  it('returns null for a command that is not an argv array', () => {
+    assert.equal(commandWorkspace(undefined), null);
+    assert.equal(commandWorkspace('npm run start'), null);
+  });
+
+  it('stops at the -- separator, which ends npm flags', () => {
+    // After `--` the argv belongs to the script, so npm never sees a
+    // workspace there.
+    assert.equal(
+      commandWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--',
+        '--workspace',
+        'services/content-scheduler-api',
+      ]),
+      null,
+    );
+  });
+
+  it('reads a workspace for every child in the manifest', () => {
+    for (const child of CHILDREN) {
+      assert.ok(
+        commandWorkspace(child.command),
+        `${child.name} must name a workspace`,
+      );
+    }
   });
 });
 
