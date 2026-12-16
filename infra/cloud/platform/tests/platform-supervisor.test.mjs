@@ -97,6 +97,11 @@ function fullParentEnv() {
     PLATFORM_TASKS_API_CLERK_AUTHORIZED_PARTIES: 'https://tasks.staging.sindustries.co.nz',
     PLATFORM_CONTENT_SCHEDULER_API_REDIS_URL: 'redis://scheduler:6379',
     PLATFORM_AUTO_POST_WORKER_REDIS_URL: 'redis://worker:6379',
+    // Content Scheduler browser authentication (task 7f3ba2e1 slice 3).
+    PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY: 'sk_test_fixture',
+    PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER: 'https://clerk.example.test',
+    PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS: '[{"clerkUserId":"user_test","actor":"Tom"}]',
+    PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES: 'https://mission-control.staging.sindustries.co.nz',
   };
   return env;
 }
@@ -331,6 +336,37 @@ describe('buildChildEnv', () => {
       env.CORS_ALLOWED_ORIGINS,
       'https://tasks.staging.sindustries.co.nz',
     );
+  });
+
+  it('maps the scheduler Clerk contract onto the service’s own variable names', () => {
+    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+    const env = buildChildEnv(scheduler, fullParentEnv());
+
+    // The service reads exactly these names; the app-level PLATFORM_* names
+    // exist only because Fly secrets are app-scoped (task 7f3ba2e1 slice 3).
+    assert.equal(env.CLERK_SECRET_KEY, 'sk_test_fixture');
+    assert.equal(env.CONTENT_SCHEDULER_API_CLERK_ISSUER, 'https://clerk.example.test');
+    assert.equal(
+      env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS,
+      '[{"clerkUserId":"user_test","actor":"Tom"}]',
+    );
+    assert.equal(
+      env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES,
+      'https://mission-control.staging.sindustries.co.nz',
+    );
+  });
+
+  it('refuses to start the scheduler without its Clerk contract', () => {
+    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+    const env = { ...fullParentEnv() };
+    delete env.PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES;
+
+    // The scheduler refuses to boot in production without an exact
+    // authorized-party list, so the supervisor refuses to start it either
+    // (services/content-scheduler-api/src/config/env.ts).
+    assert.deepEqual(missingRequiredSources(scheduler, env), [
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
+    ]);
   });
 
   it('gives each child its own database URL', () => {

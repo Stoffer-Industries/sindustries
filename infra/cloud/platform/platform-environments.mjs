@@ -115,6 +115,9 @@ export const PLATFORM_ENVIRONMENTS = {
       tasksClerkSecretKey: 'STAGING_TASKS_API_CLERK_SECRET_KEY',
       tasksClerkIssuer: 'STAGING_TASKS_API_CLERK_ISSUER',
       tasksClerkAuthorizedUsers: 'STAGING_TASKS_API_CLERK_AUTHORIZED_USERS',
+      contentSchedulerClerkSecretKey: 'STAGING_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+      contentSchedulerClerkIssuer: 'STAGING_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      contentSchedulerClerkAuthorizedUsers: 'STAGING_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
     },
     /** The public API base URLs of this environment. */
     apiBaseUrls: {
@@ -225,6 +228,9 @@ export const PLATFORM_ENVIRONMENTS = {
       'tasksClerkSecretKey',
       'tasksClerkIssuer',
       'tasksClerkAuthorizedUsers',
+      'contentSchedulerClerkSecretKey',
+      'contentSchedulerClerkIssuer',
+      'contentSchedulerClerkAuthorizedUsers',
     ],
   },
 
@@ -327,6 +333,9 @@ export const PLATFORM_ENVIRONMENTS = {
       tasksClerkSecretKey: 'PRODUCTION_TASKS_API_CLERK_SECRET_KEY',
       tasksClerkIssuer: 'PRODUCTION_TASKS_API_CLERK_ISSUER',
       tasksClerkAuthorizedUsers: 'PRODUCTION_TASKS_API_CLERK_AUTHORIZED_USERS',
+      contentSchedulerClerkSecretKey: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+      contentSchedulerClerkIssuer: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      contentSchedulerClerkAuthorizedUsers: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
     },
     apiBaseUrls: {
       tasksApi: 'https://tasks-api.sindustries.co.nz/api/v1',
@@ -506,6 +515,9 @@ export const PLATFORM_ENVIRONMENTS = {
       'tasksClerkSecretKey',
       'tasksClerkIssuer',
       'tasksClerkAuthorizedUsers',
+      'contentSchedulerClerkSecretKey',
+      'contentSchedulerClerkIssuer',
+      'contentSchedulerClerkAuthorizedUsers',
     ],
   },
 };
