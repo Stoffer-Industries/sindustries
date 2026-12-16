@@ -48,6 +48,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -527,7 +528,10 @@ export function selectorNamesWorkspace(selector, workspace) {
  * npm's selection, in npm's order of precedence: a `--workspace` flag in
  * argv OVERRIDES the environment's selector -- measured, with both set npm
  * runs the script in the FLAG's workspace only -- so the environment is
- * consulted only when argv names no workspace at all.
+ * consulted only when argv names no workspace at all. The same precedence
+ * holds for the npmrc chain: a flag beats the environment, and the
+ * environment beats an `.npmrc` (PR #1241 slice 23, Quinn review 14
+ * finding 3).
  *
  * The child's effective environment is the one npm would see: the app
  * environment inherited through `buildChildEnv`, plus the child's own
@@ -535,27 +539,190 @@ export function selectorNamesWorkspace(selector, workspace) {
  *
  * @param {object} child          a CHILDREN entry
  * @param {object} [parentEnv]    the app-level environment the child inherits
+ * @param {object} [options]       `{ npmrcPaths }` -- the npmrc chain to read
  * @returns {string[]} the workspace selectors that apply to the child
  */
-export function childWorkspaceSelectors(child, parentEnv = {}) {
+export function childWorkspaceSelectors(child, parentEnv = {}, options = {}) {
   const fromArgv = commandWorkspaces(child.command);
   if (fromArgv.length > 0) return fromArgv;
-  return environmentWorkspaces(buildChildEnv(child, parentEnv));
+  const fromEnv = environmentWorkspaces(buildChildEnv(child, parentEnv));
+  if (fromEnv.length > 0) return fromEnv;
+  return npmrcWorkspaces(options.npmrcPaths ?? defaultNpmrcPaths());
+}
+
+/**
+ * Does this command run in EVERY workspace?
+ *
+ * npm's `--workspaces` (plural) runs the script in every workspace of the
+ * project -- measured against npm 11.20.0: `npm run show --workspaces` ran
+ * the script in BOTH workspaces of a two-workspace project, while the
+ * singular `--workspace svc-a` ran it in one. A reader that only knows the
+ * singular flag therefore reads a child that runs in every workspace as a
+ * child that runs in NO workspace, and that child is silently uncovered --
+ * the same hole slice 11 closed, reached through the other spelling
+ * (PR #1241 slice 23, Quinn review 14 finding 4).
+ *
+ * The flag has no short form: npm's own definition of `workspaces` names
+ * no `short`, so `-ws` is not a spelling npm accepts.
+ *
+ * A singular selector NARROWS the plural one -- measured: with
+ * `--workspaces` AND `--workspace svc-a` npm ran the script in svc-a
+ * only, and the same held for an environment or an npmrc selector. So the
+ * plural flag only means "every workspace" when no singular selector
+ * names one.
+ *
+ * @param {unknown} command  a child's argv array
+ * @returns {boolean}
+ */
+export function commandSelectsEveryWorkspace(command) {
+  if (!Array.isArray(command)) return false;
+  for (const arg of command) {
+    if (typeof arg !== 'string') continue;
+    // `--` ends npm's flags; everything after it belongs to the script.
+    if (arg === '--') break;
+    if (arg === '--no-workspaces') return false;
+    if (arg === '--workspaces') return true;
+    if (arg.startsWith('--workspaces=')) {
+      return arg.slice('--workspaces='.length).trim() !== 'false';
+    }
+  }
+  return false;
+}
+
+/**
+ * Does this child run in EVERY workspace?
+ *
+ * The singular selector wins when one is named (measured), so the plural
+ * flag only widens the child when nothing else names a workspace.
+ *
+ * @param {object} child  a CHILDREN entry
+ * @returns {boolean}
+ */
+export function childRunsInEveryWorkspace(child) {
+  const command = child?.command;
+  if (commandWorkspaces(command).length > 0) return false;
+  return commandSelectsEveryWorkspace(command);
+}
+
+/**
+ * The `workspace` selector ONE npmrc file names, if any.
+ *
+ * npm reads `.npmrc` files with npm's own ini reader, and the rules that
+ * matter for a top-level `workspace` key are measured against that
+ * reader's source (npm's bundled `ini`):
+ *
+ *   - a line that is blank, or that starts with `#` or `;`, is a comment;
+ *   - a `[section]` header starts a section, and the keys after it belong
+ *     to that section -- so a `workspace` key under a section is NOT the
+ *     top-level `workspace` config, and the scan stops there;
+ *   - a key is the text before the first `=`, the value the text after it,
+ *     with surrounding whitespace and one pair of quotes removed;
+ *   - the same key twice keeps the LAST value.
+ *
+ * A file that cannot be read names nothing: npm would not read it either.
+ *
+ * @param {string} filePath  the path of one `.npmrc` file
+ * @returns {string|null} the selector, or null when the file names none
+ */
+export function npmrcWorkspaceSelector(filePath) {
+  let content;
+  try {
+    content = readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+  let selector = null;
+  for (const line of content.split(/[\r\n]+/g)) {
+    if (!line || /^\s*[;#]/.test(line) || /^\s*$/.test(line)) continue;
+    // A section header ends the top level; the keys after it belong to
+    // that section and are not the top-level `workspace` config.
+    if (/^\[[^\]]*\]\s*$/.test(line)) break;
+    const match = line.match(/^([^=]+)(=(.*))?$/i);
+    if (!match) continue;
+    if (match[1].trim() !== 'workspace') continue;
+    const raw = (match[3] ?? '').trim();
+    const value = raw
+      .replace(/^"(.*)"$/, '$1')
+      .replace(/^'(.*)'$/, '$1')
+      .trim();
+    // The last occurrence wins, exactly as npm's ini reader keeps the
+    // last value for a repeated key.
+    selector = value === '' ? null : value;
+  }
+  return selector;
+}
+
+/**
+ * The workspace selector the npmrc chain names.
+ *
+ * npm reads its config files in a fixed order -- the project's `.npmrc`
+ * first, then the user's, then the global one -- and the NEAREST file
+ * that names a `workspace` decides it, because the chain is one config
+ * key read from several files. The order is passed in as data rather than
+ * read from the machine, so the rule can be pinned by a test instead of
+ * by whatever happens to sit in a home directory.
+ *
+ * @param {string[]} paths  the npmrc files, nearest first
+ * @returns {string[]} the selector the chain names
+ */
+export function npmrcWorkspaces(paths) {
+  for (const path of paths ?? []) {
+    const selector = npmrcWorkspaceSelector(path);
+    if (selector) return [selector];
+  }
+  return [];
+}
+
+/**
+ * The npmrc chain npm would read for a child of the platform.
+ *
+ *   1. the PROJECT `.npmrc` -- the app directory the children run in
+ *      (`PLATFORM_APP_DIR`, `/app` in the image), which is where npm
+ *      looks for the project's own config;
+ *   2. the USER `.npmrc` -- `$HOME/.npmrc` (measured: with `HOME` pointed
+ *      at a directory holding `.npmrc`, npm selected the workspace that
+ *      file named);
+ *   3. the GLOBAL `.npmrc` -- `<npm prefix>/etc/npmrc`.
+ *
+ * npm's own builtin npmrc is not in the chain: it is npm's shipped file,
+ * not the project's, and it names no `workspace` (measured: the only key
+ * in it is `prefix`).
+ *
+ * @returns {string[]} the chain, nearest first
+ */
+export function defaultNpmrcPaths() {
+  const paths = [resolve(REPO_ROOT, '.npmrc')];
+  const home = homedir();
+  if (home) paths.push(resolve(home, '.npmrc'));
+  const prefix = process.env.npm_config_prefix ?? process.env.NPM_CONFIG_PREFIX;
+  if (prefix) paths.push(resolve(prefix, 'etc', 'npmrc'));
+  return paths;
 }
 
 /**
  * The children that run in a workspace.
  *
+ * A child that runs in EVERY workspace (npm's plural `--workspaces`) runs
+ * in this one too, so it is covered.
+ *
  * @param {object[]} children   the manifest's children
  * @param {string} workspace    the workspace directory to look for
  * @param {object} [parentEnv]  the app-level environment the children inherit
+ * @param {object} [options]    `{ npmrcPaths }` -- the npmrc chain to read
  * @returns {object[]} the children that run in that workspace
  */
-export function childrenRunningInWorkspace(children, workspace, parentEnv = {}) {
-  return (children ?? []).filter((child) =>
-    childWorkspaceSelectors(child, parentEnv).some((selector) =>
-      selectorNamesWorkspace(selector, workspace),
-    ),
+export function childrenRunningInWorkspace(
+  children,
+  workspace,
+  parentEnv = {},
+  options = {},
+) {
+  return (children ?? []).filter(
+    (child) =>
+      childRunsInEveryWorkspace(child) ||
+      childWorkspaceSelectors(child, parentEnv, options).some((selector) =>
+        selectorNamesWorkspace(selector, workspace),
+      ),
   );
 }
 

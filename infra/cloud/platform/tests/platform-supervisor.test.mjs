@@ -16,11 +16,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   CHILDREN,
@@ -29,12 +30,17 @@ import {
   ROUTER,
   backoffDelay,
   buildChildEnv,
+  childRunsInEveryWorkspace,
   childWorkspaceSelectors,
   childrenRunningInWorkspace,
+  commandSelectsEveryWorkspace,
   commandWorkspaces,
+  defaultNpmrcPaths,
   environmentWorkspaces,
   invalidRequiredSources,
   missingRequiredSources,
+  npmrcWorkspaceSelector,
+  npmrcWorkspaces,
   selectorNamesWorkspace,
   workspacePackageName,
 } from '../platform-services.mjs';
@@ -554,6 +560,253 @@ describe('childrenRunningInWorkspace', () => {
       found.map((child) => child.name).sort(),
       declared.map((child) => child.name).sort(),
     );
+  });
+});
+
+/**
+ * The two ways npm selects a workspace that the derivation did not read.
+ *
+ * npm takes the workspace a command runs in from four places: the
+ * singular `--workspace` flag, the `npm_config_workspace` environment
+ * variable, a `workspace=` key in an `.npmrc`, and the PLURAL
+ * `--workspaces` flag. The first two were read (slices 11 and 17); the
+ * other two were not (Quinn review 14, findings 3 and 4). Both miss in
+ * the dangerous direction: a child that DOES run in the content-scheduler
+ * workspace is read as one that does not, so it is not required to
+ * declare the loader.
+ *
+ * Every expectation below was measured against npm 11.20.0 in a scratch
+ * two-workspace project -- not remembered, and not read off npm's
+ * documentation.
+ */
+describe('the plural --workspaces flag and the npmrc chain', () => {
+  const npmrcDir = mkdtempSync(join(tmpdir(), 'npmrc-chain-'));
+
+  function npmrcFile(name, content) {
+    const path = join(npmrcDir, name);
+    writeFileSync(path, content, 'utf8');
+    return path;
+  }
+
+  it('covers a child that runs in EVERY workspace', () => {
+    // Measured: `npm run show --workspaces` ran the script in BOTH
+    // workspaces of a two-workspace project. A reader that knows only the
+    // singular flag reads this child as one that runs in NO workspace.
+    const child = {
+      name: 'plural',
+      command: ['npm', 'run', 'start', '--workspaces'],
+    };
+
+    assert.equal(childRunsInEveryWorkspace(child), true);
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [] },
+      ).map((found) => found.name),
+      ['plural'],
+    );
+  });
+
+  it('lets a singular selector narrow the plural flag', () => {
+    // Measured: with `--workspaces` AND `--workspace svc-a`, npm ran the
+    // script in svc-a only. So the plural flag widens a child only when
+    // nothing else names a workspace.
+    const child = {
+      name: 'both',
+      command: [
+        'npm',
+        'run',
+        'start',
+        '--workspaces',
+        '--workspace',
+        'services/tasks-api',
+      ],
+    };
+
+    assert.equal(childRunsInEveryWorkspace(child), false);
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [] },
+      ),
+      [],
+    );
+  });
+
+  it('does not read the plural flag after the -- separator', () => {
+    assert.equal(
+      commandSelectsEveryWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--',
+        '--workspaces',
+      ]),
+      false,
+    );
+  });
+
+  it('reads --no-workspaces as the flag being off', () => {
+    assert.equal(
+      commandSelectsEveryWorkspace(['npm', 'run', 'start', '--no-workspaces']),
+      false,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--workspaces=false',
+      ]),
+      false,
+    );
+  });
+
+  it('finds a child whose workspace is selected by an .npmrc', () => {
+    // Measured: with a project `.npmrc` holding `workspace=svc-b` and no
+    // flag and no environment variable, npm ran the script in svc-b.
+    const path = npmrcFile(
+      'project.npmrc',
+      `workspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+    const child = { name: 'npmrc', command: ['npm', 'run', 'start'] };
+
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [path] },
+      ).map((found) => found.name),
+      ['npmrc'],
+    );
+  });
+
+  it('reads the npmrc value the way npm reads it', () => {
+    // npm's ini reader trims the value and removes one pair of quotes.
+    const path = npmrcFile(
+      'spaced.npmrc',
+      `workspace = "${CONTENT_SCHEDULER_WORKSPACE}" \n`,
+    );
+    assert.deepEqual(npmrcWorkspaces([path]), [CONTENT_SCHEDULER_WORKSPACE]);
+  });
+
+  it('ignores a comment and a workspace key under a section', () => {
+    const commented = npmrcFile(
+      'commented.npmrc',
+      `# workspace=${CONTENT_SCHEDULER_WORKSPACE}\n; workspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+    assert.deepEqual(npmrcWorkspaces([commented]), []);
+
+    // A `[section]` header starts a section, and the keys under it are
+    // that section's -- not the top-level `workspace` config.
+    const sectioned = npmrcFile(
+      'sectioned.npmrc',
+      `[section]\nworkspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+    assert.deepEqual(npmrcWorkspaces([sectioned]), []);
+  });
+
+  it('keeps the LAST value for a repeated key', () => {
+    const path = npmrcFile(
+      'repeated.npmrc',
+      `workspace=services/tasks-api\nworkspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+    assert.deepEqual(npmrcWorkspaces([path]), [CONTENT_SCHEDULER_WORKSPACE]);
+  });
+
+  it('lets the NEAREST npmrc file win', () => {
+    // npm reads ONE config key from several files, nearest first.
+    const project = npmrcFile(
+      'nearest-project.npmrc',
+      `workspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+    const user = npmrcFile(
+      'nearest-user.npmrc',
+      'workspace=services/tasks-api\n',
+    );
+
+    assert.deepEqual(npmrcWorkspaces([project, user]), [
+      CONTENT_SCHEDULER_WORKSPACE,
+    ]);
+    assert.deepEqual(npmrcWorkspaces([user, project]), ['services/tasks-api']);
+  });
+
+  it('lets the environment and the flag beat the npmrc', () => {
+    // Measured precedence: flag > environment > npmrc.
+    const npmrc = npmrcFile(
+      'precedence.npmrc',
+      `workspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+
+    const viaEnv = {
+      name: 'via-env',
+      command: ['npm', 'run', 'start'],
+      defaults: { npm_config_workspace: 'services/tasks-api' },
+    };
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [viaEnv],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [npmrc] },
+      ),
+      [],
+    );
+
+    const viaFlag = {
+      name: 'via-flag',
+      command: [
+        'npm',
+        'run',
+        'start',
+        '--workspace',
+        'services/tasks-api',
+      ],
+    };
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [viaFlag],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [npmrc] },
+      ),
+      [],
+    );
+  });
+
+  it('names nothing for a file that cannot be read', () => {
+    assert.equal(
+      npmrcWorkspaceSelector(join(npmrcDir, 'does-not-exist.npmrc')),
+      null,
+    );
+  });
+
+  it('orders the default chain the way npm reads it', () => {
+    // project, then user, then global -- the order npm reads them in.
+    const paths = defaultNpmrcPaths();
+    assert.equal(
+      paths[0],
+      resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        '../../../..',
+        '.npmrc',
+      ),
+    );
+    assert.equal(paths[1], join(homedir(), '.npmrc'));
+
+    const previous = process.env.npm_config_prefix;
+    process.env.npm_config_prefix = '/opt/npm-prefix';
+    try {
+      assert.equal(defaultNpmrcPaths()[2], '/opt/npm-prefix/etc/npmrc');
+    } finally {
+      if (previous === undefined) delete process.env.npm_config_prefix;
+      else process.env.npm_config_prefix = previous;
+    }
   });
 });
 
