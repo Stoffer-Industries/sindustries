@@ -654,6 +654,33 @@ export async function probePlatformOnce(options, requestImpl = httpRequest) {
 }
 
 /**
+ * The platform's state, in the clause a skip reason ends with.
+ *
+ * TWO rules, both from PR #1241 review 17:
+ *
+ *  - A platform that NEVER answered is never described as awake. The
+ *    second arm of the skip branch used to say "the platform took 2401ms
+ *    to answer ... the platform is awake now" with no `healthy` check
+ *    anywhere in it -- so a run whose wait ended on the WINDOW, with the
+ *    platform still booting, told the operator a false belief about the
+ *    platform and sent them back into the same non-converging loop.
+ *  - "The platform is awake NOW" is a claim with a TIMESTAMP, not a
+ *    state, so the timestamp travels with the claim. The door
+ *    observation can be as old as the run's own latency, and the
+ *    platform stops its Machine when it goes idle. The transport-error
+ *    path in this same function already honours that: it re-observes
+ *    the platform and reports "the platform was observed again at
+ *    <observedAt>: answered / did not answer". The expiry path now does
+ *    the same.
+ */
+function platformNote(observation) {
+  const observed = `the platform was observed again at ${observation.observedAt}: ${observation.healthy ? 'answered' : 'did not answer'}`;
+  return observation.healthy
+    ? `${observed}, so the next run will reach this row`
+    : `${observed} (${observation.detail}), so the next run needs a live platform as well`;
+}
+
+/**
  * Observe the platform's liveness at the moment of the run, WAITING for it
  * to become ready inside a bounded window.
  *
@@ -801,6 +828,12 @@ export async function runMatrix(options, requestImpl = httpRequest) {
   // The platform's state AGAIN, observed at the moment of a transport
   // failure. Null until a request fails.
   let platformObservationAfterFailure = null;
+  // The platform's state AGAIN, observed at the moment a row was skipped
+  // because its credential was dead. Null until a row is skipped for
+  // expiry -- the same shape as the transport-error observation above,
+  // because a skip reason that talks about the platform needs a
+  // FRESH observation to talk about (PR #1241 review 17).
+  let platformObservationAfterSkip = null;
 
   // The credential's lifetime is checked BEFORE the wait, because the
   // wait happens inside the credential's life: the operator supplies the
@@ -869,17 +902,27 @@ export async function runMatrix(options, requestImpl = httpRequest) {
       if (expiredBeforeRun) {
         detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- it was already expired when the run started. Mint it right before the run.`;
       } else if (spentByTheWait) {
-        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- the platform wait spent it (the platform took ${platformObservation.waitedMs}ms to answer). Mint the credential after the platform answers and run again; the platform is awake now.`;
+        // The wait SPENT the credential. Whether the platform ANSWERED is
+        // a SEPARATE fact, and the old sentence asserted it without
+        // checking: "the platform took 2401ms to answer ... the platform
+        // is awake now" was printed on a run whose platform never
+        // answered at all (PR #1241 review 17, finding). The parenthetical
+        // can only claim the WAIT's length; whether the platform answered
+        // is what the re-observation says.
+        if (!platformObservationAfterSkip) {
+          platformObservationAfterSkip = await probePlatformOnce(options, requestImpl);
+        }
+        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- the platform wait spent it (the wait took ${platformObservation.waitedMs}ms). Mint the credential after the platform answers and run again; ${platformNote(platformObservationAfterSkip)}.`;
       } else {
         // Alive when the run started, dead before this row was sent: it
         // died WHILE THE RUN WAS IN PROGRESS. The way out is a fresh
         // credential and another run, not a different minting habit --
         // and the platform's state is named, because "the platform is
         // awake" is a claim with a timestamp, not a state.
-        const platformNote = platformObservation.healthy
-          ? 'the platform is awake now, so the next run will reach this row'
-          : `the platform did not answer either (${platformObservation.detail}), so the next run needs a live platform as well`;
-        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- it was alive when the run started and expired before this row was sent (it died between rows). Mint it again and re-run; ${platformNote}.`;
+        if (!platformObservationAfterSkip) {
+          platformObservationAfterSkip = await probePlatformOnce(options, requestImpl);
+        }
+        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- it was alive when the run started and expired before this row was sent (it died between rows). Mint it again and re-run; ${platformNote(platformObservationAfterSkip)}.`;
       }
       results.push({
         id: row.id,
@@ -974,7 +1017,14 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     // say. The exit code reads this, and the evidence file carries it.
     complete: results.every((r) => r.status !== 'skipped'),
   };
-  return { results, summary, warnings, platformObservation, platformObservationAfterFailure };
+  return {
+    results,
+    summary,
+    warnings,
+    platformObservation,
+    platformObservationAfterFailure,
+    platformObservationAfterSkip,
+  };
 }
 
 /**
@@ -988,6 +1038,7 @@ export function buildEvidence({
   warnings,
   platformObservation,
   platformObservationAfterFailure = null,
+  platformObservationAfterSkip = null,
 }) {
   return {
     generatedAt: new Date().toISOString(),
@@ -1004,6 +1055,13 @@ export function buildEvidence({
     // both observations, so the evidence shows the state at the door AND
     // the state at the failure. Null when no request failed.
     platformObservationAfterFailure,
+    // The platform's state AGAIN, observed at the moment a row was
+    // skipped because its credential was dead. A skip reason that talks
+    // about the platform needs a FRESH observation, not the one at the
+    // door -- the door observation can be as old as the run's own latency,
+    // and the platform stops its Machine when it goes idle. Null when no
+    // row was skipped for expiry.
+    platformObservationAfterSkip,
     manualBrowserRows: MANUAL_BROWSER_ROWS,
     credentialWarnings: warnings,
     // Top-level, greppable: `complete: false` means the run did not test
@@ -1106,6 +1164,10 @@ export function usage() {
     'happened: already expired when the run started, spent by the platform',
     'wait, or expired while the rows were running. A Clerk session token',
     'is short-lived -- mint it immediately before the run.',
+    '',
+    'When the reason mentions the platform, it is a FRESH observation of it:',
+    'a platform that never answered is never described as awake, and the',
+    'observation carries its own timestamp.',
     '',
     'The platform liveness is observed before the rows, and recorded in the',
     'evidence file. The probe WAITS for a bounded window (--platform-wait-ms,',
@@ -1238,8 +1300,14 @@ async function main(argv) {
     serviceBearer: process.env[CREDENTIAL_ENV.serviceBearer],
   };
 
-  const { results, summary, warnings, platformObservation, platformObservationAfterFailure } =
-    await runMatrix({
+  const {
+    results,
+    summary,
+    warnings,
+    platformObservation,
+    platformObservationAfterFailure,
+    platformObservationAfterSkip,
+  } = await runMatrix({
       apiBase: options.apiBase,
       shellOrigin: options.shellOrigin,
       foreignOrigin: options.foreignOrigin,
@@ -1257,6 +1325,7 @@ async function main(argv) {
     warnings,
     platformObservation,
     platformObservationAfterFailure,
+    platformObservationAfterSkip,
   });
 
   console.log(
@@ -1265,6 +1334,11 @@ async function main(argv) {
   if (platformObservationAfterFailure) {
     console.log(
       `PLATFORM AT FAILURE  ${platformObservationAfterFailure.detail} at ${platformObservationAfterFailure.observedAt}`,
+    );
+  }
+  if (platformObservationAfterSkip) {
+    console.log(
+      `PLATFORM AT SKIP  ${platformObservationAfterSkip.detail} at ${platformObservationAfterSkip.observedAt}`,
     );
   }
   for (const row of results) {
