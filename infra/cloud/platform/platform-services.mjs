@@ -47,6 +47,10 @@
  * file plus a secret rename — no child, image or deploy change.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { PLATFORM_ENVIRONMENTS } from './platform-environments.mjs';
 
 /**
@@ -414,6 +418,145 @@ export function commandWorkspaces(command) {
     }
   }
   return workspaces;
+}
+
+/**
+ * The repository root, derived from this file's own location.
+ *
+ * The platform image copies the workspace trees it needs -- including
+ * `services/content-scheduler-api` -- so a workspace manifest is readable
+ * both in CI and inside the Machine. The path is DERIVED rather than
+ * written down, so it cannot drift from where this file lives.
+ */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * The package name npm publishes for a workspace, read from that
+ * workspace's own manifest.
+ *
+ * npm takes a workspace SELECTOR, not a directory. `--workspace
+ * @sindustries/content-scheduler-api` runs the script in
+ * `services/content-scheduler-api` exactly as `--workspace
+ * services/content-scheduler-api` does -- measured against npm, not
+ * assumed. A reader that only knows the directory cannot see the name
+ * spelling, and a child written that way is silently uncovered
+ * (PR #1241 slice 17, Ash pass 166 finding (a)).
+ *
+ * The name is read from the manifest npm itself reads, so it cannot drift
+ * from the workspace it names. A manifest that cannot be read is an ERROR
+ * rather than an empty answer: a silent "no name" would reopen the hole
+ * this closes without saying so.
+ *
+ * @param {string} workspace  a workspace directory, relative to the repo root
+ * @returns {string} the package name npm publishes for that workspace
+ */
+const workspaceNameCache = new Map();
+
+export function workspacePackageName(workspace) {
+  if (typeof workspace !== 'string' || workspace === '') {
+    throw new Error('workspacePackageName needs a workspace directory');
+  }
+  const cached = workspaceNameCache.get(workspace);
+  if (cached !== undefined) return cached;
+
+  const manifestPath = resolve(REPO_ROOT, workspace, 'package.json');
+  let name;
+  try {
+    name = JSON.parse(readFileSync(manifestPath, 'utf8')).name;
+  } catch (error) {
+    throw new Error(
+      `cannot read the package manifest for workspace "${workspace}" (${manifestPath}): ${String(error)}`,
+    );
+  }
+  if (typeof name !== 'string' || name === '') {
+    throw new Error(
+      `the package manifest for workspace "${workspace}" names no package`,
+    );
+  }
+  workspaceNameCache.set(workspace, name);
+  return name;
+}
+
+/**
+ * The workspace npm would select from the ENVIRONMENT.
+ *
+ * npm reads its `workspace` config from `npm_config_workspace` (the
+ * uppercase spelling normalises to the same key). A child can carry that
+ * variable in its own `defaults`, and `buildChildEnv` applies a child's
+ * defaults unconditionally -- so the environment can select a workspace
+ * with no flag in argv at all (PR #1241 slice 17, Ash pass 166
+ * finding (c)).
+ *
+ * The variable carries ONE selector: npm does not split it, and a value
+ * holding two selectors is refused with "No workspaces found".
+ *
+ * @param {object} env  an environment
+ * @returns {string[]} the workspace selectors the environment names
+ */
+export function environmentWorkspaces(env) {
+  const value = env?.npm_config_workspace ?? env?.NPM_CONFIG_WORKSPACE;
+  if (typeof value !== 'string') return [];
+  const trimmed = value.trim();
+  return trimmed === '' ? [] : [trimmed];
+}
+
+/**
+ * Does this selector name the workspace?
+ *
+ * Two spellings, both measured against npm: the directory path
+ * (`services/content-scheduler-api`) and the package name
+ * (`@sindustries/content-scheduler-api`). The path comparison stays a
+ * CONTAINS on purpose -- a false positive costs one assertion, a false
+ * negative costs an uncovered child -- while the name comparison is exact,
+ * because npm matches a package name exactly.
+ *
+ * @param {string} selector   an npm workspace selector
+ * @param {string} workspace  the workspace directory to look for
+ * @returns {boolean}
+ */
+export function selectorNamesWorkspace(selector, workspace) {
+  if (typeof selector !== 'string' || selector === '') return false;
+  if (typeof workspace !== 'string' || workspace === '') return false;
+  if (selector.includes(workspace)) return true;
+  return selector === workspacePackageName(workspace);
+}
+
+/**
+ * The workspace selectors that apply to one child.
+ *
+ * npm's selection, in npm's order of precedence: a `--workspace` flag in
+ * argv OVERRIDES the environment's selector -- measured, with both set npm
+ * runs the script in the FLAG's workspace only -- so the environment is
+ * consulted only when argv names no workspace at all.
+ *
+ * The child's effective environment is the one npm would see: the app
+ * environment inherited through `buildChildEnv`, plus the child's own
+ * `defaults`.
+ *
+ * @param {object} child          a CHILDREN entry
+ * @param {object} [parentEnv]    the app-level environment the child inherits
+ * @returns {string[]} the workspace selectors that apply to the child
+ */
+export function childWorkspaceSelectors(child, parentEnv = {}) {
+  const fromArgv = commandWorkspaces(child.command);
+  if (fromArgv.length > 0) return fromArgv;
+  return environmentWorkspaces(buildChildEnv(child, parentEnv));
+}
+
+/**
+ * The children that run in a workspace.
+ *
+ * @param {object[]} children   the manifest's children
+ * @param {string} workspace    the workspace directory to look for
+ * @param {object} [parentEnv]  the app-level environment the children inherit
+ * @returns {object[]} the children that run in that workspace
+ */
+export function childrenRunningInWorkspace(children, workspace, parentEnv = {}) {
+  return (children ?? []).filter((child) =>
+    childWorkspaceSelectors(child, parentEnv).some((selector) =>
+      selectorNamesWorkspace(selector, workspace),
+    ),
+  );
 }
 
 /**

@@ -24,12 +24,19 @@ import { describe, it } from 'node:test';
 
 import {
   CHILDREN,
+  CONTENT_SCHEDULER_CONFIG_MODULE,
+  CONTENT_SCHEDULER_WORKSPACE,
   ROUTER,
   backoffDelay,
   buildChildEnv,
+  childWorkspaceSelectors,
+  childrenRunningInWorkspace,
   commandWorkspaces,
+  environmentWorkspaces,
   invalidRequiredSources,
   missingRequiredSources,
+  selectorNamesWorkspace,
+  workspacePackageName,
 } from '../platform-services.mjs';
 import { assertSafeHostValue, renderRouterConfig } from '../platform-router-config.mjs';
 import { Child, createSupervisor, renderRouterConfigForEnvironment } from '../platform-supervisor.mjs';
@@ -421,11 +428,166 @@ describe('commandWorkspaces', () => {
 
   it('reads a workspace for every child in the manifest', () => {
     for (const child of CHILDREN) {
+      // A child may select its workspace by flag or by the environment --
+      // npm reads both -- so the rule is "selects a workspace", not "names
+      // one in argv".
       assert.ok(
-        commandWorkspaces(child.command).length > 0,
-        `${child.name} must name a workspace`,
+        childWorkspaceSelectors(child).length > 0,
+        `${child.name} must select a workspace`,
       );
     }
+  });
+});
+
+/**
+ * The coverage-critical derivation: which children run in a workspace.
+ *
+ * These cases are the SHIPPED pin Ash's pass-166 finding (4) asked for.
+ * The derivation used to live inside the contract test, which meant a
+ * future edit could narrow it and the whole shipped suite would stay
+ * green -- the rule that decides WHO IS COVERED was pinned by nothing.
+ * The rule now lives in the shipped module, and these cases pin it.
+ */
+describe('childrenRunningInWorkspace', () => {
+  it('finds a child that names the workspace by its PACKAGE NAME', () => {
+    // npm takes a SELECTOR, not a directory: the package name runs the
+    // script in the same workspace the path spelling does. A reader that
+    // only knows the path misses this child entirely (PR #1241 slice 17,
+    // Ash pass 166 finding (a)).
+    const child = {
+      name: 'synthetic',
+      command: [
+        'npm',
+        'run',
+        'start',
+        '--workspace',
+        '@sindustries/content-scheduler-api',
+      ],
+    };
+
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE).map(
+        (found) => found.name,
+      ),
+      ['synthetic'],
+    );
+  });
+
+  it('resolves the package name npm publishes for the workspace', () => {
+    // The name is READ from the workspace's own manifest, so it cannot
+    // drift from the workspace it names. Asserting the name keeps that
+    // read honest: a resolver that returned anything else would leave the
+    // case above unproven.
+    assert.equal(
+      workspacePackageName(CONTENT_SCHEDULER_WORKSPACE),
+      '@sindustries/content-scheduler-api',
+    );
+  });
+
+  it('finds a child whose workspace is selected by the ENVIRONMENT', () => {
+    // npm reads `npm_config_workspace`, and a child can carry it in its
+    // own defaults -- which `buildChildEnv` applies unconditionally. An
+    // argv-only derivation cannot see it (PR #1241 slice 17, Ash pass 166
+    // finding (c)).
+    const child = {
+      name: 'synthetic',
+      command: ['npm', 'run', 'start'],
+      defaults: { npm_config_workspace: CONTENT_SCHEDULER_WORKSPACE },
+    };
+
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE).map(
+        (found) => found.name,
+      ),
+      ['synthetic'],
+    );
+  });
+
+  it('lets the --workspace flag override the environment selector', () => {
+    // Measured against npm: with both set, npm runs the script in the
+    // FLAG's workspace only -- so the environment is not a second way in
+    // when the flag already decided.
+    const child = {
+      name: 'synthetic',
+      command: [
+        'npm',
+        'run',
+        'start',
+        '--workspace',
+        'services/tasks-api',
+      ],
+      defaults: { npm_config_workspace: CONTENT_SCHEDULER_WORKSPACE },
+    };
+
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [],
+    );
+  });
+
+  it('does not find a child that runs in another workspace', () => {
+    const child = {
+      name: 'synthetic',
+      command: ['npm', 'run', 'start', '--workspace', 'services/tasks-api'],
+    };
+
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [],
+    );
+  });
+
+  it('finds exactly the loader children in the real manifest', () => {
+    // The positive control: the rule is not vacuously empty, and the
+    // children it finds are the ones the manifest declares for this
+    // loader -- both sides derived, neither hand-named.
+    const found = childrenRunningInWorkspace(
+      CHILDREN,
+      CONTENT_SCHEDULER_WORKSPACE,
+    );
+    const declared = CHILDREN.filter(
+      (child) => child.configLoader === CONTENT_SCHEDULER_CONFIG_MODULE,
+    );
+
+    assert.ok(found.length > 0);
+    assert.deepEqual(
+      found.map((child) => child.name).sort(),
+      declared.map((child) => child.name).sort(),
+    );
+  });
+});
+
+describe('workspace selectors', () => {
+  it('reads the environment selector npm reads', () => {
+    assert.deepEqual(
+      environmentWorkspaces({ npm_config_workspace: 'services/tasks-api' }),
+      ['services/tasks-api'],
+    );
+    assert.deepEqual(
+      environmentWorkspaces({ NPM_CONFIG_WORKSPACE: 'services/tasks-api' }),
+      ['services/tasks-api'],
+    );
+  });
+
+  it('reads no selector from an environment that names none', () => {
+    assert.deepEqual(environmentWorkspaces({}), []);
+    assert.deepEqual(environmentWorkspaces({ npm_config_workspace: '  ' }), []);
+    assert.deepEqual(environmentWorkspaces(undefined), []);
+  });
+
+  it('recognises the workspace by its path and by its package name', () => {
+    assert.equal(
+      selectorNamesWorkspace('services/content-scheduler-api', CONTENT_SCHEDULER_WORKSPACE),
+      true,
+    );
+    assert.equal(
+      selectorNamesWorkspace('@sindustries/content-scheduler-api', CONTENT_SCHEDULER_WORKSPACE),
+      true,
+    );
+    assert.equal(
+      selectorNamesWorkspace('services/tasks-api', CONTENT_SCHEDULER_WORKSPACE),
+      false,
+    );
   });
 });
 
