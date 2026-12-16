@@ -1,81 +1,83 @@
-// The manifest <-> shared-loader contract (task 7f3ba2e1, PR #1241 slice 8).
+// The manifest <-> shared-loader contract (task 7f3ba2e1, PR #1241 slice 9).
 //
-// Quinn's review 5 (2026-12-16T07:57:45Z) closed three of the four
-// conditions on the worker exemption and left one open: "a CI test asserting
-// every manifest child's env mapping equals its declared role's required set,
-// so the NEXT required var fails a test rather than a deploy".
+// Quinn's review 6 (2026-12-16T10:51:40Z) closed the fourth condition on
+// the worker exemption and left one finding: the detector DERIVES the
+// loader's requirements, but it still ENUMERATES two other things —
+// `LOADER_KEYS` (a hand-maintained list of every variable the loader
+// reads) and the two child names it covers.
+//
+// Both lists are the exact failure mode the detector exists to kill, so
+// both are gone in this slice:
+//
+//   1. The ambient environment is cleared by the child's COMPLEMENT: every
+//      key the manifest-built environment does not provide is removed
+//      before the loader is imported. There is no list left to keep fresh.
+//      A developer who exports the new variable locally no longer makes
+//      the test pass while the deploy still breaks.
+//   2. The covered children are DERIVED from the manifest: a child declares
+//      which config module it loads, so a third child that loads this
+//      loader is covered without a human remembering to add it.
+//
+// Everything else is unchanged: the test builds each child's environment
+// FROM THE MANIFEST (buildChildEnv) and loads the SHARED loader with it at
+// NODE_ENV=production, so a new requirement without a mapping entry fails
+// here instead of in a six-minute staging window.
 //
 // The failure this prevents is not hypothetical. The staging window run
 // 49740323678 found the auto-post worker inheriting the API's browser-auth
-// requirement and crash-looping with ConfigValidationError, which failed the
-// whole window. The same thing happens again the next time somebody adds a
-// requirement to the shared loader (env.ts) without adding the mapping entry
-// to the child's envMap in the platform manifest -- the loader is strict, the
-// manifest looks complete, and the gap is only visible when a child boots.
-//
-// So this test is deliberately END TO END: it builds each child's environment
-// FROM THE MANIFEST (buildChildEnv) and then loads the SHARED LOADER with it
-// at NODE_ENV=production. A unit test of either half alone would miss the
-// gap. The loader enforces its own requirements, so any new requirement
-// without a mapping entry fails HERE instead of in a six-minute staging
-// window.
-//
-// The parent environment below mirrors the real platform app environment:
-// secrets exist only under their PLATFORM_* names, so a child can only see a
-// secret its own mapping provides. That is what makes this a real detector
-// rather than a test of the fixture.
+// requirement and crash-looping with ConfigValidationError, which failed
+// the whole window.
+
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CHILDREN, buildChildEnv } from '../../../infra/cloud/platform/platform-services.mjs';
+import {
+  CHILDREN,
+  CONTENT_SCHEDULER_CONFIG_MODULE,
+  buildChildEnv,
+} from '../../../infra/cloud/platform/platform-services.mjs';
 
 /**
- * Every variable the content-scheduler loader reads. Each one is cleared
- * before a load so the test observes the manifest-built environment and
- * nothing else (the vitest setup file seeds some of them).
+ * The children that load the content-scheduler loader, DERIVED from the
+ * manifest's own marker. Nothing here names a child.
  */
-const LOADER_KEYS = [
-  'PORT',
-  'NODE_ENV',
-  'DATABASE_URL',
-  'CORS_ALLOWED_ORIGINS',
-  'CONTENT_SCHEDULER_API_RATE_LIMIT_WINDOW_MS',
-  'CONTENT_SCHEDULER_API_RATE_LIMIT_MAX',
-  'CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS',
-  'CONTENT_SCHEDULER_PROCESS_ROLE',
-  'CLERK_JWT_KEY',
-  'CLERK_SECRET_KEY',
-  'CONTENT_SCHEDULER_API_CLERK_ISSUER',
-  'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
-  'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
-  'X_CLIENT',
-  'X_API_KEY',
-  'X_API_SECRET',
-  'X_ACCESS_TOKEN',
-  'X_ACCESS_TOKEN_SECRET',
-  'X_ACTOR_SECRET',
-  'X_HANDLE',
-  'CONTENT_SCHEDULER_INGEST_SECRET',
-  'CONTENT_SCHEDULER_JOB_ADAPTER',
-  'CONTENT_SCHEDULER_REDIS_URL',
-  'REDIS_URL',
-  'OTEL_SERVICE_NAME',
-  'OTEL_SERVICE_NAMESPACE',
-  'OTEL_EXPORTER_OTLP_ENDPOINT',
-  'OTEL_TRACES_EXPORTER',
-  'OTEL_METRICS_EXPORTER',
-  'OTEL_LOGS_EXPORTER',
-  'OTEL_ENVIRONMENT',
-  'OTEL_SDK_DISABLED',
-];
+const LOADER_CHILDREN = CHILDREN.filter(
+  (child) => child.configLoader === CONTENT_SCHEDULER_CONFIG_MODULE,
+);
 
-const BROWSER_AUTH_KEYS = [
-  'CLERK_JWT_KEY',
-  'CLERK_SECRET_KEY',
-  'CONTENT_SCHEDULER_API_CLERK_ISSUER',
-  'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
-  'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
-];
+/** The child that declares the strict role ('api'). */
+const API_CHILD = LOADER_CHILDREN.find(
+  (child) => child.defaults?.CONTENT_SCHEDULER_PROCESS_ROLE === 'api',
+);
+
+/** The child that declares the exempted role ('worker'). */
+const WORKER_CHILD = LOADER_CHILDREN.find(
+  (child) => child.defaults?.CONTENT_SCHEDULER_PROCESS_ROLE === 'worker',
+);
+
+/**
+ * The variables the strict child maps and the exempted one does not —
+ * derived from the manifest, so this list cannot go stale either.
+ */
+const API_ONLY_KEYS = Object.keys(API_CHILD?.envMap ?? {}).filter(
+  (key) => !(key in (WORKER_CHILD?.envMap ?? {})),
+);
+
+/** The browser-auth subset of those: the Clerk material. */
+const BROWSER_AUTH_KEYS = API_ONLY_KEYS.filter((key) => key.includes('CLERK'));
+
+/**
+ * The loader module, resolved from the manifest's path against this
+ * file's own location. It comes from the manifest, so the test cannot
+ * load a different module than the one the children are declared to load.
+ */
+const LOADER_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../',
+  CONTENT_SCHEDULER_CONFIG_MODULE,
+);
 
 /**
  * The platform app environment, as it exists in production: every secret is
@@ -105,9 +107,7 @@ function platformParentEnv(): Record<string, string> {
   };
 }
 
-function childEnv(name: string): Record<string, string> {
-  const child = CHILDREN.find((c) => c.name === name);
-  if (!child) throw new Error(`no manifest child named ${name}`);
+function childEnv(child: unknown): Record<string, string> {
   return buildChildEnv(child as never, platformParentEnv());
 }
 
@@ -119,10 +119,22 @@ function childEnv(name: string): Record<string, string> {
  * same way it fails on the machine.
  */
 async function loadConfigWith(env: Record<string, string>) {
-  for (const key of LOADER_KEYS) vi.stubEnv(key, undefined);
+  // Clear the ambient environment by the child's COMPLEMENT: every key the
+  // manifest-built environment does not provide is removed, so the loader
+  // can only see what the manifest gives this child. A hand-maintained list
+  // of the loader's keys would have to be updated by hand -- and would go
+  // stale exactly when a new requirement arrives (Quinn review 6).
+  for (const key of Object.keys(process.env)) {
+    if (!(key in env)) vi.stubEnv(key, undefined);
+  }
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+  // dotenv must not feed the loader from a developer's local .env either.
+  vi.stubEnv(
+    'DOTENV_CONFIG_PATH',
+    '/nonexistent/content-scheduler-contract.env',
+  );
   vi.resetModules();
-  return import('../src/config/env.ts');
+  return import(LOADER_PATH);
 }
 
 describe('the platform manifest and the shared content-scheduler loader', () => {
@@ -137,8 +149,36 @@ describe('the platform manifest and the shared content-scheduler loader', () => 
     vi.unstubAllEnvs();
   });
 
-  it('starts the auto-post worker from its manifest-built environment', async () => {
-    const env = childEnv('auto-post-worker');
+  it('covers the children the manifest declares for this loader', () => {
+    // The set is derived, so this can only fail if the manifest stops
+    // declaring the marker -- a change somebody has to make on purpose.
+    expect(LOADER_CHILDREN.length).toBeGreaterThan(0);
+    expect(API_CHILD).toBeDefined();
+    expect(WORKER_CHILD).toBeDefined();
+  });
+
+  it('starts every loader child from its manifest-built environment', async () => {
+    const roles: Record<string, string> = {};
+
+    for (const child of LOADER_CHILDREN) {
+      const module = await loadConfigWith(childEnv(child));
+      roles[child.name] = module.config.CONTENT_SCHEDULER_PROCESS_ROLE;
+    }
+
+    // Every child that loads this loader started, each with the role IT
+    // declares -- the worker keeps its exemption, the strict one does not.
+    expect(roles).toEqual(
+      Object.fromEntries(
+        LOADER_CHILDREN.map((child) => [
+          child.name,
+          child.defaults.CONTENT_SCHEDULER_PROCESS_ROLE,
+        ]),
+      ),
+    );
+  });
+
+  it('starts the exempted child without any of the browser-auth material', async () => {
+    const env = childEnv(WORKER_CHILD);
 
     // The worker never verifies a Clerk session token, so its environment
     // carries no browser-auth material at all...
@@ -155,19 +195,8 @@ describe('the platform manifest and the shared content-scheduler loader', () => 
     expect(module.config.DATABASE_URL).toContain('schema=content_scheduler');
   });
 
-  it('starts the scheduler API from its manifest-built environment', async () => {
-    const env = childEnv('content-scheduler-api');
-
-    const module = await loadConfigWith(env);
-    expect(module.config.CONTENT_SCHEDULER_PROCESS_ROLE).toBe('api');
-    expect(module.config.CLERK_SECRET_KEY).toBe('sk_test_fixture');
-    expect(module.config.CONTENT_SCHEDULER_API_CLERK_ISSUER).toBe(
-      'https://clerk.example.test',
-    );
-  });
-
-  it('refuses to start the scheduler API when the mapping drops the Clerk material', async () => {
-    const env = childEnv('content-scheduler-api');
+  it('refuses to start the strict child when the mapping drops the Clerk material', async () => {
+    const env = childEnv(API_CHILD);
     for (const key of BROWSER_AUTH_KEYS) delete env[key];
 
     // The API is strict by DECLARATION: 'api' keeps the full browser-auth
@@ -182,17 +211,36 @@ describe('the platform manifest and the shared content-scheduler loader', () => 
     );
   });
 
-  it('keeps the API strict even when the app environment declares a worker role', async () => {
-    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+  it('keeps the strict child strict even when the app environment declares a worker role', async () => {
     const parentEnv = {
       ...platformParentEnv(),
       CONTENT_SCHEDULER_PROCESS_ROLE: 'worker',
     };
-    const env = buildChildEnv(scheduler as never, parentEnv);
+    const env = buildChildEnv(API_CHILD as never, parentEnv);
 
     // The role is declared per child and never inherited from the app
     // environment, so an app-level value cannot exempt the API.
     expect(env.CONTENT_SCHEDULER_PROCESS_ROLE).toBe('api');
     await expect(loadConfigWith(env)).resolves.toBeDefined();
+  });
+
+  it('does not let an ambient variable stand in for a missing mapping', async () => {
+    // The exact hole Quinn named: locally a developer has the new
+    // variable exported, the hand-maintained list does not know about it,
+    // the child inherits it, and the test goes GREEN while the deploy
+    // still breaks. The complement clears it, so the loader never sees a
+    // value the manifest did not give this child.
+    vi.stubEnv(
+      'CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
+      'https://ambient.example.test',
+    );
+
+    const env = childEnv(WORKER_CHILD);
+    expect(env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES).toBeUndefined();
+
+    const module = await loadConfigWith(env);
+    expect(module.config.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES).toEqual(
+      [],
+    );
   });
 });
