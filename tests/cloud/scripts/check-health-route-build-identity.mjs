@@ -71,9 +71,20 @@ export const ALLOW_LIST_PATH = 'tests/cloud/known-constant-health-routes.json';
 /** A `version:` property whose value is a string literal. */
 const CONSTANT_VERSION = /(?:^|[^A-Za-z0-9_])version\s*:\s*(['"])([^'"\n]*)\1/g;
 
-/** A route registration that names health, in its path or in its handler. */
+/**
+ * A route registration that names health, in its path or in its handler.
+ *
+ * NO `g` FLAG, ON PURPOSE. This pattern is used with `.test()` for a boolean
+ * only, and `RegExp.prototype.test` on a global regex starts at `lastIndex` and
+ * leaves it advanced after a match — `lastIndex` is module state, so it carries
+ * across files in the `findFindings()` walk. A file scanned after one whose
+ * registration matched late in its text was therefore tested from that offset,
+ * and a registration sitting EARLIER in its text was never seen: exactly the
+ * case this guard exists to catch (a new health route in a new file). `i` is
+ * kept; `g` must not come back.
+ */
 const HEALTH_REGISTRATION =
-  /\.\s*(?:get|post|put|patch|head|use|all)\s*\(([^)]*health[^)]*)\)/gi;
+  /\.\s*(?:get|post|put|patch|head|use|all)\s*\(([^)]*health[^)]*)\)/i;
 
 /** A named function declaration — the symbol a finding is reported against. */
 const FUNCTION_DECLARATION =

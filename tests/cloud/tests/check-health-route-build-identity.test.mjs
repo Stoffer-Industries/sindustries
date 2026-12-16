@@ -24,6 +24,9 @@
 //  10. The real repository tree is clean.
 //  11. The real allow-list entry expires after the AC1 hold lifts.
 //  12. The CLI exits 0 on the real tree and 1 on a dirty one.
+//  13. A health registration in a LATER file is still in scope when it sits
+//      EARLIER in that file's text (the scope detector must not carry state
+//      from one file to the next).
 //
 // Run with: node --test tests/cloud/tests/check-health-route-build-identity.test.mjs
 
@@ -213,6 +216,37 @@ test('the real allow-list entry survives the hold lift, then expires', () => {
   const afterExpiry = checkRepo(REPO_ROOT, { now: '2026-12-17T08:00:01Z' });
   assert.equal(afterExpiry.violations.length, 1);
   assert.equal(afterExpiry.violations[0].kind, 'expired-allow-list-entry');
+});
+
+test('a health registration in a later file is still in scope when it sits earlier in its text', () => {
+  // The scope detector used a /g regex with .test(), so `lastIndex` was module
+  // state carried across files: a file scanned after one whose registration
+  // matched LATE in its text was tested from that offset, and a registration
+  // sitting EARLIER in its text was never seen — exactly the case this guard
+  // exists to catch (a new health route in a new file). Two files, scanned in
+  // name order, where the SECOND one's registration appears earlier in its
+  // text than the FIRST one's.
+  const filler = `// ${'a'.repeat(4000)}\n`;
+  const root = treeWith({
+    'services/tasks-api/src/a-registrar.ts': [
+      filler,
+      'export function createAlphaRouter(router) {',
+      "  router.get('/health', createAlphaHandler(() => ({ version: 'vA' })));",
+      '}',
+    ].join('\n'),
+    'services/tasks-api/src/b-registrar.ts': [
+      'export function createBetaRouter(router) {',
+      "  router.get('/health', createBetaHandler(() => ({ version: 'vB' })));",
+      '}',
+    ].join('\n'),
+  });
+
+  const findings = findFindings(root);
+  assert.deepEqual(
+    findings.map((finding) => finding.file).sort(),
+    ['services/tasks-api/src/a-registrar.ts', 'services/tasks-api/src/b-registrar.ts'],
+    'a health registration is in scope even when the previously scanned file matched later in its text',
+  );
 });
 
 test('the CLI exits 0 on the real tree and 1 on a dirty one', async () => {
