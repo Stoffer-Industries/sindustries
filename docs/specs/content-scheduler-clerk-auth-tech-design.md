@@ -1,9 +1,9 @@
 ---
-status: shipped
+status: draft
 task_id: 7f3ba2e1-9123-4f10-8ba3-90c63645f75d
 product_spec: brain/tasks/specs/in-progress/content-scheduler-clerk-auth-2026-11-24.md
-shipped_pr: 1241
-shipped_date: 2026-12-16
+shipped_pr: null
+shipped_date: null
 ---
 
 # Clerk login for the Content Scheduler — Tech Design
@@ -184,12 +184,27 @@ Mission Control already owns `@clerk/react`, its provider, publishable key, and 
 - `infra/cloud/platform/render-fly-config.mjs`, generated Fly config/overlay contracts, and tests: carry exact origins and fail when production inputs are absent.
 - `infra/cloud/env/platform.env.example` and `infra/cloud/env/content-scheduler-api.env.example`: document names and ownership.
 - `infra/cloud/vercel-env-matrix.json`: no new Clerk system; verify the existing Mission Control publishable key/sign-in contract and scheduler API base URL remain paired by environment.
+- The Clerk `azp` check is the ENVIRONMENT SEPARATOR. The authorized-parties
+  list is derived per environment from that environment's own Mission Control
+  origin, so a staging-origin token is rejected by the production scheduler
+  even when both environments share one Clerk instance and therefore one
+  issuer. A shared issuer is survivable rather than fatal.
+- Because the authorized parties are DERIVED from
+  `corsAllowedOrigins.contentSchedulerApi`, that allow-list is now
+  AUTHORIZATION-RELEVANT, not only a transport list: adding an origin to it
+  also widens the set of `azp` values the scheduler accepts. An edit to that
+  list is a security change and must be reviewed as one.
 
 ### 4. Shipped documentation
 
 In the implementation PR:
 
-- mark this design `shipped` with PR/date;
+- mark this design `shipped` with PR/date AFTER the delivery PR merges, in
+  its own commit — the post-merge marker convention (the conditional-reads
+  design set its marker in a separate commit after #1235 merged). The marker
+  does not ship inside the delivery PR: `main` must not carry
+  `status: shipped, shipped_pr: <n>` for a delivery whose acceptance evidence
+  does not exist yet.
 - update `docs/systems/content-scheduler.md` from public reads/legacy cookie auth to Clerk bearer + service principals;
 - update `docs/systems/mission-control.md` to record the native-tab, cross-origin bearer topology;
 - update `apps/mission-control/SPEC.md` with signed-out, forbidden, and authorized Content Scheduler flows plus E2E links.

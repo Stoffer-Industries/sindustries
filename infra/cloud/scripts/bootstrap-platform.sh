@@ -145,6 +145,9 @@ LOCAL_SOURCE_MAP=(
   "TASKS_API_CLERK_SECRET_KEY:tasksClerkSecretKey"
   "TASKS_API_CLERK_ISSUER:tasksClerkIssuer"
   "TASKS_API_CLERK_AUTHORIZED_USERS:tasksClerkAuthorizedUsers"
+  "CONTENT_SCHEDULER_API_CLERK_SECRET_KEY:contentSchedulerClerkSecretKey"
+  "CONTENT_SCHEDULER_API_CLERK_ISSUER:contentSchedulerClerkIssuer"
+  "CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS:contentSchedulerClerkAuthorizedUsers"
   "BUDGET_API_AKAHU_CLIENT_ID:akahuClientId"
   "BUDGET_API_AKAHU_CLIENT_SECRET:akahuClientSecret"
   "BUDGET_API_AKAHU_REDIRECT_URI:akahuRedirectUri"
@@ -351,6 +354,9 @@ if [[ ! -f "$ENV_LOCAL" ]]; then
     TASKS_API_CLERK_SECRET_KEY
     TASKS_API_CLERK_ISSUER
     TASKS_API_CLERK_AUTHORIZED_USERS
+    CONTENT_SCHEDULER_API_CLERK_SECRET_KEY
+    CONTENT_SCHEDULER_API_CLERK_ISSUER
+    CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS
   Copy infra/cloud/env/bootstrap-${ENVIRONMENT}.env.example as a starting point,
   fill in the values, re-run." 1
 fi

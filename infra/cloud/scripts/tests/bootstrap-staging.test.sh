@@ -124,6 +124,9 @@ CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN=stub-scheduler-token
 TASKS_API_CLERK_SECRET_KEY=stub-clerk-secret-key
 TASKS_API_CLERK_ISSUER=https://clerk.example.com
 TASKS_API_CLERK_AUTHORIZED_USERS=user_2stub,user_3stub
+CONTENT_SCHEDULER_API_CLERK_SECRET_KEY=stub-clerk-secret-key
+CONTENT_SCHEDULER_API_CLERK_ISSUER=https://clerk.example.com
+CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS=user_2stub,user_3stub
 ENV
 
 # A variant with the Redis source missing — the script must fail closed
@@ -152,6 +155,9 @@ CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN=stub-scheduler-token
 TASKS_API_CLERK_SECRET_KEY=stub-clerk-secret-key
 TASKS_API_CLERK_ISSUER=https://clerk.example.com
 TASKS_API_CLERK_AUTHORIZED_USERS=user_2stub,user_3stub
+CONTENT_SCHEDULER_API_CLERK_SECRET_KEY=stub-clerk-secret-key
+CONTENT_SCHEDULER_API_CLERK_ISSUER=https://clerk.example.com
+CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS=user_2stub,user_3stub
 ENV
   printf 'FLY_APP_PLATFORM=%s\n' "$target" >>"$out"
 }

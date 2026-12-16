@@ -126,7 +126,17 @@ export const PLATFORM_ENVIRONMENTS = {
       contentSchedulerApi: 'https://content-scheduler-api.staging.sindustries.co.nz/api/v1',
     },
     // No healthProbeBaseUrl for staging — see the note above `platformApp`.
-    /** The CORS allow-lists of this environment's frontends. */
+      /**
+       * The CORS allow-lists of this environment's frontends.
+       *
+       * SECURITY: `contentSchedulerApi` is no longer only a transport
+       * list. The Content Scheduler's Clerk authorized-parties list is
+       * DERIVED from this list (see
+       * `platform-provision-secrets.mjs`), so adding an origin here also
+       * widens the set of `azp` values the scheduler will accept — it
+       * widens AUTHORIZATION, not just access. An edit to this list is a
+       * security change and must be reviewed as one.
+       */
     corsAllowedOrigins: {
       tasksApi: [
         'https://tasks.staging.sindustries.co.nz',
