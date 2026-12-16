@@ -31,14 +31,17 @@ import {
   backoffDelay,
   buildChildEnv,
   childRunsInEveryWorkspace,
+  childSelectsEveryWorkspace,
   childWorkspaceSelectors,
   childrenRunningInWorkspace,
   commandSelectsEveryWorkspace,
   commandWorkspaces,
   defaultNpmrcPaths,
+  environmentSelectsEveryWorkspace,
   environmentWorkspaces,
   invalidRequiredSources,
   missingRequiredSources,
+  npmrcSelectsEveryWorkspace,
   npmrcWorkspaceSelector,
   npmrcWorkspaces,
   selectorNamesWorkspace,
@@ -597,7 +600,7 @@ describe('the plural --workspaces flag and the npmrc chain', () => {
       command: ['npm', 'run', 'start', '--workspaces'],
     };
 
-    assert.equal(childRunsInEveryWorkspace(child), true);
+    assert.equal(childRunsInEveryWorkspace(child, {}, { npmrcPaths: [] }), true);
     assert.deepEqual(
       childrenRunningInWorkspace(
         [child],
@@ -807,6 +810,254 @@ describe('the plural --workspaces flag and the npmrc chain', () => {
       if (previous === undefined) delete process.env.npm_config_prefix;
       else process.env.npm_config_prefix = previous;
     }
+  });
+});
+
+/**
+ * The plural selector in the OTHER two places npm reads it from.
+ *
+ * npm takes "every workspace" from three sources -- the command line, the
+ * environment and the `.npmrc` chain -- and slice 23 read only the command
+ * line (Quinn review 20). A child that runs in every workspace because
+ * the ENVIRONMENT says so is read as a child that runs in no workspace, so
+ * it is not required to declare the loader -- the same false negative,
+ * reached through the other two sources.
+ *
+ * Every expectation below was measured against npm 11.20.0 in a scratch
+ * two-workspace project -- not remembered, and not read off npm's
+ * documentation.
+ */
+describe('the plural selector in the environment and the npmrc chain', () => {
+  const npmrcDir = mkdtempSync(join(tmpdir(), 'npmrc-plural-'));
+
+  function npmrcFile(name, content) {
+    const path = join(npmrcDir, name);
+    writeFileSync(path, content, 'utf8');
+    return path;
+  }
+
+  it('covers a child the ENVIRONMENT runs in every workspace', () => {
+    // Measured: `npm_config_workspaces=true npm run show` ran the script
+    // in BOTH workspaces of a two-workspace project. `buildChildEnv`
+    // copies the child's own defaults into its environment, so a
+    // platform-level `npm_config_workspaces=true` reaches every child.
+    const child = {
+      name: 'env-plural',
+      command: ['npm', 'run', 'start'],
+      defaults: { npm_config_workspaces: 'true' },
+    };
+
+    assert.equal(
+      childRunsInEveryWorkspace(child, {}, { npmrcPaths: [] }),
+      true,
+    );
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [] },
+      ).map((found) => found.name),
+      ['env-plural'],
+    );
+  });
+
+  it('reads the uppercase spelling of the environment variable', () => {
+    // Measured: `NPM_CONFIG_WORKSPACES=true` runs the script in every
+    // workspace too -- npm lowercases the key.
+    const child = {
+      name: 'env-plural-upper',
+      command: ['npm', 'run', 'start'],
+      defaults: { NPM_CONFIG_WORKSPACES: 'true' },
+    };
+
+    assert.equal(
+      childRunsInEveryWorkspace(child, {}, { npmrcPaths: [] }),
+      true,
+    );
+  });
+
+  it('covers a child the NPMRC runs in every workspace', () => {
+    // Measured: with a project `.npmrc` holding `workspaces=true`, no
+    // flag and no environment variable, npm ran the script in BOTH
+    // workspaces of a two-workspace project.
+    const path = npmrcFile('plural.npmrc', 'workspaces=true\n');
+    const child = { name: 'npmrc-plural', command: ['npm', 'run', 'start'] };
+
+    assert.equal(
+      childRunsInEveryWorkspace(child, {}, { npmrcPaths: [path] }),
+      true,
+    );
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [path] },
+      ).map((found) => found.name),
+      ['npmrc-plural'],
+    );
+  });
+
+  it('lets a singular selector narrow the plural environment', () => {
+    // Measured: with `npm_config_workspaces=true` AND a singular
+    // selector, npm ran the script in the singular workspace only.
+    const child = {
+      name: 'env-both',
+      command: ['npm', 'run', 'start'],
+      defaults: {
+        npm_config_workspaces: 'true',
+        npm_config_workspace: 'services/tasks-api',
+      },
+    };
+
+    assert.equal(
+      childRunsInEveryWorkspace(child, {}, { npmrcPaths: [] }),
+      false,
+    );
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [] },
+      ),
+      [],
+    );
+  });
+
+  it('lets a singular selector narrow the plural npmrc', () => {
+    // Measured: a project `.npmrc` with `workspaces=true` and a user
+    // `.npmrc` with `workspace=svc-b` ran the script in svc-b only.
+    const project = npmrcFile('narrow-project.npmrc', 'workspaces=true\n');
+    const user = npmrcFile(
+      'narrow-user.npmrc',
+      'workspace=services/tasks-api\n',
+    );
+    const child = { name: 'npmrc-both', command: ['npm', 'run', 'start'] };
+
+    assert.equal(
+      childRunsInEveryWorkspace(child, {}, { npmrcPaths: [project, user] }),
+      false,
+    );
+    assert.deepEqual(
+      childrenRunningInWorkspace(
+        [child],
+        CONTENT_SCHEDULER_WORKSPACE,
+        {},
+        { npmrcPaths: [project, user] },
+      ),
+      [],
+    );
+  });
+
+  it('reads the plural value the way npm reads it', () => {
+    // Measured, per value: `false` and `0` select no workspace; every
+    // other value -- including an empty one, `no` and `False` -- selects
+    // every workspace.
+    const selects = (value) =>
+      npmrcSelectsEveryWorkspace([
+        npmrcFile(`value-${value || 'empty'}.npmrc`, `workspaces=${value}\n`),
+      ]);
+
+    assert.equal(selects('true'), true);
+    assert.equal(selects('false'), false);
+    assert.equal(selects('0'), false);
+    assert.equal(selects(''), true);
+    assert.equal(selects('no'), true);
+    assert.equal(selects('False'), true);
+  });
+
+  it('reads the environment value the way npm reads it', () => {
+    // Measured: `false` and `0` select no workspace, and an EMPTY
+    // variable is not set at all -- it falls through to the next layer.
+    assert.equal(
+      environmentSelectsEveryWorkspace({ npm_config_workspaces: 'true' }),
+      true,
+    );
+    assert.equal(
+      environmentSelectsEveryWorkspace({ npm_config_workspaces: 'false' }),
+      false,
+    );
+    assert.equal(
+      environmentSelectsEveryWorkspace({ npm_config_workspaces: '0' }),
+      false,
+    );
+    assert.equal(
+      environmentSelectsEveryWorkspace({ npm_config_workspaces: '' }),
+      false,
+    );
+    assert.equal(environmentSelectsEveryWorkspace({}), false);
+  });
+
+  it('reads the command line value the way npm reads it', () => {
+    // Measured: `--workspaces=false` selects no workspace, while
+    // `--workspaces=0`, `--workspaces=` and `--workspaces=FALSE` all
+    // select every workspace. The LAST spelling wins:
+    // `--workspaces --no-workspaces` selects no workspace, and
+    // `--no-workspaces --workspaces` selects every one.
+    assert.equal(
+      commandSelectsEveryWorkspace(['npm', 'run', 'start', '--workspaces=0']),
+      true,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace(['npm', 'run', 'start', '--workspaces=']),
+      true,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace(['npm', 'run', 'start', '--workspaces=FALSE']),
+      true,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace(['npm', 'run', 'start', '--workspaces=false']),
+      false,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--workspaces',
+        '--no-workspaces',
+      ]),
+      false,
+    );
+    assert.equal(
+      commandSelectsEveryWorkspace([
+        'npm',
+        'run',
+        'start',
+        '--no-workspaces',
+        '--workspaces',
+      ]),
+      true,
+    );
+  });
+
+  it('does not fall through an empty workspace value', () => {
+    // Measured: an `.npmrc` holding `workspace=` makes npm fail with "No
+    // workspaces found" -- it does NOT fall back to the next file in the
+    // chain. npm keeps the LAST value, and the nearest file that NAMES the
+    // key decides it.
+    const empty = npmrcFile('empty-selector.npmrc', 'workspace=\n');
+    const later = npmrcFile(
+      'later-selector.npmrc',
+      `workspace=${CONTENT_SCHEDULER_WORKSPACE}\n`,
+    );
+
+    assert.equal(npmrcWorkspaceSelector(empty), '');
+    assert.deepEqual(npmrcWorkspaces([empty]), []);
+    assert.deepEqual(npmrcWorkspaces([empty, later]), []);
+  });
+
+  it('keeps the last value for a repeated plural key', () => {
+    // npm's ini reader keeps the LAST value for a repeated key.
+    const path = npmrcFile(
+      'repeated-plural.npmrc',
+      'workspaces=true\nworkspaces=false\n',
+    );
+
+    assert.equal(npmrcSelectsEveryWorkspace([path]), false);
   });
 });
 
