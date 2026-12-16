@@ -1,5 +1,13 @@
 // The manifest <-> shared-loader contract (task 7f3ba2e1, PR #1241 slice 9).
 //
+// Slice 10 (Quinn review 7 residual): the covered set was derived from a
+// DECLARATION (`configLoader` is an opt-in marker), so a child added to
+// the content-scheduler workspace without the marker would be silently
+// uncovered. The manifest now names that workspace as a constant (and
+// composes the config-module path from it, so the two cannot drift), and
+// one assertion holds every child running in that workspace to declaring
+// the loader.
+//
 // Quinn's review 6 (2026-12-16T10:51:40Z) closed the fourth condition on
 // the worker exemption and left one finding: the detector DERIVES the
 // loader's requirements, but it still ENUMERATES two other things —
@@ -36,6 +44,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHILDREN,
   CONTENT_SCHEDULER_CONFIG_MODULE,
+  CONTENT_SCHEDULER_WORKSPACE,
   buildChildEnv,
 } from '../../../infra/cloud/platform/platform-services.mjs';
 
@@ -55,6 +64,17 @@ const API_CHILD = LOADER_CHILDREN.find(
 /** The child that declares the exempted role ('worker'). */
 const WORKER_CHILD = LOADER_CHILDREN.find(
   (child) => child.defaults?.CONTENT_SCHEDULER_PROCESS_ROLE === 'worker',
+);
+
+/**
+ * The children whose command runs IN the content-scheduler workspace.
+ *
+ * Derived from the manifest: the workspace is the one the config module
+ * lives in, so a child that runs there is found without this test naming
+ * it (PR #1241 slice 10, Quinn review 7 residual).
+ */
+const WORKSPACE_CHILDREN = CHILDREN.filter((child) =>
+  child.command.includes(CONTENT_SCHEDULER_WORKSPACE),
 );
 
 /**
@@ -155,6 +175,21 @@ describe('the platform manifest and the shared content-scheduler loader', () => 
     expect(LOADER_CHILDREN.length).toBeGreaterThan(0);
     expect(API_CHILD).toBeDefined();
     expect(WORKER_CHILD).toBeDefined();
+  });
+
+  it('covers every child that runs in the content-scheduler workspace', () => {
+    // The `configLoader` marker is an OPT-IN, so a child added to this
+    // workspace WITHOUT it is silently uncovered -- the hole Quinn's
+    // review 7 named, one level down. A declaration is one line a human
+    // forgets; an assertion about declarations is a test, and it fails
+    // loud instead of silent.
+    expect(WORKSPACE_CHILDREN.length).toBeGreaterThan(0);
+
+    const undeclared = WORKSPACE_CHILDREN.filter(
+      (child) => child.configLoader !== CONTENT_SCHEDULER_CONFIG_MODULE,
+    ).map((child) => child.name);
+
+    expect(undeclared).toEqual([]);
   });
 
   it('starts every loader child from its manifest-built environment', async () => {
