@@ -27,7 +27,7 @@ import {
   ROUTER,
   backoffDelay,
   buildChildEnv,
-  commandWorkspace,
+  commandWorkspaces,
   invalidRequiredSources,
   missingRequiredSources,
 } from '../platform-services.mjs';
@@ -324,17 +324,17 @@ describe('the nginx router render boundary', () => {
   });
 });
 
-describe('commandWorkspace', () => {
+describe('commandWorkspaces', () => {
   it('reads the workspace when the flag and its value are separate elements', () => {
-    assert.equal(
-      commandWorkspace([
+    assert.deepEqual(
+      commandWorkspaces([
         'npm',
         'run',
         'start',
         '--workspace',
         'services/content-scheduler-api',
       ]),
-      'services/content-scheduler-api',
+      ['services/content-scheduler-api'],
     );
   });
 
@@ -342,43 +342,72 @@ describe('commandWorkspace', () => {
     // npm accepts this spelling too. A detector that compares argv
     // elements for equality misses it, and a child written this way is
     // silently uncovered (PR #1241 slice 11, Quinn review 8).
-    assert.equal(
-      commandWorkspace([
+    assert.deepEqual(
+      commandWorkspaces([
         'npm',
         'run',
         'start',
         '--workspace=services/content-scheduler-api',
       ]),
-      'services/content-scheduler-api',
+      ['services/content-scheduler-api'],
     );
   });
 
   it('reads the short flag in both spellings', () => {
-    assert.equal(
-      commandWorkspace(['npm', 'run', 'start', '-w', 'services/tasks-api']),
-      'services/tasks-api',
+    assert.deepEqual(
+      commandWorkspaces(['npm', 'run', 'start', '-w', 'services/tasks-api']),
+      ['services/tasks-api'],
     );
-    assert.equal(
-      commandWorkspace(['npm', 'run', 'start', '-w=services/tasks-api']),
-      'services/tasks-api',
+    assert.deepEqual(
+      commandWorkspaces(['npm', 'run', 'start', '-w=services/tasks-api']),
+      ['services/tasks-api'],
     );
   });
 
-  it('returns null when the command names no workspace', () => {
-    assert.equal(commandWorkspace(['nginx', '-c', '/tmp/nginx.conf']), null);
-    assert.equal(commandWorkspace(['npm', 'run', 'start']), null);
+  it('reads EVERY workspace, because npm --workspace is an array option', () => {
+    // npm's `--workspace` is an array option: a command may name more than
+    // one, and npm runs the script in BOTH. A reader that stops at the
+    // first flag reads `other` and concludes the child does not run in the
+    // workspace it names (PR #1241 slice 13, Quinn review 9).
+    assert.deepEqual(
+      commandWorkspaces([
+        'npm',
+        'run',
+        'start',
+        '--workspace=other',
+        '--workspace=services/content-scheduler-api',
+      ]),
+      ['other', 'services/content-scheduler-api'],
+    );
+    assert.deepEqual(
+      commandWorkspaces([
+        'npm',
+        'run',
+        'start',
+        '--workspace',
+        'other',
+        '-w',
+        'services/content-scheduler-api',
+      ]),
+      ['other', 'services/content-scheduler-api'],
+    );
   });
 
-  it('returns null for a command that is not an argv array', () => {
-    assert.equal(commandWorkspace(undefined), null);
-    assert.equal(commandWorkspace('npm run start'), null);
+  it('returns an empty list when the command names no workspace', () => {
+    assert.deepEqual(commandWorkspaces(['nginx', '-c', '/tmp/nginx.conf']), []);
+    assert.deepEqual(commandWorkspaces(['npm', 'run', 'start']), []);
+  });
+
+  it('returns an empty list for a command that is not an argv array', () => {
+    assert.deepEqual(commandWorkspaces(undefined), []);
+    assert.deepEqual(commandWorkspaces('npm run start'), []);
   });
 
   it('stops at the -- separator, which ends npm flags', () => {
     // After `--` the argv belongs to the script, so npm never sees a
     // workspace there.
-    assert.equal(
-      commandWorkspace([
+    assert.deepEqual(
+      commandWorkspaces([
         'npm',
         'run',
         'start',
@@ -386,14 +415,14 @@ describe('commandWorkspace', () => {
         '--workspace',
         'services/content-scheduler-api',
       ]),
-      null,
+      [],
     );
   });
 
   it('reads a workspace for every child in the manifest', () => {
     for (const child of CHILDREN) {
       assert.ok(
-        commandWorkspace(child.command),
+        commandWorkspaces(child.command).length > 0,
         `${child.name} must name a workspace`,
       );
     }

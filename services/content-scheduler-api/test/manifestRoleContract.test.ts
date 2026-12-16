@@ -53,7 +53,7 @@ import {
   CONTENT_SCHEDULER_CONFIG_MODULE,
   CONTENT_SCHEDULER_WORKSPACE,
   buildChildEnv,
-  commandWorkspace,
+  commandWorkspaces,
 } from '../../../infra/cloud/platform/platform-services.mjs';
 
 /**
@@ -86,12 +86,21 @@ const WORKER_CHILD = LOADER_CHILDREN.find(
  * and misses `--workspace=services/content-scheduler-api` -- both are valid
  * npm spellings, and a child written in the second one was silently
  * uncovered. The workspace is now read the way npm reads it
- * (`commandWorkspace`), and the comparison is deliberately a CONTAINS: a
+ * (`commandWorkspaces`), and the comparison is deliberately a CONTAINS: a
  * false positive costs one assertion, a false negative costs an uncovered
  * child.
+ *
+ * Slice 13 (Quinn review 9): npm's `--workspace` is an ARRAY option, so a
+ * command may name more than one workspace and npm then runs the script in
+ * BOTH. A reader that stopped at the first flag read `other` and concluded
+ * the child did not run in the workspace it names -- the same hole one
+ * level up. The derivation now asks whether ANY of the workspaces the
+ * command names is the one this test cares about.
  */
 const WORKSPACE_CHILDREN = CHILDREN.filter((child) =>
-  (commandWorkspace(child.command) ?? '').includes(CONTENT_SCHEDULER_WORKSPACE),
+  commandWorkspaces(child.command).some((workspace) =>
+    workspace.includes(CONTENT_SCHEDULER_WORKSPACE),
+  ),
 );
 
 /**
