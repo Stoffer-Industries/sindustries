@@ -22,6 +22,7 @@ import {
   runMatrix,
   parseArgs,
   jwtExpiryMs,
+  exitCodeFor,
   MANUAL_BROWSER_ROWS,
 } from '../ops/content-scheduler-staging-matrix.mjs';
 
@@ -375,4 +376,56 @@ test('parseArgs rejects an unknown argument and reads the documented flags', () 
   assert.equal(options.out, 'evidence.json');
   assert.equal(options.timeoutMs, 2500);
   assert.throws(() => parseArgs(['--nope']), /unknown argument/);
+});
+
+// ---------------------------------------------------------------------------
+// The run verdict.
+//
+// A row that was skipped never tested the API, so a run with skipped rows
+// has not demonstrated the contract -- whatever the row counts say. The
+// exit code is what a shell and a gate read, so it is where that has to be
+// visible: a run that skipped the AC2/AC3 rows must not read as a pass.
+// ---------------------------------------------------------------------------
+
+test('a run in which every row ran is complete and exits 0', async () => {
+  await withServer({}, async (server) => {
+    const { summary } = await runMatrix(matrixOptions(server.apiBase));
+    assert.equal(summary.skipped, 0);
+    assert.equal(summary.complete, true);
+    assert.equal(exitCodeFor(summary), 0);
+  });
+});
+
+test('a run with a skipped row is incomplete and does not exit 0', async () => {
+  const expired = makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 });
+  await withServer({}, async (server) => {
+    const { summary } = await runMatrix(
+      matrixOptions(server.apiBase, { bearer: expired }),
+    );
+    assert.equal(summary.fail, 0, 'an expired credential is not a failure');
+    assert.ok(summary.skipped > 0, 'the expired credential skips its rows');
+    assert.equal(summary.complete, false, 'a skipped row was never tested');
+    assert.notEqual(exitCodeFor(summary), 0, 'an incomplete run is not a passing run');
+    assert.equal(exitCodeFor(summary), 3, 'incomplete has its own exit code');
+  });
+});
+
+test('a run with no credential supplied at all is incomplete and does not exit 0', async () => {
+  await withServer({}, async (server) => {
+    const { summary } = await runMatrix(
+      matrixOptions(server.apiBase, { bearer: undefined, forbiddenBearer: undefined }),
+    );
+    assert.equal(summary.fail, 0);
+    assert.ok(summary.skipped > 0);
+    assert.equal(summary.complete, false);
+    assert.equal(exitCodeFor(summary), 3);
+  });
+});
+
+test('a failed row outranks an incomplete run', async () => {
+  await withServer({ signedOutStatus: 200 }, async (server) => {
+    const { summary } = await runMatrix(matrixOptions(server.apiBase));
+    assert.ok(summary.fail > 0);
+    assert.equal(exitCodeFor(summary), 1, 'a real failure is reported as a failure');
+  });
 });

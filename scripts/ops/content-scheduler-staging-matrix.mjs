@@ -570,8 +570,29 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     pass: results.filter((r) => r.status === 'pass').length,
     fail: results.filter((r) => r.status === 'fail').length,
     skipped: results.filter((r) => r.status === 'skipped').length,
+    // `complete` is the run-level verdict, not the row-level one. A row
+    // that was skipped never tested the API, so a run with skipped rows
+    // has not demonstrated the whole contract -- whatever the row counts
+    // say. The exit code reads this, and the evidence file carries it.
+    complete: results.every((r) => r.status !== 'skipped'),
   };
   return { results, summary, warnings };
+}
+
+/**
+ * The run-level exit code.
+ *
+ * A run that skipped a row is an INCOMPLETE run, not a passing one: the
+ * two rows that carry AC2 and AC3 (the browser-auth contract this change
+ * exists to deliver) are exactly the rows that go skipped when the
+ * operator's session token has expired, and "the token was stale" is not
+ * evidence that the contract holds. A distinct non-zero code keeps that
+ * visible to a shell or a gate, and a failure still outranks it.
+ */
+export function exitCodeFor(summary) {
+  if (summary.fail > 0) return 1;
+  if (!summary.complete) return 3;
+  return 0;
 }
 
 export function parseArgs(argv) {
@@ -630,6 +651,13 @@ export function usage() {
     'A credential that was already expired when the request went out skips its',
     'row (skipped, never a failure). A Clerk session token is short-lived --',
     'mint it immediately before the run.',
+    '',
+    'Exit codes:',
+    '  0  every row ran and passed (a complete run)',
+    '  1  at least one row failed',
+    '  3  incomplete -- at least one row was skipped, so the run did NOT test',
+    '     the whole contract. A skipped row is not a passing row.',
+    '  2  usage error',
   ].join('\n');
 }
 
@@ -672,6 +700,10 @@ async function main(argv) {
     rows: results,
     manualBrowserRows: MANUAL_BROWSER_ROWS,
     credentialWarnings: warnings,
+    // Top-level, greppable: `complete: false` means the run did not test
+    // every row, whatever the counts in `summary` say. The AC4 sign-off
+    // must not accept a run whose evidence says it was incomplete.
+    complete: summary.complete,
     summary,
   };
 
@@ -683,6 +715,11 @@ async function main(argv) {
   console.log(
     `\n${summary.pass} passed, ${summary.fail} failed, ${summary.skipped} skipped, ${summary.total} total`,
   );
+  if (!summary.complete) {
+    console.log(
+      `INCOMPLETE  ${summary.skipped} row(s) were skipped -- this run did not test them, so it is NOT a passing run.`,
+    );
+  }
   console.log(
     `${MANUAL_BROWSER_ROWS.length} browser rows are manual -- record them in the evidence file or the task comment.`,
   );
@@ -698,7 +735,7 @@ async function main(argv) {
     console.log(`evidence written to ${options.out}`);
   }
 
-  return summary.fail > 0 ? 1 : 0;
+  return exitCodeFor(summary);
 }
 
 const invokedDirectly =

@@ -356,6 +356,31 @@ describe('buildChildEnv', () => {
     );
   });
 
+  it('marks the auto-post worker as the worker role and leaves the API strict', () => {
+    const worker = CHILDREN.find((c) => c.name === 'auto-post-worker');
+    const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
+
+    // The worker shares the workspace -- and therefore the config loader --
+    // with the scheduler, but it never verifies a Clerk session token:
+    // it consumes the queue and calls the API with the machine credential.
+    // Without the role it inherited the API's browser-auth requirement and
+    // crash-looped at startup with ConfigValidationError, which failed
+    // staging window run 49740323678 at the auto-post worker step.
+    assert.equal(
+      buildChildEnv(worker, fullParentEnv()).CONTENT_SCHEDULER_PROCESS_ROLE,
+      'worker',
+    );
+
+    // The API keeps the strict default. The exemption is opt-in, so a child
+    // that does not declare the role still refuses to start without
+    // verification material.
+    assert.equal(scheduler.defaults.CONTENT_SCHEDULER_PROCESS_ROLE, undefined);
+    assert.equal(
+      buildChildEnv(scheduler, fullParentEnv()).CONTENT_SCHEDULER_PROCESS_ROLE,
+      undefined,
+    );
+  });
+
   it('refuses to start the scheduler without its Clerk contract', () => {
     const scheduler = CHILDREN.find((c) => c.name === 'content-scheduler-api');
     const env = { ...fullParentEnv() };

@@ -49,6 +49,19 @@ const envSchema = z.object({
 
   // Content Scheduler — Clerk session verification for the browser surface.
   //
+  // The workspace runs TWO processes from the same source tree and the same
+  // config loader: the HTTP API (which verifies browser Clerk sessions) and
+  // the auto-post worker (a queue consumer that never verifies a Clerk
+  // token — it calls the API with the machine credential
+  // CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS).
+  //
+  // The browser-auth requirement below therefore applies to the API
+  // process, not to every process that happens to share this loader. The
+  // exemption is OPT-IN and fails closed: only the exact value 'worker'
+  // relaxes it, so an unset or misspelled role keeps the full production
+  // requirement and a misconfigured worker still refuses to start.
+  CONTENT_SCHEDULER_PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
+  //
   // The scheduler reuses the shared Sindustries Clerk application and user
   // pool (same identity as Mission Control and the Tasks app); it never
   // creates a second application, user pool, or sign-up flow. Email is
@@ -184,7 +197,17 @@ const envSchema = z.object({
   // Production fails closed: without verification material, an issuer, an
   // exact party list, or a subject mapping, the scheduler cannot authorize a
   // browser request and must not start.
-  if (cfg.NODE_ENV === 'production') {
+  //
+  // The auto-post worker is the one process in this workspace that never
+  // authorizes a browser request — it consumes the queue and calls the API
+  // with the machine credential. Requiring browser verification material in
+  // it would mean handing a queue consumer a Clerk secret key it never
+  // uses, and would still leave the failure mode this gate exists to
+  // prevent (a process that cannot verify what it is asked to verify).
+  if (
+    cfg.NODE_ENV === 'production' &&
+    cfg.CONTENT_SCHEDULER_PROCESS_ROLE !== 'worker'
+  ) {
     if (!cfg.CLERK_JWT_KEY && !cfg.CLERK_SECRET_KEY) {
       ctx.addIssue({
         code: 'custom',
