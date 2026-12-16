@@ -852,19 +852,41 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     const expMs = key ? expiry.get(key) : undefined;
     const sentAt = Date.now();
     if (expMs !== undefined && expMs <= sentAt) {
-      // Three different facts, and the operator needs the right one:
-      // the wait SPENT the credential, the credential was ALREADY dead,
-      // or it died between rows.
+      // THREE different facts, and the operator needs the right one:
+      // the credential was ALREADY dead when the run started, the
+      // platform wait SPENT it, or it died BETWEEN rows -- while the run
+      // was in progress. The ADVICE differs in each case, so the
+      // sentence must differ too: "mint it right before the run" is
+      // exactly what the operator ALREADY did when the credential died
+      // between rows, so that advice does not converge (PR #1241 review
+      // 16, finding 1).
+      const expiredBeforeRun = expMs <= startedAt;
       const spentByTheWait =
-        expMs > startedAt && expMs <= startedAt + platformObservation.waitedMs;
+        !expiredBeforeRun && expMs <= startedAt + platformObservation.waitedMs;
+      const expiredAt = new Date(expMs).toISOString();
+      const env = CREDENTIAL_ENV[key];
+      let detail;
+      if (expiredBeforeRun) {
+        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- it was already expired when the run started. Mint it right before the run.`;
+      } else if (spentByTheWait) {
+        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- the platform wait spent it (the platform took ${platformObservation.waitedMs}ms to answer). Mint the credential after the platform answers and run again; the platform is awake now.`;
+      } else {
+        // Alive when the run started, dead before this row was sent: it
+        // died WHILE THE RUN WAS IN PROGRESS. The way out is a fresh
+        // credential and another run, not a different minting habit --
+        // and the platform's state is named, because "the platform is
+        // awake" is a claim with a timestamp, not a state.
+        const platformNote = platformObservation.healthy
+          ? 'the platform is awake now, so the next run will reach this row'
+          : `the platform did not answer either (${platformObservation.detail}), so the next run needs a live platform as well`;
+        detail = `credential expired at ${expiredAt} (${env}); this row was not tested -- it was alive when the run started and expired before this row was sent (it died between rows). Mint it again and re-run; ${platformNote}.`;
+      }
       results.push({
         id: row.id,
         ac: row.ac,
         status: 'skipped',
         expectation: row.expectation,
-        detail: spentByTheWait
-          ? `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested -- the platform wait spent it (the platform took ${platformObservation.waitedMs}ms to answer). Mint the credential after the platform answers and run again; the platform is awake now.`
-          : `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested -- it was already expired when the run started. Mint it right before the run.`,
+        detail,
       });
       continue;
     }
@@ -1079,9 +1101,11 @@ export function usage() {
     `  ${CREDENTIAL_ENV.forbiddenBearer}   valid Clerk JWT, subject not allow-listed`,
     `  ${CREDENTIAL_ENV.serviceBearer}     scheduler service bearer`,
     '',
-    'A credential that was already expired when the request went out skips its',
-    'row (skipped, never a failure). A Clerk session token is short-lived --',
-    'mint it immediately before the run.',
+    'A credential that is expired when its row is sent skips that row',
+    '(skipped, never a failure), and the reason says WHICH of the three',
+    'happened: already expired when the run started, spent by the platform',
+    'wait, or expired while the rows were running. A Clerk session token',
+    'is short-lived -- mint it immediately before the run.',
     '',
     'The platform liveness is observed before the rows, and recorded in the',
     'evidence file. The probe WAITS for a bounded window (--platform-wait-ms,',
