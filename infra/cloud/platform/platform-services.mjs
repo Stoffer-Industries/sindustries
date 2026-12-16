@@ -47,9 +47,9 @@
  * file plus a secret rename — no child, image or deploy change.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { PLATFORM_ENVIRONMENTS } from './platform-environments.mjs';
@@ -672,9 +672,16 @@ export function selectorNamesWorkspace(selector, workspace) {
 export function childWorkspaceSelection(child, parentEnv = {}, options = {}) {
   const fromArgv = commandWorkspaces(child?.command);
   if (fromArgv.length > 0) return { defined: true, selectors: fromArgv };
-  const fromEnv = environmentWorkspaces(buildChildEnv(child, parentEnv));
+  // The chain npm would read for THIS child: the child's own effective
+  // environment decides where npm's global config file is, because that
+  // file lives under the prefix -- and the supervisor's environment is not
+  // the child's (Quinn review 21).
+  const childEnv = buildChildEnv(child, parentEnv);
+  const fromEnv = environmentWorkspaces(childEnv);
   if (fromEnv.length > 0) return { defined: true, selectors: fromEnv };
-  const state = npmrcWorkspaceState(options.npmrcPaths ?? defaultNpmrcPaths());
+  const state = npmrcWorkspaceState(
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv),
+  );
   return {
     defined: state.defined,
     selectors: state.selector ? [state.selector] : [],
@@ -810,11 +817,14 @@ export function childRunsInEveryWorkspace(child, parentEnv = {}, options = {}) {
 export function childSelectsEveryWorkspace(child, parentEnv = {}, options = {}) {
   const fromArgv = commandEveryWorkspaceValue(child?.command);
   if (fromArgv !== undefined) return fromArgv;
-  const fromEnv = environmentEveryWorkspaceValue(
-    buildChildEnv(child, parentEnv),
-  );
+  // The child's own effective environment, for the same reason the
+  // singular selection reads it (Quinn review 21).
+  const childEnv = buildChildEnv(child, parentEnv);
+  const fromEnv = environmentEveryWorkspaceValue(childEnv);
   if (fromEnv !== undefined) return fromEnv;
-  return npmrcSelectsEveryWorkspace(options.npmrcPaths ?? defaultNpmrcPaths());
+  return npmrcSelectsEveryWorkspace(
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv),
+  );
 }
 
 /**
@@ -874,13 +884,33 @@ export function npmrcWorkspaceSelector(filePath) {
  * @returns {{workspace: string|undefined, workspaces: string|undefined}}
  */
 function npmrcValues(filePath) {
+  const entries = npmrcEntries(filePath);
+  const values = {};
+  for (const key of ['workspace', 'workspaces']) {
+    if (entries.has(key)) values[key] = entries.get(key);
+  }
+  return values;
+}
+
+/**
+ * Every top-level key ONE `.npmrc` file names.
+ *
+ * The same grammar `npmrcValues` describes, but every key is kept rather
+ * than only the two the workspace selection needs -- npm's own BUILTIN
+ * config file is read for a different key (`prefix`, measured), and a
+ * reader that dropped unknown keys could not see it.
+ *
+ * @param {string} filePath  the path of one `.npmrc` file
+ * @returns {Map<string, string>} the top-level keys, last value wins
+ */
+function npmrcEntries(filePath) {
   let content;
   try {
     content = readFileSync(filePath, 'utf8');
   } catch {
-    return {};
+    return new Map();
   }
-  const values = {};
+  const entries = new Map();
   for (const line of content.split(/[\r\n]+/g)) {
     if (!line || /^\s*[;#]/.test(line) || /^\s*$/.test(line)) continue;
     // A section header ends the top level; the keys after it belong to
@@ -889,7 +919,6 @@ function npmrcValues(filePath) {
     const match = line.match(/^([^=]+)(=(.*))?$/i);
     if (!match) continue;
     const key = match[1].trim();
-    if (key !== 'workspace' && key !== 'workspaces') continue;
     const raw = (match[3] ?? '').trim();
     const value = raw
       .replace(/^"(.*)"$/, '$1')
@@ -897,9 +926,9 @@ function npmrcValues(filePath) {
       .trim();
     // The last occurrence wins, exactly as npm's ini reader keeps the
     // last value for a repeated key.
-    values[key] = value;
+    entries.set(key, value);
   }
-  return values;
+  return entries;
 }
 
 /**
@@ -977,6 +1006,78 @@ export function npmrcSelectsEveryWorkspace(paths) {
 }
 
 /**
+ * npm's BUILTIN config file -- the `npmrc` beside npm's package root.
+ *
+ * npm reads it LAST: it is the lowest-precedence file in npm's chain, and
+ * it is the file a node installation uses to NAME ITS PREFIX. Measured on
+ * npm 11.20.0: npm's builtin file holds `prefix = /opt/homebrew` and
+ * `npm config get prefix` answers `/opt/homebrew` -- NOT the prefix
+ * derived from the node executable's path, which is the versioned Cellar
+ * directory the executable happens to live in. So the prefix npm uses is
+ * READ from a file, not derived from a path.
+ *
+ * The file is found the way npm finds it: the `npm` executable's package
+ * root. npm's executable is `<package root>/bin/npm-cli.js`, so the
+ * builtin config file is `<package root>/npmrc`.
+ *
+ * @param {object} [options]  `{ path, builtinConfigPath }` -- the search
+ *   path and an explicit builtin file, so the rule can be pinned by a test
+ *   instead of by whatever is installed on the machine
+ * @returns {string|null} the path, or null when it cannot be found
+ */
+export function npmBuiltinConfigPath(options = {}) {
+  if (options.builtinConfigPath) return options.builtinConfigPath;
+  const searchPath = options.path ?? process.env.PATH ?? '';
+  for (const dir of searchPath.split(delimiter)) {
+    if (!dir) continue;
+    let real;
+    try {
+      real = realpathSync(join(dir, 'npm'));
+    } catch {
+      continue;
+    }
+    const root = resolve(dirname(real), '..');
+    const candidate = join(root, 'npmrc');
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * The prefix npm would use for a child.
+ *
+ * npm's global config file lives at `<prefix>/etc/npmrc`, and npm reads
+ * that file whether or not anything names a prefix -- so a derivation that
+ * only adds the global file when the environment names a prefix reads a
+ * SHORTER chain than npm does, and a child that the global file runs in
+ * every workspace is read as one that runs nowhere (Quinn review 21).
+ *
+ * npm's prefix, in npm's own order of precedence:
+ *
+ *   1. the ENVIRONMENT -- `npm_config_prefix` / `NPM_CONFIG_PREFIX`;
+ *   2. npm's BUILTIN config file, which is where a node installation names
+ *      its prefix (measured: `prefix = /opt/homebrew` on this host);
+ *   3. otherwise the prefix the node installation lives in -- the
+ *      executable's directory's parent, which is what npm falls back to
+ *      when nothing names a prefix.
+ *
+ * @param {object} [env]     the environment npm would see (the CHILD's
+ *   effective environment, not the supervisor's)
+ * @param {object} [options] `{ builtinConfigPath, path, execPath }`
+ * @returns {string} the prefix
+ */
+export function npmGlobalPrefix(env = process.env, options = {}) {
+  const named = env?.npm_config_prefix ?? env?.NPM_CONFIG_PREFIX;
+  if (named) return resolve(named);
+  const builtin = options.builtinConfigPath ?? npmBuiltinConfigPath(options);
+  const builtinPrefix = builtin
+    ? npmrcEntries(builtin).get('prefix')
+    : undefined;
+  if (builtinPrefix) return resolve(builtinPrefix);
+  return resolve(dirname(options.execPath ?? process.execPath), '..');
+}
+
+/**
  * The npmrc chain npm would read for a child of the platform.
  *
  *   1. the PROJECT `.npmrc` -- the app directory the children run in
@@ -987,18 +1088,31 @@ export function npmrcSelectsEveryWorkspace(paths) {
  *      file named);
  *   3. the GLOBAL `.npmrc` -- `<npm prefix>/etc/npmrc`.
  *
+ * The global file is in the chain ALWAYS: npm reads it whether or not
+ * anything names a prefix (measured: with `workspaces=true` in the global
+ * file and nothing else set, npm ran the script in BOTH workspaces), so a
+ * chain that omits it reads a file npm does not, and a child the global
+ * file runs in every workspace is read as one that runs nowhere
+ * (Quinn review 21).
+ *
+ * The prefix is resolved from the CHILD's effective environment, not the
+ * supervisor's: the chain is built from the environment the child is
+ * spawned with, so the supervisor's own environment cannot decide it
+ * (Quinn review 21).
+ *
  * npm's own builtin npmrc is not in the chain: it is npm's shipped file,
  * not the project's, and it names no `workspace` (measured: the only key
- * in it is `prefix`).
+ * in it is `prefix`). It IS read, for the prefix it names.
  *
+ * @param {object} [env]     the environment npm would see (the CHILD's)
+ * @param {object} [options] `{ home, builtinConfigPath, path, execPath }`
  * @returns {string[]} the chain, nearest first
  */
-export function defaultNpmrcPaths() {
+export function defaultNpmrcPaths(env = process.env, options = {}) {
   const paths = [resolve(REPO_ROOT, '.npmrc')];
-  const home = homedir();
+  const home = options.home ?? env?.HOME ?? env?.USERPROFILE ?? homedir();
   if (home) paths.push(resolve(home, '.npmrc'));
-  const prefix = process.env.npm_config_prefix ?? process.env.NPM_CONFIG_PREFIX;
-  if (prefix) paths.push(resolve(prefix, 'etc', 'npmrc'));
+  paths.push(resolve(npmGlobalPrefix(env, options), 'etc', 'npmrc'));
   return paths;
 }
 

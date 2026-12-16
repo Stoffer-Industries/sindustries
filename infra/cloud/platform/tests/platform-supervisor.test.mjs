@@ -16,7 +16,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -41,6 +48,8 @@ import {
   environmentWorkspaces,
   invalidRequiredSources,
   missingRequiredSources,
+  npmBuiltinConfigPath,
+  npmGlobalPrefix,
   npmrcSelectsEveryWorkspace,
   npmrcWorkspaceSelector,
   npmrcWorkspaces,
@@ -1594,5 +1603,151 @@ describe('createSupervisor', () => {
     assert.ok(child.lastOutputAt, 'the child reports when it last spoke');
     assert.ok(child.heartbeatAt, 'the child reports its heartbeat');
     assert.equal(child.heartbeatAt, child.lastOutputAt);
+  });
+});
+
+/**
+ * The GLOBAL `.npmrc` file -- the one npm reads whether or not anything
+ * names a prefix.
+ *
+ * Quinn review 21 found the gap: the chain carried the global file only
+ * when the SUPERVISOR's environment happened to name a prefix. npm reads
+ * that file either way -- measured on npm 11.20.0, with `workspaces=true`
+ * in `<prefix>/etc/npmrc` and nothing else set, npm ran the script in
+ * BOTH workspaces of a two-workspace project -- so a child the global
+ * file runs in every workspace was read as one that runs NOWHERE, and it
+ * was not required to declare the config loader. That is the false
+ * negative direction, and it is platform-shaped: the chain is built from
+ * the environment the CHILD is spawned with.
+ */
+describe('the global npmrc file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-global-'));
+
+  function npmrcFile(name, content) {
+    const path = join(dir, name);
+    writeFileSync(path, content, 'utf8');
+    return path;
+  }
+
+  function prefixWith(relative, content) {
+    const prefix = join(dir, relative);
+    mkdirSync(join(prefix, 'etc'), { recursive: true });
+    writeFileSync(join(prefix, 'etc', 'npmrc'), content, 'utf8');
+    return prefix;
+  }
+
+  it('is in the chain even when nothing names a prefix', () => {
+    // npm reads the global file whether or not anything names a prefix
+    // (measured). A chain that drops it reads a file npm does not.
+    const builtin = npmrcFile('builtin.npmrc', 'prefix = /opt/npm-prefix\n');
+    const paths = defaultNpmrcPaths(
+      {},
+      { home: '/home/somebody', builtinConfigPath: builtin },
+    );
+    assert.equal(paths.length, 3);
+    assert.equal(paths[2], '/opt/npm-prefix/etc/npmrc');
+  });
+
+  it('names the prefix the way npm names it', () => {
+    // npm's builtin config file is where a node installation names its
+    // prefix: measured, npm's builtin file holds `prefix = /opt/homebrew`
+    // and `npm config get prefix` answers `/opt/homebrew` -- NOT the
+    // versioned directory the node executable happens to live in.
+    const builtin = npmrcFile('builtin-prefix.npmrc', 'prefix = /opt/homebrew\n');
+    assert.equal(
+      npmGlobalPrefix({}, { builtinConfigPath: builtin }),
+      '/opt/homebrew',
+    );
+  });
+
+  it('prefers the prefix the ENVIRONMENT names', () => {
+    const builtin = npmrcFile('builtin-env.npmrc', 'prefix = /opt/homebrew\n');
+    assert.equal(
+      npmGlobalPrefix(
+        { npm_config_prefix: '/opt/from-env' },
+        { builtinConfigPath: builtin },
+      ),
+      '/opt/from-env',
+    );
+    assert.equal(
+      npmGlobalPrefix(
+        { NPM_CONFIG_PREFIX: '/opt/from-upper' },
+        { builtinConfigPath: builtin },
+      ),
+      '/opt/from-upper',
+    );
+  });
+
+  it('falls back to the prefix the node installation lives in', () => {
+    // Nothing names a prefix and npm's builtin file is not there: npm
+    // falls back to the executable's directory's parent.
+    assert.equal(
+      npmGlobalPrefix({}, { path: '', execPath: '/opt/node/bin/node' }),
+      '/opt/node',
+    );
+  });
+
+  it("finds npm's builtin config file the way npm finds it", () => {
+    // npm's executable is `<package root>/bin/npm-cli.js`, and the
+    // builtin config file is `<package root>/npmrc`.
+    const root = join(dir, 'lib', 'node_modules', 'npm');
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'bin', 'npm-cli.js'), '// fake\n', 'utf8');
+    writeFileSync(join(root, 'npmrc'), 'prefix = /opt/fake-prefix\n', 'utf8');
+    const binDir = join(dir, 'fake-bin');
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync(join(root, 'bin', 'npm-cli.js'), join(binDir, 'npm'));
+
+    assert.equal(
+      npmBuiltinConfigPath({ path: binDir }),
+      join(root, 'npmrc'),
+    );
+    assert.equal(
+      npmGlobalPrefix({}, { builtinConfigPath: join(root, 'npmrc') }),
+      '/opt/fake-prefix',
+    );
+  });
+
+  it('covers a child the GLOBAL file runs in every workspace', () => {
+    // The counter-example, as a test: npm runs this child in EVERY
+    // workspace, so the derivation must cover it in every workspace.
+    const prefix = prefixWith('qprefix', 'workspaces=true\n');
+    const home = join(dir, 'child-home');
+    mkdirSync(home, { recursive: true });
+
+    const child = {
+      name: 'global-plural',
+      command: ['npm', 'run', 'start'],
+      defaults: { HOME: home, npm_config_prefix: prefix },
+    };
+
+    assert.equal(childRunsInEveryWorkspace(child, {}), true);
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [child],
+    );
+  });
+
+  it("takes the prefix from the CHILD's environment, not the supervisor's", () => {
+    const childPrefix = prefixWith('child-prefix', 'workspaces=true\n');
+    const home = join(dir, 'child-home-2');
+    mkdirSync(home, { recursive: true });
+
+    const previous = process.env.npm_config_prefix;
+    process.env.npm_config_prefix = join(dir, 'supervisor-prefix');
+    try {
+      const child = {
+        name: 'child-env',
+        command: ['npm', 'run', 'start'],
+        defaults: { HOME: home, npm_config_prefix: childPrefix },
+      };
+      // The supervisor's environment names a DIFFERENT prefix. If the
+      // chain were built from the supervisor's environment, the child's
+      // global file would not be read and this child would be uncovered.
+      assert.equal(childRunsInEveryWorkspace(child, {}), true);
+    } finally {
+      if (previous === undefined) delete process.env.npm_config_prefix;
+      else process.env.npm_config_prefix = previous;
+    }
   });
 });
