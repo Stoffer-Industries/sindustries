@@ -315,6 +315,26 @@ The service env vars above are not set directly by an operator. The platform pro
 - Every fixture that mirrors this contract must move with it: `infra/cloud/scripts/tests/bootstrap-{staging,platform}.test.sh`, `infra/cloud/platform/tests/platform-provision-secrets-cli.test.mjs` (`stagingEnv()`), `infra/cloud/platform/tests/platform-supervisor.test.mjs` (`fullParentEnv()`), and `tests/cloud/fixtures/production-provisioning-state.example.json`. The manifest alone is not the contract.
 - If the environment sources are missing, the provisioning refusal is correct and the service must not be deployed around it. Localhost-only evidence cannot satisfy the deployed acceptance criteria.
 
+### Staging auth matrix runner
+
+The deployed acceptance evidence for the cross-subdomain browser contract is produced by `scripts/ops/content-scheduler-staging-matrix.mjs` (task `7f3ba2e1`, PR #1241). One command, one machine-readable evidence file:
+
+```bash
+CONTENT_SCHEDULER_MATRIX_BEARER=<allow-listed clerk jwt> \
+CONTENT_SCHEDULER_MATRIX_FORBIDDEN_BEARER=<valid clerk jwt, not allow-listed> \
+CONTENT_SCHEDULER_MATRIX_SERVICE_BEARER=<scheduler service bearer> \
+node scripts/ops/content-scheduler-staging-matrix.mjs \
+  --api-base https://content-scheduler-api.staging.<domain> \
+  --shell-origin https://mission-control.staging.<domain> \
+  --out /tmp/ac4-staging-matrix.json
+```
+
+- What it asserts: a signed-out read is `401 AUTH_REQUIRED` **JSON** (not an HTML redirect, not data); the legacy `tasks_api_session` cookie is not a credential; a malformed bearer is `401`; a valid-but-unallow-listed subject is `403 AUTH_FORBIDDEN` with no item payload; an allow-listed subject reads `200`; the preflight from the exact Mission Control origin is answered with that origin echoed back and `Authorization` allowed; a foreign origin is never echoed back; and the service bearer still reads the surface unchanged (AC5).
+- A row whose credential was not supplied is recorded as **skipped**, never as passed. An unprovisioned staging is a fact to report, not a pass.
+- Credentials are read from the environment and are never written to the evidence file or to stdout.
+- The browser half of the matrix — one sign-in with no second prompt, the native Content Scheduler tab, one reversible mutation, and the "Not authorized" state — is **not** automatable from a CLI: Clerk anti-bot may block automated sign-in against a custom domain. The runner emits those rows as a manual checklist with the exact observation to record, and the exact blocker field to fill in when the run is blocked. Run them manually in Chromium and WebKit and record the outcome.
+- The runner's own tests are `scripts/test/content-scheduler-staging-matrix.test.mjs` and run in CI. They pin both directions: a conformant API passes every row, and each way the API can be wrong (signed-out data, an HTML answer, a forbidden subject that still receives items, an API that echoes every origin, an API that refuses the shell origin) fails exactly the relevant row.
+
 ---
 
 ## Adapters: in-process vs BullMQ
