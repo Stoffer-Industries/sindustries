@@ -360,7 +360,7 @@ export const RESERVED_CHILD_VARIABLES = new Set([
 ]);
 
 /**
- * The npm workspace a child's command runs in, or null if it names none.
+ * Every npm workspace a child's command names, in the order npm reads them.
  *
  * `command` is an argv ARRAY, and npm accepts the workspace flag in more
  * than one spelling: the value can be its own element
@@ -370,36 +370,50 @@ export const RESERVED_CHILD_VARIABLES = new Set([
  * second, so a child written in the second spelling is silently uncovered
  * (PR #1241 slice 11, Quinn review 8).
  *
- * This reads the flag the way npm does, so the answer is the workspace the
- * child will actually run in. The short forms (`-w`, `-w=`) are read too,
- * and the scan stops at `--`, which ends npm's own flags -- everything
- * after it belongs to the script, not to npm.
+ * npm's `--workspace` is an ARRAY option: a command may name more than one
+ * (`--workspace=other --workspace=services/content-scheduler-api`), and npm
+ * then runs the script in BOTH. A reader that stops at the first flag reads
+ * `other` and concludes the child does not run in the workspace it names --
+ * the same hole slice 11 closed, one level up (PR #1241 slice 13, Quinn
+ * review 9). So the whole list is read, and a consumer asks whether any of
+ * them is the workspace it cares about.
+ *
+ * The short forms (`-w`, `-w=`) are read too, and the scan stops at `--`,
+ * which ends npm's own flags -- everything after it belongs to the script,
+ * not to npm.
  *
  * The rule lives here, next to the commands it reads, so there is one
  * implementation of npm's flag grammar instead of one per consumer.
  *
  * @param {unknown} command  a child's argv array
- * @returns {string|null} the workspace, or null if the command names none
+ * @returns {string[]} every workspace the command names, in order
  */
-export function commandWorkspace(command) {
-  if (!Array.isArray(command)) return null;
+export function commandWorkspaces(command) {
+  if (!Array.isArray(command)) return [];
+  const workspaces = [];
   for (let index = 0; index < command.length; index += 1) {
     const arg = command[index];
     if (typeof arg !== 'string') continue;
     // `--` ends npm's flags; everything after it is the script's argv.
-    if (arg === '--') return null;
+    if (arg === '--') break;
     if (arg === '--workspace' || arg === '-w') {
       const value = command[index + 1];
-      return typeof value === 'string' ? value : null;
+      if (typeof value === 'string') {
+        workspaces.push(value);
+        // The value belongs to the flag; it is not a flag itself.
+        index += 1;
+      }
+      continue;
     }
     if (arg.startsWith('--workspace=')) {
-      return arg.slice('--workspace='.length);
+      workspaces.push(arg.slice('--workspace='.length));
+      continue;
     }
     if (arg.startsWith('-w=')) {
-      return arg.slice('-w='.length);
+      workspaces.push(arg.slice('-w='.length));
     }
   }
-  return null;
+  return workspaces;
 }
 
 /**

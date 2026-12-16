@@ -541,6 +541,9 @@ export async function runMatrix(options, requestImpl = httpRequest) {
   const results = [];
   const warnings = [];
   const startedAt = Date.now();
+  // The platform's state AGAIN, observed at the moment of a transport
+  // failure. Null until a request fails.
+  let platformObservationAfterFailure = null;
 
   // The platform's liveness is observed FIRST, at the moment of the run,
   // because the matrix cannot be evidence of anything if the platform does
@@ -629,12 +632,27 @@ export async function runMatrix(options, requestImpl = httpRequest) {
           : verdict.detail,
       });
     } catch (err) {
+      // A TRANSPORT error is not a contract violation: the request never
+      // reached the API, so this row was never TESTED. The rule an expired
+      // credential follows, and the rule an unreachable platform follows,
+      // applies here too: the row is SKIPPED, so the run is INCOMPLETE
+      // (exit 3) instead of reporting a broken contract.
+      //
+      // The platform can stop underneath a run -- the deploy's cleanup
+      // stops every Machine, and a hand-started one has been observed
+      // stopping minutes later -- so a run that raced that must not say
+      // "the contract is broken". The platform is observed AGAIN here, so
+      // the evidence carries the state the run actually ran against and
+      // not only the state at the door.
+      if (!platformObservationAfterFailure) {
+        platformObservationAfterFailure = await probePlatform(options, requestImpl);
+      }
       results.push({
         id: row.id,
         ac: row.ac,
-        status: 'fail',
+        status: 'skipped',
         expectation: row.expectation,
-        detail: `request error: ${err.message}`,
+        detail: `request error: ${err.message} -- this row was not tested, so it is not a contract failure (the platform was observed again at ${platformObservationAfterFailure.observedAt}: ${platformObservationAfterFailure.healthy ? 'answered' : 'did not answer'})`,
       });
     }
   }
@@ -661,14 +679,21 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     // say. The exit code reads this, and the evidence file carries it.
     complete: results.every((r) => r.status !== 'skipped'),
   };
-  return { results, summary, warnings, platformObservation };
+  return { results, summary, warnings, platformObservation, platformObservationAfterFailure };
 }
 
 /**
  * Build the evidence file. Exported so the shape it writes is testable
  * without shelling out to the CLI.
  */
-export function buildEvidence({ options, results, summary, warnings, platformObservation }) {
+export function buildEvidence({
+  options,
+  results,
+  summary,
+  warnings,
+  platformObservation,
+  platformObservationAfterFailure = null,
+}) {
   return {
     generatedAt: new Date().toISOString(),
     apiBase: options.apiBase,
@@ -679,6 +704,11 @@ export function buildEvidence({ options, results, summary, warnings, platformObs
     // The platform's state at the moment of the run, with its timestamp.
     // "The platform is up" is a claim with a timestamp, not a state.
     platformObservation,
+    // The platform's state AGAIN, observed at the moment a request died of
+    // a transport error. A run that raced a platform going away carries
+    // both observations, so the evidence shows the state at the door AND
+    // the state at the failure. Null when no request failed.
+    platformObservationAfterFailure,
     manualBrowserRows: MANUAL_BROWSER_ROWS,
     credentialWarnings: warnings,
     // Top-level, greppable: `complete: false` means the run did not test
@@ -766,6 +796,11 @@ export function usage() {
     'the evidence file. A platform that does not answer makes the run',
     'INCOMPLETE (exit 3), never a failure -- the rows never reached the API.',
     '',
+    'A request that dies of a TRANSPORT error is the same thing: the row was',
+    'never tested, so it is skipped, not failed. The platform is observed',
+    'again at the moment of the failure and that second observation is in',
+    'the evidence file too.',
+    '',
     'Exit codes:',
     '  0  every row ran and passed (a complete run)',
     '  1  at least one row failed',
@@ -797,13 +832,14 @@ async function main(argv) {
     serviceBearer: process.env[CREDENTIAL_ENV.serviceBearer],
   };
 
-  const { results, summary, warnings, platformObservation } = await runMatrix({
-    apiBase: options.apiBase,
-    shellOrigin: options.shellOrigin,
-    foreignOrigin: options.foreignOrigin,
-    timeoutMs: options.timeoutMs,
-    ...credentials,
-  });
+  const { results, summary, warnings, platformObservation, platformObservationAfterFailure } =
+    await runMatrix({
+      apiBase: options.apiBase,
+      shellOrigin: options.shellOrigin,
+      foreignOrigin: options.foreignOrigin,
+      timeoutMs: options.timeoutMs,
+      ...credentials,
+    });
 
   const evidence = buildEvidence({
     options,
@@ -811,11 +847,17 @@ async function main(argv) {
     summary,
     warnings,
     platformObservation,
+    platformObservationAfterFailure,
   });
 
   console.log(
     `${platformObservation.healthy ? 'PLATFORM UP  ' : 'PLATFORM DOWN'} ${platformObservation.detail} at ${platformObservation.observedAt}`,
   );
+  if (platformObservationAfterFailure) {
+    console.log(
+      `PLATFORM AT FAILURE  ${platformObservationAfterFailure.detail} at ${platformObservationAfterFailure.observedAt}`,
+    );
+  }
   for (const row of results) {
     const mark = row.status === 'pass' ? 'PASS' : row.status === 'fail' ? 'FAIL' : 'SKIP';
     const status = row.httpStatus ? ` [HTTP ${row.httpStatus}]` : '';

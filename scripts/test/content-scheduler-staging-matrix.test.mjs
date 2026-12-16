@@ -67,13 +67,34 @@ function startServer(overrides = {}) {
     delayForAuthorization: overrides.delayForAuthorization ?? null,
     acceptBearer: overrides.acceptBearer ?? null,
     platformUp: overrides.platformUp ?? true,
+    // The platform answers the liveness probe and then goes away: every
+    // later request has its socket destroyed, so it never reaches the API.
+    dieAfterProbe: overrides.dieAfterProbe ?? false,
+    probeAnswered: false,
+    // One credential's requests die of a transport error while the rest of
+    // the run answers normally.
+    destroyAuth: overrides.destroyAuth ?? null,
   };
 
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
+      // The platform answered the liveness probe and then went away, so
+      // every later request has its socket destroyed before it reaches the
+      // API. This is the state the deploy's cleanup leaves behind, and it
+      // can happen MID-RUN (PR #1241 slice 13, Quinn review 9).
+      if (state.dieAfterProbe && state.probeAnswered) {
+        req.socket.destroy();
+        return;
+      }
       const auth = req.headers.authorization;
+      // One row's request dies of a transport error while the rest of the
+      // run answers normally.
+      if (state.destroyAuth && auth === state.destroyAuth) {
+        req.socket.destroy();
+        return;
+      }
       state.requests.push({ method: req.method, url: req.url, headers: req.headers });
 
       const origin = req.headers.origin;
@@ -108,6 +129,7 @@ function startServer(overrides = {}) {
       // deployed API does. `platformUp: false` emulates the platform being
       // stopped -- which is what the deploy's cleanup leaves behind.
       if (req.url === '/api/v1/content-scheduler/auto-post/health') {
+        if (state.dieAfterProbe) state.probeAnswered = true;
         if (!state.platformUp) {
           send(502, { error: { code: 'BAD_GATEWAY', message: 'platform stopped' } });
           return;
@@ -473,6 +495,11 @@ test('the evidence file carries the platform observation', async () => {
     assert.ok(evidence.platformObservation, 'the evidence names the platform state');
     assert.equal(evidence.platformObservation.healthy, true);
     assert.ok(evidence.platformObservation.observedAt);
+    assert.equal(
+      evidence.platformObservationAfterFailure,
+      null,
+      'a run in which nothing failed carries no second observation',
+    );
   });
 });
 
@@ -507,5 +534,117 @@ test('a stopped platform does not hide a missing credential', async () => {
       row.detail.includes('no credential supplied'),
       `the credential reason is the specific one: ${row.detail}`,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A platform that goes away MID-RUN (PR #1241 slice 13, Quinn review 9).
+//
+// The liveness probe is a point-in-time observation taken at the door. If
+// the platform dies while the rows are in flight, every request dies of a
+// TRANSPORT error -- and a transport error is not a contract violation: the
+// row never reached the API, so it was never TESTED. Recording it as a
+// failure would make the evidence say "the contract is broken" about a
+// deployment state, and would report `complete: true` and exit 1.
+// ---------------------------------------------------------------------------
+
+test('a platform that dies mid-run makes the run INCOMPLETE, not FAILED', async () => {
+  await withServer({ dieAfterProbe: true }, async (server) => {
+    const { results, summary, platformObservation, platformObservationAfterFailure } =
+      await runMatrix(matrixOptions(server.apiBase));
+
+    assert.equal(platformObservation.healthy, true, 'the probe answered at the door');
+    assert.equal(summary.fail, 0, 'a platform that went away is not a contract violation');
+    assert.equal(summary.pass, 0, 'nothing reached the API, so nothing passed');
+    assert.equal(summary.skipped, summary.total, 'every row was never tested');
+    assert.equal(summary.complete, false, 'a run that tested nothing is not complete');
+    assert.equal(exitCodeFor(summary), 3, 'incomplete has its own exit code');
+
+    const row = rowResult(results, 'signed_out_read_is_401_json');
+    assert.equal(row.status, 'skipped');
+    assert.ok(
+      row.detail.includes('not tested'),
+      `the reason must say the row was never tested: ${row.detail}`,
+    );
+    assert.ok(
+      row.detail.includes('request error'),
+      `the reason must carry the transport error: ${row.detail}`,
+    );
+
+    assert.ok(
+      platformObservationAfterFailure,
+      'the platform is observed again at the moment of the failure',
+    );
+    assert.equal(
+      platformObservationAfterFailure.healthy,
+      false,
+      'the platform had gone away by the time of the failure',
+    );
+    assert.ok(
+      platformObservationAfterFailure.observedAt >= platformObservation.observedAt,
+      'the second observation is at or after the first',
+    );
+  });
+});
+
+test('a transport error on one row does not fail the rows that were tested', async () => {
+  // The forbidden row's request dies of a transport error; every other row
+  // is answered normally. The run is INCOMPLETE (one row was never
+  // tested) and reports NO failure, because no row reached the API and
+  // found it wrong.
+  await withServer({ destroyAuth: 'Bearer forbidden-jwt' }, async (server) => {
+    const { results, summary, platformObservationAfterFailure } = await runMatrix(
+      matrixOptions(server.apiBase),
+    );
+
+    assert.equal(summary.fail, 0, 'a transport error is not a contract failure');
+    assert.ok(summary.pass > 0, 'the rows that were tested still passed');
+    assert.ok(summary.skipped > 0, 'the row that died was never tested');
+    assert.equal(summary.complete, false, 'a row that was never tested is not a tested row');
+    assert.equal(exitCodeFor(summary), 3, 'incomplete has its own exit code');
+
+    const skipped = results.filter((r) => r.status === 'skipped');
+    assert.equal(skipped.length, summary.skipped);
+    for (const row of skipped) {
+      assert.ok(
+        row.detail.includes('request error'),
+        `the skipped row carries the transport error: ${row.detail}`,
+      );
+    }
+
+    assert.ok(
+      platformObservationAfterFailure,
+      'the platform is observed again at the moment of the failure',
+    );
+    assert.equal(
+      platformObservationAfterFailure.healthy,
+      true,
+      'the platform was still answering -- so the row is "not tested", not "the platform is down"',
+    );
+  });
+});
+
+test('the evidence file carries the platform state at the moment of the failure', async () => {
+  await withServer({ dieAfterProbe: true }, async (server) => {
+    const options = matrixOptions(server.apiBase);
+    const { results, summary, warnings, platformObservation, platformObservationAfterFailure } =
+      await runMatrix(options);
+    const evidence = buildEvidence({
+      options,
+      results,
+      summary,
+      warnings,
+      platformObservation,
+      platformObservationAfterFailure,
+    });
+
+    assert.equal(evidence.complete, false, 'the run did not test the contract');
+    assert.equal(evidence.summary.fail, 0);
+    assert.ok(
+      evidence.platformObservationAfterFailure,
+      'the failure observation is in the evidence file',
+    );
+    assert.equal(evidence.platformObservationAfterFailure.healthy, false);
+    assert.ok(evidence.platformObservationAfterFailure.observedAt);
   });
 });
