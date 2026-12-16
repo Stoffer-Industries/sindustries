@@ -964,12 +964,12 @@ test('a credential that outlives the wait window produces no lifetime warning', 
 test('a row skipped because the platform wait spent the credential says so, and names the way out', async () => {
   // The platform never answers inside the window, so the wait runs for the
   // whole window -- longer than this credential's life.
-  const token = makeJwt({ exp: Math.floor(Date.now() / 1000) + 2 });
+  const token = makeJwt({ exp: (Date.now() + 500) / 1000 });
   await withServer({ platformUp: false }, async (server) => {
     const { results } = await runMatrix(
       matrixOptions(server.apiBase, {
         bearer: token,
-        platformWaitMs: 2400,
+        platformWaitMs: 900,
         platformPollIntervalMs: 100,
       }),
     );
@@ -977,6 +977,152 @@ test('a row skipped because the platform wait spent the credential says so, and 
     assert.equal(row.status, 'skipped');
     assert.match(row.detail, /the platform wait spent it/);
     assert.match(row.detail, /Mint the credential after the platform answers/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The skip reason must not assert the platform's state without checking it
+// (PR #1241, slice 21 -- Quinn review 17, finding).
+//
+// The second arm of the skip branch said "the platform took 2401ms to
+// answer ... the platform is awake now" with no `healthy` check anywhere in
+// it. It is reachable with a platform that NEVER answered -- the wait ends
+// on the window, the platform is still booting -- so both clauses were
+// false at the moment they were printed, and the advice ("mint the
+// credential after the platform answers and run again") sent the operator
+// back into the same loop, now with a false belief about the platform.
+test('a row skipped because the platform wait spent the credential never claims the platform is awake when it did not answer', async () => {
+  const token = makeJwt({ exp: (Date.now() + 500) / 1000 });
+  await withServer({ platformUp: false }, async (server) => {
+    const { results } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: token,
+        platformWaitMs: 900,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.doesNotMatch(
+      row.detail,
+      /awake/,
+      'a platform that never answered is not awake, and the reason must not say it is',
+    );
+    assert.doesNotMatch(
+      row.detail,
+      /to answer/,
+      'the parenthetical cannot claim the platform answered when it did not',
+    );
+    assert.match(
+      row.detail,
+      /the wait took \d+ms/,
+      'the parenthetical claims the WAIT, which is the fact it has',
+    );
+    assert.match(
+      row.detail,
+      /did not answer/,
+      'the platform did not answer, and the reason says so',
+    );
+    assert.doesNotMatch(
+      row.detail,
+      /so the next run will reach this row/,
+      'a platform that did not answer is not a way to reach the row',
+    );
+    assert.match(
+      row.detail,
+      /the next run needs a live platform as well/,
+      'a platform that did not answer has to come up first',
+    );
+  });
+});
+
+test('a row skipped because the platform wait spent the credential says the platform answered when it did', async () => {
+  // The SAME arm, with a platform that becomes ready inside the wait: the
+  // wait spent the credential AND the platform answered. The reason says
+  // both -- it does not go quiet about the platform when the platform is
+  // the one thing the operator needs to know.
+  const token = makeJwt({ exp: (Date.now() + 250) / 1000 });
+  await withServer({ delayMs: 400 }, async (server) => {
+    const { results } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: token,
+        platformWaitMs: 900,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.match(row.detail, /the platform wait spent it/);
+    assert.match(
+      row.detail,
+      /the platform was observed again at \d{4}-\d{2}-\d{2}T[^ ]+: answered/,
+      'a platform that answered is reported as having answered',
+    );
+    assert.match(
+      row.detail,
+      /so the next run will reach this row/,
+      'a platform that answered is the way out of this arm',
+    );
+    assert.doesNotMatch(
+      row.detail,
+      /the next run needs a live platform as well/,
+      'a platform that answered does not need to come up first',
+    );
+  });
+});
+
+test('a skip reason that mentions the platform quotes a FRESH observation, with its timestamp', async () => {
+  // "The platform is awake NOW" is a claim with a timestamp, not a state:
+  // the door observation can be as old as the run's own latency, and the
+  // platform stops its Machine when it goes idle. The transport-error path
+  // in the same function already re-observes the platform for exactly this
+  // reason; the expiry path now does the same (PR #1241 review 17).
+  const token = makeJwt({ exp: (Date.now() + 400) / 1000 });
+  // The platform is WAKING UP (the first five liveness probes answer 502,
+  // so the wait ends on its answer) and every API row takes 300 ms, so the
+  // fresh observation lands about a second after the one at the door. The
+  // gap is what makes the two distinguishable: without it they can share
+  // a millisecond, and a pin that cannot tell them apart cannot catch a
+  // reason that quotes the OLD one.
+  await withServer({ platformUpAfter: 5, apiDelayMs: 300 }, async (server) => {
+    const { results, platformObservation, platformObservationAfterSkip } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: token,
+        platformWaitMs: 2400,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.ok(platformObservationAfterSkip, 'the platform is observed again at the skip');
+    assert.ok(
+      platformObservationAfterSkip.observedAt >= platformObservation.observedAt,
+      'the observation behind the claim is not older than the one at the door',
+    );
+    assert.match(
+      row.detail,
+      /the platform was observed again at \d{4}-\d{2}-\d{2}T[^ ]+: (answered|did not answer)/,
+      'the claim about the platform carries the timestamp of the observation behind it',
+    );
+    assert.ok(
+      row.detail.includes(platformObservationAfterSkip.observedAt),
+      'the claim quotes the FRESH observation, not the one at the door',
+    );
+    assert.ok(
+      !row.detail.includes(platformObservation.observedAt),
+      'the observation at the door is not the one the claim quotes',
+    );
+    const evidence = buildEvidence({
+      options: { apiBase: server.apiBase },
+      results,
+      summary: { total: 1, pass: 0, fail: 0, skipped: 1, complete: false },
+      warnings: [],
+      platformObservation,
+      platformObservationAfterSkip,
+    });
+    assert.ok(
+      evidence.platformObservationAfterSkip,
+      'the evidence file carries the observation behind the skip reason',
+    );
   });
 });
 
@@ -1048,11 +1194,11 @@ test('the three skip reasons are three different sentences, not one sentence wit
     details.between = rowResult(b.results, 'authorized_read_is_200').detail;
   });
   await withServer({ platformUp: false }, async (server) => {
-    const spent = makeJwt({ exp: (Date.now() + 2000) / 1000 });
+    const spent = makeJwt({ exp: (Date.now() + 500) / 1000 });
     const c = await runMatrix(
       matrixOptions(server.apiBase, {
         bearer: spent,
-        platformWaitMs: 2400,
+        platformWaitMs: 900,
         platformPollIntervalMs: 100,
       }),
     );
@@ -1060,11 +1206,18 @@ test('the three skip reasons are three different sentences, not one sentence wit
   });
 
   // Strip the timestamp (and the env var name that follows it): what is
-  // left is the sentence the operator actually reads.
+  // left is the sentence the operator actually reads. The platform's
+  // observation timestamp and the wait's length go too -- they are
+  // numbers that MOVE, so leaving them in would let two sentences that
+  // differ only in a number look different.
   const sentences = Object.fromEntries(
     Object.entries(details).map(([k, v]) => [
       k,
-      v.replace(/credential expired at [^;]+;/, 'credential expired at <time>;'),
+      v
+        .replace(/credential expired at [^;]+;/, 'credential expired at <time>;')
+        .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>')
+        .replace(/\d+ms/g, '<ms>')
+        .replace(/\d+ attempt/g, '<n> attempt'),
     ]),
   );
   assert.equal(
