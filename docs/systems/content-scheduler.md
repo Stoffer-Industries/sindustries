@@ -104,7 +104,7 @@ This index is the **domain idempotency key** for the CTO Craft ingestion workflo
 ```
 
 - `draft` is used by trusted imports such as CTO Craft while Tom reviews copy. Scheduling a draft promotes it to `queued`; queued items then require explicit approval before publishing. Unscheduled drafts remain review-only.
-- `published` is reached only via `POST /items/:id/publish` (manual) or via the auto-post worker. Both call the shared `publishContentSchedulerItem` service.
+- `published` is reached only via a manual publish command (`POST /items/:id/manual-publish` for the browser, `POST /items/:id/publish` for the worker) or via the auto-post worker. Both call the shared `publishContentSchedulerItem` service.
 - `removed` is a soft-delete; rows are retained.
 
 ### CTO Craft integration (task 9dfe56e4)
@@ -139,6 +139,10 @@ Browser-facing routes (the scheduler reads and mutations under `/content-schedul
 
 Every other `/content-scheduler/auto-post/**` route (reconcile, items) stays behind the browser gate. The anonymous shape carries no browser-facing scheduler data, so the unauthenticated-visitor rule above still holds for it.
 
+**Browser authorization states.** The Content Scheduler tab resolves its own authorization before it loads any data: it calls `GET /auth/principal` first and only fetches items when the answer is `200`. A `403` renders a tab-local **Not authorized** state and mounts no calendar or composer; a `401` — or a token that could not be obtained at all — renders a fail-closed authentication error with an explicit **Retry**. Any scheduler data already on screen is cleared when the credential stops being accepted, and the background poll stops while the tab is in a refused state.
+
+**Auth-failure telemetry.** Both sides emit a sanitized structured event on an authentication refusal: the API (`services/content-scheduler-api/src/middleware/requireAuth.ts`) logs the route template, method, status, reason category, environment, correlation id and principal kind when known; the browser client (`apps/mission-control/src/contentSchedulerApi.js`) logs the route template, method, status and reason. Neither event carries a bearer value, a cookie, a raw claim, a full Clerk user id, service credential material, item content, or approval data.
+
 The legacy `tasks_api_session` cookie path (cookie parsing plus the cross-schema `tasks_api."ApprovalSession"` read) was removed with the Clerk cutover: the browser credential for this service is a bearer token, never a cookie. Machine callers are unaffected — they keep their own route-specific secrets (`x-actor-secret` for the publish worker, `x-content-ingest-secret` for the CTO Craft import), and those routes are mounted before the browser gate so the gate can never shadow them.
 
 Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` (task `7f3ba2e1`).
@@ -150,7 +154,8 @@ Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` (task `7f3ba2e1
 | `PATCH` | `/content-scheduler/items/:id` | Edit `body`, `scheduledFor`, `source`, `sourceRef`. Scheduling a draft promotes it to `queued`; reschedules preserve HH:MM client-side and the server stores ISO. Re-evaluates the auto-post schedule when `scheduledFor` changes. Returns 503 `AUTO_POST_SCHEDULE_FAILED` if the adapter rejects. |
 | `POST` | `/content-scheduler/items/:id/approve` | Set `approvedAt`/`approvedBy`. Enqueues auto-post job. Returns 503 `AUTO_POST_SCHEDULE_FAILED` if the adapter rejects the enqueue. |
 | `POST` | `/content-scheduler/items/:id/unapprove` | Clear approval. Cancels auto-post job. |
-| `POST` | `/content-scheduler/items/:id/publish` | Manual publish. Runs `guardPublish` then `publishContentSchedulerItem`. On success, cancels any in-flight delayed job and bumps the schedule version. |
+| `POST` | `/content-scheduler/items/:id/publish` | **Worker-owned** manual publish. Authenticated by the machine `x-actor-secret` header; a browser or Clerk bearer alone is rejected. Mounted before the browser gate. Runs `guardPublish` then `publishContentSchedulerItem`. On success, cancels any in-flight delayed job and bumps the schedule version. |
+| `POST` | `/content-scheduler/items/:id/manual-publish` | **Browser-owned** manual publish. Same gate as every other browser route (Clerk session bearer or scheduler service bearer). The actor is the verified principal only — a client-supplied `x-actor` header cannot override it — and the response echoes that actor. Runs the SAME publish implementation as the worker route (`services/content-scheduler-api/src/routes/contentSchedulerManualPublish.ts`). |
 | `POST` | `/content-scheduler/items/:id/remove` | Soft-delete; sets `status=removed`, `removedAt=now`. Cancels any in-flight delayed job. |
 | `POST` | `/content-scheduler/reorder` | Body: `{ ids: string[] }`. Rewrites `position` for `queued` items only. |
 | `GET` | `/content-scheduler/today-status` | `{ publishedCount, cap, publishedItemId }` for `Pacific/Auckland` today. Drives the day-status banner and the "max reached" UI hint. |
@@ -174,7 +179,7 @@ The route maps each guard code to a structured `4xx`/`5xx` response with a stabl
 ### Calendar view
 
 1. Mission Control mounts `ContentSchedulerTab`.
-2. On mount the tab calls `GET /items` and `GET /today-status` in parallel; the 10s `setInterval` keeps them fresh while the tab is mounted.
+2. The tab first calls `GET /auth/principal` with the Clerk session bearer. Only a `200` allows it to proceed; `403` renders the not-authorized state and `401` a fail-closed authentication error. On success the tab calls `GET /items` and `GET /today-status` in parallel; the 30s `setInterval` keeps them fresh while the tab is mounted and visible.
 3. `groupItemsForCalendar(items, days, 'Pacific/Auckland')` partitions items into one bucket per day-key plus an `Unscheduled` bucket for items with no `scheduledFor` or a date outside the 10-day window.
 4. The grid renders 10 day columns labelled "Wed 16 Jul" style (weekday short + day + month short), plus an `Unscheduled` overflow panel.
 5. Tom drags a non-published card onto a different day column:
@@ -216,7 +221,7 @@ detection is a separate API product decision.
 ### Publish (manual)
 
 1. Tom clicks **Publish** on an approved item whose `scheduledFor` has arrived.
-2. The Mission Control client calls `POST /items/:id/publish` with `x-actor: Tom`.
+2. The Mission Control client calls `POST /items/:id/manual-publish` with the Clerk session bearer. It does **not** call the worker-owned `POST /items/:id/publish` (that route requires the machine `x-actor-secret`), and it sends no `x-actor` header: the verified principal is the only actor the route accepts.
 3. The route calls `guardPublish(item, today)`. Any non-`ok` outcome is returned as a structured `409` (cap) or `400` (not approved) response.
 4. On `ok`, the route calls `publishContentSchedulerItem` which:
    - Fetches the X client (`RealXClient` or `FakeXClient`).

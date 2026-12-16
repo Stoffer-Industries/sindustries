@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 
 vi.mock('../contentSchedulerApi.js', () => ({
+  fetchPrincipal: vi.fn(),
   listItems: vi.fn(),
   createItem: vi.fn(),
   updateItem: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('../contentSchedulerApi.js', () => ({
 }));
 
 import {
+  fetchPrincipal,
   listItems,
   createItem,
   updateItem,
@@ -134,6 +136,8 @@ describe('ContentSchedulerTab', () => {
     // reload() promise chain that the component relies on to populate
     // items. The dedicated 10s-refresh test installs fake timers locally.
     vi.setSystemTime(new Date('2026-07-18T15:00:00.000Z'));
+    // The tab probes the principal before it loads any scheduler data.
+    fetchPrincipal.mockResolvedValue({ actor: 'Tom', kind: 'clerk_session' });
     listItems.mockResolvedValue(fixture());
     getTodayStatus.mockResolvedValue(TODAY_OK);
     createItem.mockResolvedValue({ id: 'new-id', body: 'New tweet', status: 'queued', source: 'manual', position: 1 });
@@ -210,7 +214,9 @@ describe('ContentSchedulerTab', () => {
     render(<ContentSchedulerTab />);
     await waitFor(() => expect(screen.getByTestId('pulse-content-scheduler')).toBeTruthy());
     fireEvent.click(screen.getByTestId(`content-scheduler-publish-${APPROVED_ID}`));
-    await waitFor(() => expect(publishItem).toHaveBeenCalledWith(APPROVED_ID, 'Tom'));
+    // The browser publish command carries no client-side actor: the
+    // server uses the verified principal (task 7f3ba2e1 slice 2).
+    await waitFor(() => expect(publishItem).toHaveBeenCalledWith(APPROVED_ID));
   });
 
   it('remove button calls the remove endpoint', async () => {

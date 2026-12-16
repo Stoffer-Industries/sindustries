@@ -93,6 +93,16 @@ surface.
      `@sindustries/design-tokens/styles.css` palette that the shell
      already loads — no new opaque colours.
 7. **Manage the Content Scheduler 10-day calendar.** User is on the Content tab.
+   - **Principal probe first.** On mount the tab calls
+     `GET /api/v1/auth/principal` with the Clerk session bearer BEFORE it
+     fetches any scheduler data. A `200` permits the data load; a `403`
+     renders a tab-local **Not authorized** state ("You are signed in, but
+     this account is not authorized for the Content Scheduler") and mounts
+     neither the calendar nor the composer; a `401` — or a token that could
+     not be obtained at all — renders a fail-closed authentication error
+     with an explicit **Retry**. Any scheduler data already on screen is
+     cleared when the credential stops being accepted, and the background
+     poll stops while the tab is in a refused state.
    - On mount, fetches the queue from the Content Scheduler API
      (`/api/v1/content-scheduler/items`) and today's publish status
      (`/api/v1/content-scheduler/today-status`).
@@ -163,6 +173,13 @@ surface.
      publish is still available in the composer flow for on-demand posting;
      event-driven auto-publish on `scheduledFor` arrival is documented in the
      [auto-post system spec](../../docs/systems/content-scheduler.md#auto-post-event-driven-delayed-jobs).
+   - **Browser publish command.** The Publish button calls
+     `POST /api/v1/content-scheduler/items/:id/manual-publish` with the Clerk
+     session bearer. It does not call the worker-owned
+     `POST /items/:id/publish` (that route requires the machine
+     `x-actor-secret`, which the browser never holds), and it sends no
+     `x-actor` header — the server attributes the publish to the verified
+     principal.
    - **Max-three-published-per-day guard.** When Tom drags a card onto a
      day column that already has three published items, the drop is refused
      at the UI layer with the inline error `"Daily cap reached
@@ -219,6 +236,7 @@ specimen mount.
 | Content Scheduler 10-day calendar | Vitest: `tabs/ContentSchedulerTab.test.jsx` covers composer create/approve/publish/remove, calendar grid layout, Unscheduled overflow, drag-and-drop reschedule (HH:MM preservation + 09:00 default), max-three-per-day drop guard, published read-only badge, today-status banner; pure helpers in `tabs/contentSchedulerCalendar.test.js` cover NZST/NZDT offset + DST start edge + day-key grouping |
 | Content Scheduler open-edit draft ownership | Vitest: `tabs/ContentSchedulerEditDraft.test.jsx` covers the 30s refresh against an open edit form — single and thread drafts survive an unchanged poll and a changed poll, a non-edited row still refreshes while another row is mid-edit, **Save** sends the local draft rather than the polled server copy, and **Cancel** discards the draft back to the latest server copy |
 | Content Scheduler background poll cadence | Vitest: `tabs/useContentScheduler.test.jsx` covers the 30s cadence (and the absence of a poll at the old 10s point), no interval work while the tab is hidden, an immediate refresh when the tab becomes visible again, and an immediate refresh on `window.focus` |
+| Content Scheduler authorization states | Vitest: `tabs/useContentScheduler.test.jsx` covers the principal probe running BEFORE the data load, the not-authorized state on a 403 (no data loaded), stale data cleared when a later poll is refused, and the fail-closed error state when the token cannot be obtained; `contentSchedulerApi.test.js` covers the browser manual-publish route, the principal probe request, the preserved 401/403 error envelopes, and the no-fetch-on-token-failure rule |
 
 ## Data Sources
 

@@ -53,6 +53,10 @@ import {
   decideAutoPostAction,
   getJobSchedulerAdapter
 } from './contentSchedulerJobs.ts';
+import {
+  executeManualPublish,
+  sendManualPublishOutcome
+} from './contentSchedulerManualPublish.ts';
 
 
 function actor(req: any): string {
@@ -635,6 +639,42 @@ contentSchedulerRouter.post('/content-scheduler/items/:id/unapprove', async (req
     if (refreshed) return res.json({ data: refreshed });
 
     res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+contentSchedulerRouter.post('/content-scheduler/items/:id/manual-publish', async (req, res, next) => {
+  try {
+    const id = parseId(req.params.id);
+    if (!id) return badRequest(res, 'INVALID_ID', 'Invalid id');
+
+    // The actor is the VERIFIED principal only. `x-actor` is a client
+    // controlled header and never selects the actor of a publish; the
+    // browser route ignores it entirely (AC5: "the separate browser
+    // manual-publish command uses only the verified human actor").
+    const verifiedActor = req.user?.actor;
+    if (!verifiedActor) {
+      // Defensive only: the `requireAuthenticatedUser` gate above this
+      // router answers 401 AUTH_REQUIRED before any handler runs.
+      return sendError(
+        res,
+        401,
+        'AUTH_REQUIRED',
+        'A valid session or service credential is required'
+      );
+    }
+
+    const outcome = await executeManualPublish(id);
+    if (outcome.ok) {
+      // Sanitized audit line: actor and item id only. No bearer value,
+      // no claim, no body, no approval data.
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[content-scheduler] manual publish by principal '${verifiedActor}' (kind=${req.user?.kind ?? 'unknown'}) item=${id}`
+      );
+    }
+    return sendManualPublishOutcome(res, outcome, { actor: verifiedActor });
   } catch (err) {
     next(err);
   }
