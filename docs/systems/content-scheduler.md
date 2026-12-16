@@ -1,7 +1,7 @@
 # Content Scheduler
 
 **Status:** Live (calendar view + event-driven auto-post shipped)
-**Last updated:** 2026-10-07
+**Last updated:** 2026-12-16 (Clerk bearer cutover, task `7f3ba2e1`)
 **Owner:** Rowan (engineering) · Tom (product)
 **Repos:** `Stoffer-Industries/sindustries`
 **Related PRs:**
@@ -16,6 +16,7 @@
 - [Calendar view](../specs/content-scheduler-calendar-view-2026-07-16-tech-design.md)
 - [Auto-post](../specs/content-scheduler-auto-post-2026-07-16-tech-design.md)
 - [Service extraction](../specs/content-scheduler-service-extraction-tech-design.md)
+- [Clerk login](../specs/content-scheduler-clerk-auth-tech-design.md) — the browser bearer cutover (task `7f3ba2e1`, PR #1241)
 
 ---
 
@@ -49,6 +50,8 @@ Manual publish is still available. Auto-publish of approved items whose `schedul
 ### Service boundary
 
 The backend was extracted from Tasks API by task `94d5e4fc` and now runs from `services/content-scheduler-api`. It owns its Prisma schema, HTTP routes, authentication boundary, queue adapter, and publishing integration. No Tasks API compatibility proxy exists. Mission Control calls the dedicated service directly; the browser never holds X credentials.
+
+**The browser credential for this service is a bearer token, never a cookie.** Mission Control sends the shared Sindustries Clerk session JWT as `Authorization: Bearer <token>` on every scheduler request, and the API resolves the principal before any route handler or Prisma query runs. Machine callers keep their own route-specific secrets and their service-principal path; a Clerk user token is never accepted on a service-only route. The browser-visible surface of this service is documented in the [API surface](#api-surface) section below, and the shell-side topology in `docs/systems/mission-control.md`.
 
 In cloud staging both run inside the ONE Fly app `sindustries-platform-staging` (task `219fb673`): the HTTP API is a child process on `127.0.0.1:4003` behind the in-container nginx router, and the worker is a queue-bound child process with no HTTP listener (`infra/cloud/platform/platform-services.mjs`). Both read the same Content Scheduler database schema and the same `content-scheduler-auto-post` BullMQ queue — the API enqueues, the worker consumes — but they now share fate with the rest of the platform rather than deploying and scaling independently: one Machine, so a deploy restarts both and `fly releases rollback` is app-wide. The per-service staging apps named in earlier revisions of this document were destroyed in the 2026-11-07 cutover and are not recreated; `infra/cloud/scripts/tests/retired-staging-apps.test.sh` fails the build if an operator surface references one.
 
@@ -294,6 +297,23 @@ The auto-post flow is a delayed-job trigger that fires **once** at each item's `
 - `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS` — JSON array of `{ "clerkUserId": "user_...", "actor": "..." }`. The allowlist is keyed by the immutable Clerk `sub`; email is never an authorization key.
 - `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES` — comma-separated EXACT origins (no wildcards, no paths) allowed to present a Clerk session token.
 - In production all of the above are required: the service fails to boot rather than start with an un-authorizable browser surface.
+- `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES` — comma-separated EXACT Mission Control origins. This list is also the source of the authorised Clerk `azp` set (see [Deployment contract](#deployment-contract) below): the allow-list is derived, so widening it widens authorisation.
+
+#### Deployment contract
+
+The service env vars above are not set directly by an operator. The platform provisions them, and the contract spans six places — a required-source list that lives in only one of them is not a contract:
+
+| Stage | Staging | Production |
+|---|---|---|
+| Environment source (GitHub) | `STAGING_CONTENT_SCHEDULER_API_CLERK_{SECRET_KEY,ISSUER,AUTHORIZED_USERS}` | `PRODUCTION_CONTENT_SCHEDULER_API_CLERK_{SECRET_KEY,ISSUER,AUTHORIZED_USERS}` |
+| App-level secret (Fly) | `PLATFORM_CONTENT_SCHEDULER_API_CLERK_{SECRET_KEY,ISSUER,AUTHORIZED_USERS}` | same names |
+| Child process env var | `CLERK_SECRET_KEY`, `CONTENT_SCHEDULER_API_CLERK_{ISSUER,AUTHORIZED_USERS,AUTHORIZED_PARTIES}` | same names |
+
+- The mapping lives in `infra/cloud/platform/platform-environments.mjs` (source names + `requiredSourceNames`), `infra/cloud/platform/platform-provision-secrets.mjs` (app-level registration) and `infra/cloud/platform/platform-services.mjs` (child-process mapping).
+- The local→source translation table is `LOCAL_SOURCE_MAP` in `infra/cloud/scripts/bootstrap-platform.sh`; the published local keys are in `infra/cloud/env/bootstrap-{staging,production}.env.example`; the environment sources are provided by `.github/workflows/deploy-{staging,production}-platform.yml`.
+- `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES` is not an operator-entered value — it is derived per environment from that environment's own Mission Control origin (`corsAllowedOrigins.contentSchedulerApi`), and the Clerk `azp` set is derived from it in turn. **The Clerk `azp` check is the environment separator:** a staging-origin token is rejected by the production scheduler even though both environments share one Clerk instance and therefore one issuer.
+- Every fixture that mirrors this contract must move with it: `infra/cloud/scripts/tests/bootstrap-{staging,platform}.test.sh`, `infra/cloud/platform/tests/platform-provision-secrets-cli.test.mjs` (`stagingEnv()`), `infra/cloud/platform/tests/platform-supervisor.test.mjs` (`fullParentEnv()`), and `tests/cloud/fixtures/production-provisioning-state.example.json`. The manifest alone is not the contract.
+- If the environment sources are missing, the provisioning refusal is correct and the service must not be deployed around it. Localhost-only evidence cannot satisfy the deployed acceptance criteria.
 
 ---
 
@@ -415,8 +435,10 @@ When `CONTENT_SCHEDULER_JOB_ADAPTER=bullmq`, both the API process and the worker
 | UI (`ContentSchedulerTab.jsx`) | `ContentSchedulerTab.test.jsx` covers mount/loading/error/retry, calendar grid layout, drag-and-drop reschedule, Unscheduled overflow, published read-only badge, max-three-per-day inline error, today-status banner |
 | API (`services/content-scheduler-api`) | `contentScheduler.test.ts` covers CRUD, approve/unapprove, publish guard outcomes (incl. `not_approved`, `already_published_today`, `missing_credentials`), reorder, today-status |
 | Auto-post (`services/content-scheduler-api`) | `contentSchedulerAutoPost.test.ts` covers the job queue adapter, BullMQ placeholder, in-process timer, end-to-end publish-via-auto-post. `contentSchedulerAutoPostDurable.test.ts` covers the BullMQ adapter (deterministic jobId, delay/attempts, cancel/hasJob/ping/queueStats/close), `reconcileAutoPostItems` (re-enqueue / scheduled-active / overdue / limit), `describeItemForReconcile`, and the `resolveRedisUrl` env precedence. |
+| Auth (`services/content-scheduler-api`) | `authPrincipal.test.ts` covers principal resolution and the `GET /auth/principal` probe; `clerkGate.test.ts` covers the `401`/`403` gate before Prisma; `manualPublish.test.ts` covers the browser manual-publish route and the actor the route accepts; `corsAllowHeaders.test.ts` covers exact-origin CORS and preflight; `autoPostHealthGate.test.ts` covers the liveness exception to the browser gate |
+| Browser client (`apps/mission-control`) | `contentSchedulerApi.test.js` covers bearer-on-every-request, no fetch without a token, the preserved `401`/`403` envelopes, and the browser manual-publish route; `useContentScheduler.test.jsx` covers the principal probe before the data load and the not-authorized / fail-closed states |
 
-Mission Control suite: 161/161 green as of PR #257 merge.
+Mission Control suite: 161/161 green as of PR #257 merge. The Clerk cutover suites above were added with PR #1241 and are covered by the API and client suites in that PR.
 
 ---
 
@@ -436,6 +458,13 @@ Mission Control suite: 161/161 green as of PR #257 merge.
 | Auto-post worker entrypoint | `services/content-scheduler-api/src/workers/autoPostWorkerMain.ts` |
 | Prisma model | `services/content-scheduler-api/prisma/schema.prisma` |
 | App behavioural contract | `apps/mission-control/SPEC.md` (Flow 7) |
+| Principal resolution | `services/content-scheduler-api/src/middleware/authenticate.ts` |
+| Auth gate | `services/content-scheduler-api/src/middleware/requireAuth.ts` |
+| Browser manual publish | `services/content-scheduler-api/src/routes/contentSchedulerManualPublish.ts` |
+| Server env contract | `services/content-scheduler-api/src/config/env.ts` |
+| Clerk platform contract | `infra/cloud/platform/platform-environments.mjs` |
+| Browser client | `apps/mission-control/src/contentSchedulerApi.js` |
+| Client auth state | `apps/mission-control/src/tabs/useContentScheduler.js` |
 
 ---
 
@@ -445,6 +474,7 @@ Mission Control suite: 161/161 green as of PR #257 merge.
 - **`draft` affordance**: the data model supports `draft` but the UI never produces one. If a "save without queueing" button is added, it should land in a follow-up PR.
 - **Multi-channel publishing**: ACs are X-only. TikTok, LinkedIn, etc. are future channels.
 - **Media attachments** (images / video): not supported in the model or the X client. Future work.
+- **Deployed staging evidence (AC4)**: the cross-origin bearer matrix — signed-out, allowed, forbidden, one reversible mutation, one sign-in, and no second prompt — must be run against a **deployed staging** API and Mission Control. Localhost-only evidence cannot satisfy it, and the six `*_CONTENT_SCHEDULER_API_CLERK_*` environment sources must exist before the staging API can boot at all. Until then no acceptance criterion is ticked.
 - **Thread composition**: a single Content Scheduler item is a single tweet. Thread drafts are out of scope for v1.
 - **Per-user actor attribution**: `approvedBy` is a free-form string. The future Multi-user support work should formalise this.
 - **BullMQ wiring**: the `bullmq` adapter is a throw-stub. Wire it up + add `bullmq`/`ioredis` deps + flip `CONTENT_SCHEDULER_JOB_ADAPTER` for production.

@@ -20,6 +20,11 @@ The MVP tabs are:
 - **Tasks** — embeds the existing `@sindustries/tasks-app` via `<iframe>`.
 - **Bookmarks** — placeholder, tracked under a separate spec.
 - **Flow metrics** — fetches directly from the Tasks API.
+- **Content Scheduler** — a **native** React tab. The browser calls the
+  dedicated Content Scheduler API cross-origin with a Clerk session bearer.
+  It is the one tab that is neither an iframe nor a Tasks-API caller, so it
+  has its own auth transport — see
+  [Native tab surfaces and the cross-origin bearer topology](#native-tab-surfaces-and-the-cross-origin-bearer-topology).
 
 This document captures the architectural decision for the Tasks tab's
 iframe embed and the related port/CSP/sandbox posture. It exists so the
@@ -106,6 +111,58 @@ oriented (the W27 SPEC's flow 1 contract).
   Clerk user tokens are never issued to them.
 - `docs/systems/tasks.md` is the source of truth for the
   Tasks app auth contract.
+
+### Native tab surfaces and the cross-origin bearer topology
+
+The Content Scheduler tab is **not** an iframe. It is a native React tab
+mounted by the shell, and the browser calls `services/content-scheduler-api`
+directly. That changes the credential in flight, so the two surfaces must not
+be conflated:
+
+| Surface | Shape | Credential in the browser | Cross-origin? |
+|---|---|---|---|
+| Tasks tab | `<iframe>` embed of `@sindustries/tasks-app` | the shared Clerk session, recognised across the frame boundary with no second prompt | yes — frame boundary |
+| Content tab | native React tab calling the Content Scheduler API | `Authorization: Bearer <Clerk session JWT>` on every request | yes — shell origin → API origin |
+
+- The shell and the Content Scheduler API are deployed on different origins
+  (the Mission Control app host and the platform host), so the browser
+  presents an **explicit bearer header, never a cookie**. The client asks
+  the existing Clerk provider for a fresh token through the `getAccessToken()`
+  seam and sends it on every scheduler request. `credentials: 'include'` was
+  removed with the Clerk cutover, and the legacy `tasks_api_session` cookie is
+  not a scheduler credential.
+- **One sign-in, no second prompt.** The Content Scheduler API verifies the
+  same Sindustries Clerk session the shell already holds, against the same
+  issuer. A session established on the Clerk primary is recognised by the
+  native tab without a second sign-in, exactly as it is inside the Tasks
+  iframe. No second Clerk application, provider, or sign-in surface was
+  introduced.
+- **A valid session is not sufficient.** The API maps Clerk subjects to
+  actors through a server-side allowlist, so a signed-in operator outside it
+  gets `403 AUTH_FORBIDDEN` and the tab renders a tab-local **Not
+  authorized** state with no calendar and no composer. A missing, malformed,
+  expired, wrong-issuer, or wrong-party credential is `401 AUTH_REQUIRED`,
+  answered before any route handler or Prisma query runs.
+- **Exact-origin CORS — and the allow-list is authorization-relevant.** The
+  API answers only the exact Mission Control origins in
+  `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES`. Because the authorised
+  Clerk `azp` set is *derived* from that same list
+  (`corsAllowedOrigins.contentSchedulerApi` in
+  `infra/cloud/platform/platform-environments.mjs`), adding an origin to it
+  also widens who the scheduler accepts. It is a security change, not only a
+  transport change, and must be reviewed as one.
+- **Machine callers are untouched.** Agents keep their own route-specific
+  secrets and their service-principal path. A Clerk user token is never
+  issued to them, and a Clerk token is never accepted on a service-only
+  route.
+- **Fail-closed pairing.** The API and Mission Control deploy and roll back
+  together as a pair. An old browser build fails closed during the interval;
+  it must never recover through public reads. Never reopen reads, restore a
+  cookie path, or disable auth to recover a frontend mismatch.
+
+Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` (task
+`7f3ba2e1`). The scheduler's own surface is documented in
+`docs/systems/content-scheduler.md`.
 
 ### Sandbox and CSP
 

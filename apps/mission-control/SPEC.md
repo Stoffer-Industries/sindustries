@@ -103,6 +103,33 @@ surface.
      with an explicit **Retry**. Any scheduler data already on screen is
      cleared when the credential stops being accepted, and the background
      poll stops while the tab is in a refused state.
+   - **Signed-out flow.** A visitor with no Clerk session reaches the
+     Content tab without a usable session: the shell's own sign-in gate
+     applies before the tab mounts, and the tab never fetches scheduler
+     data. If a session cannot be obtained inside the tab, the client
+     makes **no request at all** — there is no unauthenticated read to fall
+     back to, and the tab renders a fail-closed authentication error with
+     an explicit **Retry**. The API's own answer to an anonymous request is
+     `401 AUTH_REQUIRED` JSON, not an HTML redirect: the redirect is the
+     shell's job, not the API's.
+   - **Forbidden flow.** The visitor is signed in, but their Clerk subject
+     is not on the scheduler allowlist. The principal probe answers `403
+     AUTH_FORBIDDEN`, the tab renders **Not authorized** ("You are signed
+     in, but this account is not authorized for the Content Scheduler"),
+     mounts neither the calendar nor the composer, and no item data is
+     fetched. There is no invitation to create an account — an
+     authenticated-but-unauthorised identity is a server-side allowlist
+     decision, never a self-serve signup.
+   - **Authorised flow.** The visitor is signed in and their subject is
+     allowlisted. The probe answers `200`, the tab fetches the queue and
+     today's publish status in parallel, and every later request carries a
+     fresh bearer obtained through the `getAccessToken()` seam. No second
+     sign-in prompt appears, and no cookie is sent.
+   - **Cross-origin note.** The Content tab is a native React tab, not an
+     iframe, and the API lives on a different origin from the shell. The
+     credential is therefore an `Authorization` header, not a cookie. See
+     [`docs/systems/mission-control.md`](../../docs/systems/mission-control.md) for
+     the full native-tab topology.
    - On mount, fetches the queue from the Content Scheduler API
      (`/api/v1/content-scheduler/items`) and today's publish status
      (`/api/v1/content-scheduler/today-status`).
@@ -237,6 +264,8 @@ specimen mount.
 | Content Scheduler open-edit draft ownership | Vitest: `tabs/ContentSchedulerEditDraft.test.jsx` covers the 30s refresh against an open edit form — single and thread drafts survive an unchanged poll and a changed poll, a non-edited row still refreshes while another row is mid-edit, **Save** sends the local draft rather than the polled server copy, and **Cancel** discards the draft back to the latest server copy |
 | Content Scheduler background poll cadence | Vitest: `tabs/useContentScheduler.test.jsx` covers the 30s cadence (and the absence of a poll at the old 10s point), no interval work while the tab is hidden, an immediate refresh when the tab becomes visible again, and an immediate refresh on `window.focus` |
 | Content Scheduler authorization states | Vitest: `tabs/useContentScheduler.test.jsx` covers the principal probe running BEFORE the data load, the not-authorized state on a 403 (no data loaded), stale data cleared when a later poll is refused, and the fail-closed error state when the token cannot be obtained; `contentSchedulerApi.test.js` covers the browser manual-publish route, the principal probe request, the preserved 401/403 error envelopes, and the no-fetch-on-token-failure rule |
+| Content Scheduler signed-out / forbidden / authorised flows | Vitest: `tabs/useContentScheduler.test.jsx` and `tabs/ContentSchedulerTab.test.jsx` cover the three flows end to end in the shell — signed-out (no request is made and no calendar mounts), forbidden (`403` → **Not authorized**, no data loaded), and authorised (`200` → the queue and today-status load and the tab renders). API side: `services/content-scheduler-api/test/clerkGate.test.ts` and `test/authPrincipal.test.ts` cover the matching `401`/`403`/`200` answers before Prisma. |
+| Content Scheduler deployed staging cross-origin matrix | **Not yet covered.** AC4 requires evidence against a **deployed staging** API and Mission Control — signed-out, allowed, forbidden, one reversible mutation, one sign-in, and no second prompt — plus the six `*_CONTENT_SCHEDULER_API_CLERK_*` environment sources. Localhost-only evidence cannot satisfy it; the Playwright suite for Pulse is deferred, so this evidence is recorded manually in Chromium and WebKit. Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` |
 
 ## Data Sources
 
@@ -313,6 +342,13 @@ specimen mount.
 ## Open Items
 
 - E2e Playwright suite (spec-driven, deferred).
+- **Content Scheduler deployed staging matrix** (task `7f3ba2e1`, PR #1241):
+  the cross-origin bearer matrix against a deployed staging API and Mission
+  Control — signed-out, allowed, forbidden, one reversible mutation, one
+  sign-in, and no second prompt — is still outstanding. It is blocked on the
+  six `STAGING_/PRODUCTION_CONTENT_SCHEDULER_API_CLERK_*` environment
+  sources existing. Until that evidence exists no acceptance criterion is
+  ticked and the delivery PR stays a draft.
 - Promote the inline tab icons into a Design System `Icon` primitive so
   other shells can stop inlining SVGs.
 - Filter persistence across reloads (deferred per Q4 — matches the
