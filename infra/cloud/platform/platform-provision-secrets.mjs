@@ -59,6 +59,10 @@
  *   PLATFORM_TASKS_API_CLERK_ISSUER                    <- Tasks Clerk issuer
  *   PLATFORM_TASKS_API_CLERK_AUTHORIZED_USERS          <- Tasks Clerk user allow-list
  *   PLATFORM_TASKS_API_CLERK_AUTHORIZED_PARTIES        (environment manifest)
+ *   PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY    <- Scheduler Clerk server key
+ *   PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER        <- Scheduler Clerk issuer
+ *   PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS  <- Scheduler Clerk user allow-list
+ *   PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES (environment manifest)
  *
  * The two approval credentials keep their own names: they are inherited by
  * every child through the app environment, not mapped through a
@@ -249,6 +253,16 @@ export const PLATFORM_SECRET_NAMES = Object.freeze([
   'PLATFORM_TASKS_API_CLERK_ISSUER',
   'PLATFORM_TASKS_API_CLERK_AUTHORIZED_USERS',
   'PLATFORM_TASKS_API_CLERK_AUTHORIZED_PARTIES',
+  // Content Scheduler browser authentication (task 7f3ba2e1 slice 3).
+  // Same shape as the Tasks contract above: the verification material, the
+  // issuer and the subject mapping are Quinn-owned GitHub Environment
+  // sources, and the authorized parties are the environment's own Mission
+  // Control origin — the same list the scheduler's CORS allow-list names,
+  // so the browser origin contract cannot drift between the two.
+  'PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+  'PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+  'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
+  'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
 ]);
 
 /**
@@ -678,6 +692,38 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
       'PLATFORM_TASKS_API_CLERK_AUTHORIZED_PARTIES',
       environment.corsAllowedOrigins.tasksApi.join(','),
       `${environment.label} environment manifest (Tasks browser origins)`,
+    ],
+  ]) {
+    if (value) secrets.push({ name, value, source });
+  }
+
+  // Content Scheduler browser authentication (task 7f3ba2e1 slice 3).
+  //
+  // The authorized parties are the environment's own Mission Control
+  // origin, NOT a second hand-maintained list: the scheduler's Clerk
+  // `azp` contract and its CORS allow-list both name the browser origins
+  // allowed to call this API, so deriving one from the other keeps them
+  // from drifting apart.
+  for (const [name, value, source] of [
+    [
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+      env[sourceNames.contentSchedulerClerkSecretKey],
+      sourceNames.contentSchedulerClerkSecretKey,
+    ],
+    [
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      env[sourceNames.contentSchedulerClerkIssuer],
+      sourceNames.contentSchedulerClerkIssuer,
+    ],
+    [
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
+      env[sourceNames.contentSchedulerClerkAuthorizedUsers],
+      sourceNames.contentSchedulerClerkAuthorizedUsers,
+    ],
+    [
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
+      environment.corsAllowedOrigins.contentSchedulerApi.join(','),
+      `${environment.label} environment manifest (Content Scheduler browser origins)`,
     ],
   ]) {
     if (value) secrets.push({ name, value, source });

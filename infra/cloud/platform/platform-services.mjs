@@ -199,11 +199,31 @@ export const CHILDREN = [
       REDIS_URL: 'PLATFORM_CONTENT_SCHEDULER_API_REDIS_URL',
       CONTENT_SCHEDULER_REDIS_URL: 'PLATFORM_CONTENT_SCHEDULER_API_CONTENT_SCHEDULER_REDIS_URL',
       CORS_ALLOWED_ORIGINS: 'PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS',
+      // Browser authentication (task 7f3ba2e1 slice 3). The service reads
+      // exactly these names; the supervisor maps the app-level
+      // `PLATFORM_*` secrets onto them, so the service's own env contract
+      // is unchanged by the consolidation.
+      CLERK_SECRET_KEY: 'PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+      CONTENT_SCHEDULER_API_CLERK_ISSUER: 'PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS:
+        'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
+      CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES:
+        'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
     },
     requiredSources: [
       'PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL',
       'PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS',
       'PLATFORM_CONTENT_SCHEDULER_API_REDIS_URL',
+      // The scheduler refuses to boot in production without verification
+      // material, an issuer, an exact authorized-party list and a subject
+      // mapping (services/content-scheduler-api/src/config/env.ts). The
+      // supervisor refuses to start the child without them for the same
+      // reason, so the failure is a provisioning refusal at boot rather
+      // than a scheduler that answers 401 to every browser request.
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_ISSUER',
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
+      'PLATFORM_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES',
     ],
   },
   {

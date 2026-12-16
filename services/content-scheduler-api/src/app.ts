@@ -88,9 +88,18 @@ export function createApp() {
         'Access-Control-Allow-Methods',
         'GET, POST, PATCH, DELETE, OPTIONS',
       );
+      // The browser surface authenticates with `Authorization` and nothing
+      // else. `x-actor-secret` is a MACHINE credential for the worker and
+      // the CTO Craft import — the browser must never hold it, so it is
+      // not on the browser's allowed-header list (Quinn's review note on
+      // PR #1241: "the list is now wider than the contract it serves").
+      // `x-actor` stays because the Mission Control client still sends it
+      // as an audit signal; the server ignores it in favour of the
+      // verified principal (routes/contentScheduler.ts `actor()`), so it
+      // can never override who the caller is.
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, x-actor, x-actor-secret',
+        'Content-Type, Authorization, x-actor',
       );
     }
     if (req.method === 'OPTIONS') {

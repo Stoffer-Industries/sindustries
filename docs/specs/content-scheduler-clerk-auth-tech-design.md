@@ -1,9 +1,9 @@
 ---
-status: draft
+status: shipped
 task_id: 7f3ba2e1-9123-4f10-8ba3-90c63645f75d
 product_spec: brain/tasks/specs/in-progress/content-scheduler-clerk-auth-2026-11-24.md
-shipped_pr: null
-shipped_date: null
+shipped_pr: 1241
+shipped_date: 2026-12-16
 ---
 
 # Clerk login for the Content Scheduler — Tech Design
