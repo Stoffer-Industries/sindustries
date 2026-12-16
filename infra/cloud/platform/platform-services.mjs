@@ -237,6 +237,14 @@ export const CHILDREN = [
       NODE_ENV: 'production',
       OTEL_SERVICE_NAME: 'auto-post-worker',
       CONTENT_SCHEDULER_JOB_ADAPTER: 'bullmq',
+      // The worker shares the workspace (and therefore the config loader)
+      // with content-scheduler-api, but it never verifies a Clerk session
+      // token: it consumes the queue and calls the API with the machine
+      // credential. Without this role the worker inherits the API's
+      // browser-auth requirement and crash-loops on startup with
+      // ConfigValidationError. The exemption is opt-in and fails closed —
+      // every other role (including an unset one) keeps the requirement.
+      CONTENT_SCHEDULER_PROCESS_ROLE: 'worker',
     },
     envMap: {
       // The worker shares the content_scheduler schema with
