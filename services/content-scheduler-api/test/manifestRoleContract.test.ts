@@ -8,6 +8,13 @@
 // one assertion holds every child running in that workspace to declaring
 // the loader.
 //
+// Slice 11 (Quinn review 8): that derivation read the child's argv as
+// ELEMENTS, so it only found one of npm's two workspace spellings. The
+// workspace is now read the way npm reads it, and the mutation table
+// proves BOTH spellings turn the assertion red -- a mutation suite that
+// has only ever been mutated in one spelling has only been proven in one
+// spelling.
+//
 // Quinn's review 6 (2026-12-16T10:51:40Z) closed the fourth condition on
 // the worker exemption and left one finding: the detector DERIVES the
 // loader's requirements, but it still ENUMERATES two other things —
@@ -46,6 +53,7 @@ import {
   CONTENT_SCHEDULER_CONFIG_MODULE,
   CONTENT_SCHEDULER_WORKSPACE,
   buildChildEnv,
+  commandWorkspace,
 } from '../../../infra/cloud/platform/platform-services.mjs';
 
 /**
@@ -72,9 +80,18 @@ const WORKER_CHILD = LOADER_CHILDREN.find(
  * Derived from the manifest: the workspace is the one the config module
  * lives in, so a child that runs there is found without this test naming
  * it (PR #1241 slice 10, Quinn review 7 residual).
+ *
+ * Slice 11 (Quinn review 8): the derivation used to compare argv ELEMENTS
+ * for equality, which finds `--workspace services/content-scheduler-api`
+ * and misses `--workspace=services/content-scheduler-api` -- both are valid
+ * npm spellings, and a child written in the second one was silently
+ * uncovered. The workspace is now read the way npm reads it
+ * (`commandWorkspace`), and the comparison is deliberately a CONTAINS: a
+ * false positive costs one assertion, a false negative costs an uncovered
+ * child.
  */
 const WORKSPACE_CHILDREN = CHILDREN.filter((child) =>
-  child.command.includes(CONTENT_SCHEDULER_WORKSPACE),
+  (commandWorkspace(child.command) ?? '').includes(CONTENT_SCHEDULER_WORKSPACE),
 );
 
 /**

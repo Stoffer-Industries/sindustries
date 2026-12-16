@@ -360,6 +360,49 @@ export const RESERVED_CHILD_VARIABLES = new Set([
 ]);
 
 /**
+ * The npm workspace a child's command runs in, or null if it names none.
+ *
+ * `command` is an argv ARRAY, and npm accepts the workspace flag in more
+ * than one spelling: the value can be its own element
+ * (`--workspace services/content-scheduler-api`) or part of one
+ * (`--workspace=services/content-scheduler-api`). A detector that compares
+ * argv elements for equality finds the first spelling and misses the
+ * second, so a child written in the second spelling is silently uncovered
+ * (PR #1241 slice 11, Quinn review 8).
+ *
+ * This reads the flag the way npm does, so the answer is the workspace the
+ * child will actually run in. The short forms (`-w`, `-w=`) are read too,
+ * and the scan stops at `--`, which ends npm's own flags -- everything
+ * after it belongs to the script, not to npm.
+ *
+ * The rule lives here, next to the commands it reads, so there is one
+ * implementation of npm's flag grammar instead of one per consumer.
+ *
+ * @param {unknown} command  a child's argv array
+ * @returns {string|null} the workspace, or null if the command names none
+ */
+export function commandWorkspace(command) {
+  if (!Array.isArray(command)) return null;
+  for (let index = 0; index < command.length; index += 1) {
+    const arg = command[index];
+    if (typeof arg !== 'string') continue;
+    // `--` ends npm's flags; everything after it is the script's argv.
+    if (arg === '--') return null;
+    if (arg === '--workspace' || arg === '-w') {
+      const value = command[index + 1];
+      return typeof value === 'string' ? value : null;
+    }
+    if (arg.startsWith('--workspace=')) {
+      return arg.slice('--workspace='.length);
+    }
+    if (arg.startsWith('-w=')) {
+      return arg.slice('-w='.length);
+    }
+  }
+  return null;
+}
+
+/**
  * Build the environment for one child.
  *
  * Rules:
