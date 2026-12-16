@@ -654,9 +654,19 @@ export async function probePlatform(options, requestImpl = httpRequest, sleepImp
     await sleepImpl(Math.min(pollIntervalMs, waitWindowMs - elapsed));
   }
   const waitedMs = Date.now() - startedAt;
+  // The detail is the OPERATOR-facing line -- `PLATFORM DOWN <detail>` is
+  // the headline the operator reads to decide whether the platform is slow
+  // or dead -- so it must name the bound that ACTUALLY ended the wait.
+  //
+  // When the attempt cap ends the wait, the window was never covered: the
+  // wait stopped early because the client ran out of budget, and naming
+  // the window there claims a bound the wait never reached (PR #1241
+  // review 12: the string said 60000ms, the wait covered 1.9s). The
+  // window and the cap are BOTH in the evidence file, so the string only
+  // has to be TRUE: it names the attempt budget, and the elapsed time.
   const notReadyDetail =
     waitEndedBy === 'attempt-cap'
-      ? `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited); the attempt cap (${attemptCap}) was reached before the window ended`
+      ? `${observation.detail} -- it did not become ready in ${attempts} attempt(s) (${waitedMs}ms waited); the attempt cap (${attemptCap}) was reached`
       : `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited)`;
   return {
     observedAt: new Date().toISOString(),
