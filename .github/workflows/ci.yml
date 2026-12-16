@@ -948,6 +948,15 @@ jobs:
         # a detector.
         run: node --test scripts/test/check-no-unqualified-raw-relation.test.mjs
 
+      - name: Run Content Scheduler staging matrix runner unit tests
+        # Task 7f3ba2e1 (PR #1241): the AC4 deployed-staging cross-origin
+        # matrix runner (scripts/ops/content-scheduler-staging-matrix.mjs)
+        # asserts the scheduler auth/CORS contract from the outside. Its
+        # tests pin both directions: a conformant API passes every row, and
+        # each way the API can be wrong fails exactly the relevant row -- a
+        # detector that cannot fail is not a detector.
+        run: node --test scripts/test/content-scheduler-staging-matrix.test.mjs
+
   typecheck-gate-tests:
     # Task 876114be: self-test for scripts/typecheck-gate.mjs, the shared
     # ratcheting compiler-gate tool used by the tasks-api, budget-api and

@@ -1,0 +1,612 @@
+#!/usr/bin/env node
+// scripts/ops/content-scheduler-staging-matrix.mjs
+//
+// AC4 evidence runner for the deployed staging cross-origin matrix on the
+// Content Scheduler API (task 7f3ba2e1, PR #1241).
+//
+// The design (docs/specs/content-scheduler-clerk-auth-tech-design.md,
+// "Acceptance-criterion verification matrix", AC4) requires DEPLOYED staging
+// evidence across the cross-subdomain origin arrangement: a signed-out
+// browser, an allowed browser, a forbidden browser, and one sign-in with no
+// second prompt. Until now that evidence was a hand-run sequence of requests
+// with no fixed order, no recorded result, and no machine-readable output.
+//
+// This runner makes the API-observable half of that matrix one command and
+// writes a machine-readable evidence file. The browser half (one sign-in, the
+// native Content Scheduler tab, a reversible mutation, the "Not authorized"
+// state) cannot be automated from a CLI: Clerk anti-bot may block automated
+// sign-in against a custom domain, which the design explicitly anticipates
+// ("record the exact blocker and run the same staging matrix manually").
+// Those rows are emitted as a manual checklist with the exact observation to
+// record, so the evidence run is reproducible rather than ad-hoc.
+//
+// Usage:
+//   CONTENT_SCHEDULER_MATRIX_BEARER=<clerk jwt> \
+//   node scripts/ops/content-scheduler-staging-matrix.mjs \
+//     --api-base https://content-scheduler-api.staging.example \
+//     --shell-origin https://mission-control.staging.example \
+//     --out /tmp/ac4-staging-matrix.json
+//
+// Credentials are read from the environment and are NEVER written to the
+// evidence file or to stdout.
+//
+// Exit codes: 0 = every executed row passed, 1 = at least one row failed,
+// 2 = usage or configuration error.
+
+import { writeFile, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
+
+export const READ_PATH = '/api/v1/content-scheduler/today-status';
+export const DEFAULT_FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
+export const DEFAULT_TIMEOUT_MS = 10000;
+
+export const CREDENTIAL_ENV = {
+  bearer: 'CONTENT_SCHEDULER_MATRIX_BEARER',
+  forbiddenBearer: 'CONTENT_SCHEDULER_MATRIX_FORBIDDEN_BEARER',
+  serviceBearer: 'CONTENT_SCHEDULER_MATRIX_SERVICE_BEARER',
+};
+
+// The browser half of the matrix. A CLI cannot open the Mission Control tab
+// or observe a second Clerk prompt, so these rows are emitted with the exact
+// steps and the exact observation to record. The operator fills in
+// `observation` (and `blocker` when the run is blocked) in the evidence file,
+// or records the blocker in the task comment.
+export const MANUAL_BROWSER_ROWS = [
+  {
+    id: 'browser_single_sign_in_no_second_prompt',
+    ac: 'AC4',
+    steps: [
+      'Open the Mission Control staging origin in a clean browser profile.',
+      'Sign in once with the existing Sindustries Clerk identity.',
+      'Open the native Content Scheduler tab (not the Tasks iframe).',
+      'Observe whether any second sign-in prompt appears.',
+    ],
+    expected:
+      'No second sign-in prompt. The tab requests carry Authorization: Bearer <Clerk JWT> cross-origin.',
+    observation: '',
+    blocker: '',
+  },
+  {
+    id: 'browser_native_tab_read',
+    ac: 'AC4',
+    steps: [
+      'With the Content Scheduler tab open, confirm the queue and today-status load.',
+      'Confirm the DevTools network entry for the scheduler API carries an Authorization header.',
+      'Confirm no request carries a scheduler cookie.',
+    ],
+    expected:
+      'The tab loads scheduler data over a bearer-authorized cross-origin request, with no cookie credential.',
+    observation: '',
+    blocker: '',
+  },
+  {
+    id: 'browser_reversible_mutation',
+    ac: 'AC4',
+    steps: [
+      'Perform one reversible scheduler mutation (for example reorder the item list).',
+      'Restore the original order immediately afterwards.',
+      'Confirm the restored order by reloading the tab.',
+    ],
+    expected:
+      'The mutation succeeds with the browser credential and the restore returns the list to its original order.',
+    observation: '',
+    blocker: '',
+  },
+  {
+    id: 'browser_forbidden_identity_not_authorized',
+    ac: 'AC3',
+    steps: [
+      'Sign in with a valid Clerk identity that is NOT on the scheduler allow-list.',
+      'Open the native Content Scheduler tab.',
+    ],
+    expected:
+      'The tab shows "Not authorized". No scheduler item data is fetched and neither the calendar nor the composer mounts.',
+    observation: '',
+    blocker: '',
+  },
+];
+
+function errorCode(json) {
+  return json && typeof json === 'object' ? json.error?.code : undefined;
+}
+
+function hasItemsPayload(json) {
+  return Boolean(json && typeof json === 'object' && 'items' in json);
+}
+
+function allowOriginHeader(res) {
+  return res.headers['access-control-allow-origin'];
+}
+
+function allowHeadersHeader(res) {
+  return String(res.headers['access-control-allow-headers'] || '');
+}
+
+/**
+ * Build the API-observable matrix rows.
+ *
+ * Each row is `{ id, ac, expectation, requires, request, check }`. `check`
+ * receives the HTTP result and returns `{ pass, detail }`. `requires` names a
+ * credential that, when absent, turns the row into a recorded skip rather
+ * than a failure -- an unprovisioned staging is a fact to report, not a
+ * reason to claim the matrix passed.
+ */
+export function buildRows({
+  shellOrigin,
+  foreignOrigin,
+  bearer,
+  forbiddenBearer,
+  serviceBearer,
+}) {
+  const readHeaders = { Accept: 'application/json' };
+  const rows = [];
+
+  rows.push({
+    id: 'signed_out_read_is_401_json',
+    ac: 'AC1',
+    expectation:
+      'A signed-out read is 401 AUTH_REQUIRED JSON -- not an HTML redirect, and not data.',
+    request: { method: 'GET', path: READ_PATH, headers: { ...readHeaders } },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 401) problems.push(`status ${res.status} (expected 401)`);
+      const contentType = String(res.headers['content-type'] || '');
+      if (!contentType.includes('application/json')) {
+        problems.push(`content-type ${contentType || '(none)'} (expected application/json)`);
+      }
+      const code = errorCode(res.json);
+      if (code !== 'AUTH_REQUIRED') {
+        problems.push(`error.code ${JSON.stringify(code)} (expected AUTH_REQUIRED)`);
+      }
+      if (hasItemsPayload(res.json)) {
+        problems.push('response carries an items payload before authorization');
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? `401 ${code} (JSON)` : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'legacy_cookie_is_not_a_credential',
+    ac: 'AC1',
+    expectation:
+      'The legacy tasks_api_session cookie is not a scheduler credential -- a request carrying it is still 401.',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Cookie: 'tasks_api_session=not-a-real-session' },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 401) problems.push(`status ${res.status} (expected 401)`);
+      const code = errorCode(res.json);
+      if (code !== 'AUTH_REQUIRED') {
+        problems.push(`error.code ${JSON.stringify(code)} (expected AUTH_REQUIRED)`);
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? `401 ${code} with a legacy cookie present` : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'malformed_bearer_is_401',
+    ac: 'AC1',
+    expectation: 'A malformed bearer is 401 AUTH_REQUIRED, not 500 and not a data response.',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Authorization: 'Bearer not-a-jwt' },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 401) problems.push(`status ${res.status} (expected 401)`);
+      const code = errorCode(res.json);
+      if (code !== 'AUTH_REQUIRED') {
+        problems.push(`error.code ${JSON.stringify(code)} (expected AUTH_REQUIRED)`);
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? `401 ${code}` : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'forbidden_subject_is_403',
+    ac: 'AC3',
+    expectation:
+      'A valid Clerk identity that is not on the allow-list gets 403 AUTH_FORBIDDEN with no item payload.',
+    requires: 'forbiddenBearer',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Authorization: `Bearer ${forbiddenBearer}` },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 403) problems.push(`status ${res.status} (expected 403)`);
+      const code = errorCode(res.json);
+      if (code !== 'AUTH_FORBIDDEN') {
+        problems.push(`error.code ${JSON.stringify(code)} (expected AUTH_FORBIDDEN)`);
+      }
+      if (hasItemsPayload(res.json)) {
+        problems.push('response carries an items payload for a forbidden subject');
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? `403 ${code}` : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'authorized_read_is_200',
+    ac: 'AC2',
+    expectation: 'An allow-listed Clerk identity reads the scheduler surface with 200 JSON.',
+    requires: 'bearer',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Authorization: `Bearer ${bearer}` },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 200) problems.push(`status ${res.status} (expected 200)`);
+      const contentType = String(res.headers['content-type'] || '');
+      if (!contentType.includes('application/json')) {
+        problems.push(`content-type ${contentType || '(none)'} (expected application/json)`);
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? '200 JSON' : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'cors_preflight_allows_shell_origin',
+    ac: 'AC4',
+    expectation:
+      'A preflight from the exact Mission Control origin is answered 204 with that origin echoed back and Authorization allowed.',
+    request: {
+      method: 'OPTIONS',
+      path: READ_PATH,
+      headers: {
+        Origin: shellOrigin,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization',
+      },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status < 200 || res.status > 299) {
+        problems.push(`status ${res.status} (expected 2xx)`);
+      }
+      const allowOrigin = allowOriginHeader(res);
+      if (allowOrigin !== shellOrigin) {
+        problems.push(`access-control-allow-origin ${JSON.stringify(allowOrigin)} (expected ${JSON.stringify(shellOrigin)})`);
+      }
+      if (!allowHeadersHeader(res).toLowerCase().includes('authorization')) {
+        problems.push(
+          `access-control-allow-headers ${JSON.stringify(allowHeadersHeader(res))} does not allow authorization`,
+        );
+      }
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? `204 with exact-origin allow` : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'cors_preflight_refuses_foreign_origin',
+    ac: 'AC4',
+    expectation: 'A preflight from a foreign origin is not echoed back, so the browser blocks it.',
+    request: {
+      method: 'OPTIONS',
+      path: READ_PATH,
+      headers: {
+        Origin: foreignOrigin,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization',
+      },
+    },
+    check: (res) => {
+      const allowOrigin = allowOriginHeader(res);
+      const problems = [];
+      if (allowOrigin === foreignOrigin) {
+        problems.push(`access-control-allow-origin echoes the foreign origin ${foreignOrigin}`);
+      }
+      return {
+        pass: problems.length === 0,
+        detail:
+          problems.length === 0
+            ? `foreign origin not echoed (allow-origin: ${allowOrigin ?? '(none)'})`
+            : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'cors_get_from_foreign_origin_has_no_allow_origin',
+    ac: 'AC4',
+    expectation:
+      'A cross-origin GET from a foreign origin carries no allow-origin header, so the browser withholds the response.',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Origin: foreignOrigin },
+    },
+    check: (res) => {
+      const allowOrigin = allowOriginHeader(res);
+      const problems = [];
+      if (allowOrigin === foreignOrigin) {
+        problems.push(`access-control-allow-origin echoes the foreign origin ${foreignOrigin}`);
+      }
+      return {
+        pass: problems.length === 0,
+        detail:
+          problems.length === 0
+            ? `foreign origin not echoed (allow-origin: ${allowOrigin ?? '(none)'})`
+            : problems.join('; '),
+      };
+    },
+  });
+
+  rows.push({
+    id: 'service_bearer_still_authorized',
+    ac: 'AC5',
+    expectation:
+      'The scheduler service bearer still reads the surface with 200 -- automation is unchanged by the Clerk cutover.',
+    requires: 'serviceBearer',
+    request: {
+      method: 'GET',
+      path: READ_PATH,
+      headers: { ...readHeaders, Authorization: `Bearer ${serviceBearer}` },
+    },
+    check: (res) => {
+      const problems = [];
+      if (res.status !== 200) problems.push(`status ${res.status} (expected 200)`);
+      return {
+        pass: problems.length === 0,
+        detail: problems.length === 0 ? '200 with the service bearer' : problems.join('; '),
+      };
+    },
+  });
+
+  return rows;
+}
+
+/** Minimal HTTP client: full header control, no dependency on fetch semantics. */
+export function httpRequest(baseUrl, { method, path, headers, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try {
+      url = new URL(path, baseUrl);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const client = url.protocol === 'https:' ? https : http;
+    const req = client.request(
+      {
+        method,
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: `${url.pathname}${url.search}`,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      },
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Run the matrix. Returns one record per row plus a summary.
+ * A row whose credential was not supplied is `skipped`, never `pass`.
+ */
+export async function runMatrix(options, requestImpl = httpRequest) {
+  const rows = buildRows(options);
+  const results = [];
+
+  for (const row of rows) {
+    const credential = row.requires ? options[row.requires] : undefined;
+    if (row.requires && !credential) {
+      results.push({
+        id: row.id,
+        ac: row.ac,
+        status: 'skipped',
+        expectation: row.expectation,
+        detail: `no credential supplied (${CREDENTIAL_ENV[row.requires]})`,
+      });
+      continue;
+    }
+    try {
+      const res = await requestImpl(options.apiBase, {
+        ...row.request,
+        timeoutMs: options.timeoutMs,
+      });
+      const verdict = row.check(res);
+      results.push({
+        id: row.id,
+        ac: row.ac,
+        status: verdict.pass ? 'pass' : 'fail',
+        expectation: row.expectation,
+        httpStatus: res.status,
+        detail: verdict.detail,
+      });
+    } catch (err) {
+      results.push({
+        id: row.id,
+        ac: row.ac,
+        status: 'fail',
+        expectation: row.expectation,
+        detail: `request error: ${err.message}`,
+      });
+    }
+  }
+
+  const summary = {
+    total: results.length,
+    pass: results.filter((r) => r.status === 'pass').length,
+    fail: results.filter((r) => r.status === 'fail').length,
+    skipped: results.filter((r) => r.status === 'skipped').length,
+  };
+  return { results, summary };
+}
+
+export function parseArgs(argv) {
+  const options = {
+    apiBase: undefined,
+    shellOrigin: undefined,
+    foreignOrigin: DEFAULT_FOREIGN_ORIGIN,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    out: undefined,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = () => {
+      const value = argv[i + 1];
+      i += 1;
+      return value;
+    };
+    switch (arg) {
+      case '--api-base':
+        options.apiBase = next();
+        break;
+      case '--shell-origin':
+        options.shellOrigin = next();
+        break;
+      case '--foreign-origin':
+        options.foreignOrigin = next();
+        break;
+      case '--timeout-ms':
+        options.timeoutMs = Number(next());
+        break;
+      case '--out':
+        options.out = next();
+        break;
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      default:
+        throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+export function usage() {
+  return [
+    'Usage: node scripts/ops/content-scheduler-staging-matrix.mjs \\',
+    '         --api-base <scheduler api url> --shell-origin <mission control origin> [--out <file>]',
+    '',
+    'Credentials (environment only; never written to the evidence file):',
+    `  ${CREDENTIAL_ENV.bearer}            allow-listed Clerk JWT`,
+    `  ${CREDENTIAL_ENV.forbiddenBearer}   valid Clerk JWT, subject not allow-listed`,
+    `  ${CREDENTIAL_ENV.serviceBearer}     scheduler service bearer`,
+  ].join('\n');
+}
+
+async function main(argv) {
+  const options = parseArgs(argv);
+  if (options.help) {
+    console.log(usage());
+    return 0;
+  }
+  if (!options.apiBase || !options.shellOrigin) {
+    console.error(usage());
+    console.error('\nerror: --api-base and --shell-origin are required');
+    return 2;
+  }
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
+    console.error('error: --timeout-ms must be a positive number');
+    return 2;
+  }
+
+  const credentials = {
+    bearer: process.env[CREDENTIAL_ENV.bearer],
+    forbiddenBearer: process.env[CREDENTIAL_ENV.forbiddenBearer],
+    serviceBearer: process.env[CREDENTIAL_ENV.serviceBearer],
+  };
+
+  const { results, summary } = await runMatrix({
+    apiBase: options.apiBase,
+    shellOrigin: options.shellOrigin,
+    foreignOrigin: options.foreignOrigin,
+    timeoutMs: options.timeoutMs,
+    ...credentials,
+  });
+
+  const evidence = {
+    generatedAt: new Date().toISOString(),
+    apiBase: options.apiBase,
+    shellOrigin: options.shellOrigin,
+    foreignOrigin: options.foreignOrigin,
+    note: 'Credentials are never recorded in this file.',
+    rows: results,
+    manualBrowserRows: MANUAL_BROWSER_ROWS,
+    summary,
+  };
+
+  for (const row of results) {
+    const mark = row.status === 'pass' ? 'PASS' : row.status === 'fail' ? 'FAIL' : 'SKIP';
+    const status = row.httpStatus ? ` [HTTP ${row.httpStatus}]` : '';
+    console.log(`${mark}  ${row.id} (${row.ac})${status} -- ${row.detail}`);
+  }
+  console.log(
+    `\n${summary.pass} passed, ${summary.fail} failed, ${summary.skipped} skipped, ${summary.total} total`,
+  );
+  console.log(
+    `${MANUAL_BROWSER_ROWS.length} browser rows are manual -- record them in the evidence file or the task comment.`,
+  );
+
+  if (options.out) {
+    await mkdir(dirname(options.out), { recursive: true });
+    await writeFile(options.out, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+    console.log(`evidence written to ${options.out}`);
+  }
+
+  return summary.fail > 0 ? 1 : 0;
+}
+
+const invokedDirectly =
+  process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+
+if (invokedDirectly) {
+  main(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      console.error(`error: ${err.message}`);
+      process.exitCode = 2;
+    });
+}
