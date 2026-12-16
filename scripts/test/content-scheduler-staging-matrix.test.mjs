@@ -67,6 +67,12 @@ function startServer(overrides = {}) {
     delayForAuthorization: overrides.delayForAuthorization ?? null,
     acceptBearer: overrides.acceptBearer ?? null,
     platformUp: overrides.platformUp ?? true,
+    // The platform is WAKING UP: it answers 502 for the first N liveness
+    // probes (the machine is booting) and 200 after that. This is what the
+    // idle-stop Fly config produces -- the first request is the wake-up
+    // request.
+    platformUpAfter: overrides.platformUpAfter ?? null,
+    healthProbes: 0,
     // The platform answers the liveness probe and then goes away: every
     // later request has its socket destroyed, so it never reaches the API.
     dieAfterProbe: overrides.dieAfterProbe ?? false,
@@ -130,8 +136,13 @@ function startServer(overrides = {}) {
       // stopped -- which is what the deploy's cleanup leaves behind.
       if (req.url === '/api/v1/content-scheduler/auto-post/health') {
         if (state.dieAfterProbe) state.probeAnswered = true;
+        state.healthProbes += 1;
         if (!state.platformUp) {
           send(502, { error: { code: 'BAD_GATEWAY', message: 'platform stopped' } });
+          return;
+        }
+        if (state.platformUpAfter !== null && state.healthProbes <= state.platformUpAfter) {
+          send(502, { error: { code: 'BAD_GATEWAY', message: 'platform is booting' } });
           return;
         }
         send(200, {
@@ -192,6 +203,11 @@ function matrixOptions(apiBase, extra = {}) {
     shellOrigin: SHELL_ORIGIN,
     foreignOrigin: FOREIGN_ORIGIN,
     timeoutMs: 5000,
+    // The probe's readiness wait is opt-in per test: a test that wants the
+    // platform to be found DOWN must not spend the production wait window
+    // discovering it.
+    platformWaitMs: 0,
+    platformPollIntervalMs: 1,
     bearer: 'good-jwt',
     forbiddenBearer: 'forbidden-jwt',
     serviceBearer: 'service-jwt',
@@ -647,4 +663,87 @@ test('the evidence file carries the platform state at the moment of the failure'
     assert.equal(evidence.platformObservationAfterFailure.healthy, false);
     assert.ok(evidence.platformObservationAfterFailure.observedAt);
   });
+});
+
+// ---------------------------------------------------------------------------
+// A platform that is WAKING UP (PR #1241 slice 14).
+//
+// The platform's Fly config stops the Machine when it is idle
+// (`auto_stop_machines = 'stop'`), so the FIRST request to a stopped
+// platform IS the wake-up request -- and it answers 502 while the machine
+// boots. A single probe therefore throws away the wake-up it just caused:
+// the run records every row as skipped, exits 3, and produces NO evidence.
+// Measured live at 14:15:25Z: the probe answered 502, the machine started,
+// and the run recorded 0 passed / 0 failed / 9 skipped, exit 3.
+//
+// The probe therefore waits for a bounded window and records the wait.
+// The wait fails CLOSED: a platform that is still not ready when the
+// window ends is `healthy: false`, so the run stays INCOMPLETE.
+// ---------------------------------------------------------------------------
+
+test('a platform that is waking up is waited for, and the rows are then tested', async () => {
+  await withServer({ platformUpAfter: 2 }, async (server) => {
+    const { results, summary, platformObservation } = await runMatrix(
+      matrixOptions(server.apiBase, { platformWaitMs: 5000, platformPollIntervalMs: 5 }),
+    );
+    assert.equal(platformObservation.healthy, true, 'the platform became ready inside the window');
+    assert.equal(platformObservation.attempts, 3, 'two 502s, then the 200');
+    assert.equal(platformObservation.waitWindowMs, 5000);
+    assert.ok(platformObservation.waitedMs >= 0);
+    assert.ok(summary.pass > 0, 'the rows ran once the platform was up');
+    assert.equal(summary.complete, true, 'the run tested the contract');
+    assert.equal(exitCodeFor(summary), 0);
+  });
+});
+
+test('the evidence file carries the wait the probe made', async () => {
+  await withServer({ platformUpAfter: 1 }, async (server) => {
+    const options = matrixOptions(server.apiBase, {
+      platformWaitMs: 5000,
+      platformPollIntervalMs: 5,
+    });
+    const { results, summary, warnings, platformObservation } = await runMatrix(options);
+    const evidence = buildEvidence({ options, results, summary, warnings, platformObservation });
+    assert.equal(evidence.platformObservation.attempts, 2);
+    assert.equal(evidence.platformObservation.waitWindowMs, 5000);
+    assert.ok(
+      evidence.platformObservation.waitedMs >= 0,
+      'the wait is part of the evidence, not an implementation detail',
+    );
+  });
+});
+
+test('a platform that is never ready inside the window is INCOMPLETE, and says so', async () => {
+  await withServer({ platformUp: false }, async (server) => {
+    const { summary, platformObservation } = await runMatrix(
+      matrixOptions(server.apiBase, { platformWaitMs: 60, platformPollIntervalMs: 5 }),
+    );
+    assert.equal(platformObservation.healthy, false, 'the platform never became ready');
+    assert.ok(platformObservation.attempts > 1, 'the probe asked more than once');
+    assert.ok(
+      platformObservation.detail.includes('did not become ready'),
+      `the detail must say the window expired: ${platformObservation.detail}`,
+    );
+    assert.equal(summary.fail, 0, 'a platform that never woke up is not a contract violation');
+    assert.equal(summary.complete, false);
+    assert.equal(exitCodeFor(summary), 3, 'incomplete has its own exit code');
+  });
+});
+
+test('the documented default waits for the platform it wakes', () => {
+  const options = parseArgs(['--api-base', 'https://api.example', '--shell-origin', SHELL_ORIGIN]);
+  assert.equal(options.platformWaitMs, 60000, 'the wait window has a default');
+  assert.equal(options.platformPollIntervalMs, 2000);
+  const explicit = parseArgs([
+    '--api-base',
+    'https://api.example',
+    '--shell-origin',
+    SHELL_ORIGIN,
+    '--platform-wait-ms',
+    '1500',
+    '--platform-poll-interval-ms',
+    '250',
+  ]);
+  assert.equal(explicit.platformWaitMs, 1500);
+  assert.equal(explicit.platformPollIntervalMs, 250);
 });

@@ -66,6 +66,14 @@ export const READ_PATH = '/api/v1/content-scheduler/today-status';
 export const PLATFORM_HEALTH_PATH = '/api/v1/content-scheduler/auto-post/health';
 export const DEFAULT_FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
 export const DEFAULT_TIMEOUT_MS = 10000;
+// The platform's Fly config stops the Machine when it is idle
+// (`auto_stop_machines = 'stop'`), so the FIRST request to a stopped
+// platform IS the wake-up request -- and it answers 502 while the machine
+// boots. A single probe therefore throws away the wake-up it just caused:
+// the run records every row as skipped, exits 3, and produces no evidence.
+// So the probe waits for a bounded window and records the wait.
+export const DEFAULT_PLATFORM_WAIT_MS = 60000;
+export const DEFAULT_PLATFORM_POLL_INTERVAL_MS = 2000;
 
 export const CREDENTIAL_ENV = {
   bearer: 'CONTENT_SCHEDULER_MATRIX_BEARER',
@@ -486,21 +494,22 @@ export function httpRequest(baseUrl, { method, path, headers, timeoutMs }) {
 }
 
 /**
- * Observe the platform's liveness at the moment of the run.
- *
- * "The platform is up" is a claim with a timestamp, not a state: the deploy
- * workflow stops every platform Machine when its window ends, and a
- * hand-started machine has been observed stopping minutes later. A deploy
- * cannot grant "one machine running for the operator run" -- so the
- * precondition is CHECKED here, at the moment of the run, and the
- * observation is recorded in the evidence file.
- *
- * A platform that does not answer is not a contract violation: the rows
- * never reached the API, so they are skipped (see `runMatrix`).
+ * Wait for `ms` milliseconds. Injectable so a test can drive the poll loop
+ * without paying for it in wall-clock time.
  */
-export async function probePlatform(options, requestImpl = httpRequest) {
-  const observedAt = new Date().toISOString();
-  const path = options.platformHealthPath ?? PLATFORM_HEALTH_PATH;
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * ONE liveness observation: a single request, no waiting.
+ *
+ * The waiting is the CALLER's job: the wait is a claim about the platform's
+ * state over a window of time, and only the caller knows which claim it is
+ * making -- a readiness wait at the door, or a point-in-time snapshot at
+ * the moment a request failed.
+ */
+async function observePlatformOnce(options, requestImpl, path) {
   try {
     const res = await requestImpl(options.apiBase, {
       method: 'GET',
@@ -511,8 +520,6 @@ export async function probePlatform(options, requestImpl = httpRequest) {
     const healthy = res.status === 200;
     const scope = res.json?.data?.scope ?? null;
     return {
-      observedAt,
-      path,
       status: res.status,
       healthy,
       scope,
@@ -522,14 +529,90 @@ export async function probePlatform(options, requestImpl = httpRequest) {
     };
   } catch (err) {
     return {
-      observedAt,
-      path,
       status: null,
       healthy: false,
       scope: null,
       detail: `the platform did not answer the liveness probe: ${err.message}`,
     };
   }
+}
+
+/**
+ * A point-in-time snapshot of the platform's liveness. ONE request.
+ *
+ * Used for the SECOND observation -- the state at the moment a request died
+ * -- where a wait would blur the very moment the observation exists to
+ * capture.
+ */
+export async function probePlatformOnce(options, requestImpl = httpRequest) {
+  const path = options.platformHealthPath ?? PLATFORM_HEALTH_PATH;
+  const observation = await observePlatformOnce(options, requestImpl, path);
+  return {
+    observedAt: new Date().toISOString(),
+    path,
+    status: observation.status,
+    healthy: observation.healthy,
+    scope: observation.scope,
+    attempts: 1,
+    waitedMs: 0,
+    waitWindowMs: 0,
+    detail: observation.detail,
+  };
+}
+
+/**
+ * Observe the platform's liveness at the moment of the run, WAITING for it
+ * to become ready inside a bounded window.
+ *
+ * "The platform is up" is a claim with a timestamp, not a state: the deploy
+ * workflow stops every platform Machine when its window ends, and a
+ * hand-started machine has been observed stopping minutes later. A deploy
+ * cannot grant "one machine running for the operator run" -- so the
+ * precondition is CHECKED here, at the moment of the run, and the
+ * observation is recorded in the evidence file.
+ *
+ * The platform stops its Machine when it is idle, so the FIRST request to a
+ * stopped platform IS the wake-up request -- and it answers 502 while the
+ * machine boots. One probe therefore throws away the wake-up it just
+ * caused: every row is skipped, the run exits 3, and the operator has to
+ * run it again. So the probe polls for a bounded window, and the wait is
+ * recorded in the evidence file.
+ *
+ * A platform that does not answer is not a contract violation: the rows
+ * never reached the API, so they are skipped (see `runMatrix`). The wait
+ * fails CLOSED: a platform that is still not ready when the window ends is
+ * `healthy: false`, exactly as before, so the run stays INCOMPLETE
+ * (exit 3) rather than passing.
+ */
+export async function probePlatform(options, requestImpl = httpRequest, sleepImpl = sleep) {
+  const path = options.platformHealthPath ?? PLATFORM_HEALTH_PATH;
+  const waitWindowMs = options.platformWaitMs ?? DEFAULT_PLATFORM_WAIT_MS;
+  const pollIntervalMs = options.platformPollIntervalMs ?? DEFAULT_PLATFORM_POLL_INTERVAL_MS;
+  const startedAt = Date.now();
+  let attempts = 0;
+  let observation = null;
+  for (;;) {
+    attempts += 1;
+    observation = await observePlatformOnce(options, requestImpl, path);
+    if (observation.healthy) break;
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= waitWindowMs) break;
+    await sleepImpl(Math.min(pollIntervalMs, waitWindowMs - elapsed));
+  }
+  const waitedMs = Date.now() - startedAt;
+  return {
+    observedAt: new Date().toISOString(),
+    path,
+    status: observation.status,
+    healthy: observation.healthy,
+    scope: observation.scope,
+    attempts,
+    waitedMs,
+    waitWindowMs,
+    detail: observation.healthy
+      ? observation.detail
+      : `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited)`,
+  };
 }
 
 /**
@@ -645,7 +728,7 @@ export async function runMatrix(options, requestImpl = httpRequest) {
       // the evidence carries the state the run actually ran against and
       // not only the state at the door.
       if (!platformObservationAfterFailure) {
-        platformObservationAfterFailure = await probePlatform(options, requestImpl);
+        platformObservationAfterFailure = await probePlatformOnce(options, requestImpl);
       }
       results.push({
         id: row.id,
@@ -741,6 +824,8 @@ export function parseArgs(argv) {
     shellOrigin: undefined,
     foreignOrigin: DEFAULT_FOREIGN_ORIGIN,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    platformWaitMs: DEFAULT_PLATFORM_WAIT_MS,
+    platformPollIntervalMs: DEFAULT_PLATFORM_POLL_INTERVAL_MS,
     out: undefined,
     help: false,
   };
@@ -764,6 +849,12 @@ export function parseArgs(argv) {
       case '--timeout-ms':
         options.timeoutMs = Number(next());
         break;
+      case '--platform-wait-ms':
+        options.platformWaitMs = Number(next());
+        break;
+      case '--platform-poll-interval-ms':
+        options.platformPollIntervalMs = Number(next());
+        break;
       case '--out':
         options.out = next();
         break;
@@ -782,6 +873,7 @@ export function usage() {
   return [
     'Usage: node scripts/ops/content-scheduler-staging-matrix.mjs \\',
     '         --api-base <scheduler api url> --shell-origin <mission control origin> [--out <file>]',
+    '         [--platform-wait-ms <ms>] [--platform-poll-interval-ms <ms>]',
     '',
     'Credentials (environment only; never written to the evidence file):',
     `  ${CREDENTIAL_ENV.bearer}            allow-listed Clerk JWT`,
@@ -792,9 +884,13 @@ export function usage() {
     'row (skipped, never a failure). A Clerk session token is short-lived --',
     'mint it immediately before the run.',
     '',
-    'The platform liveness is observed once, before the rows, and recorded in',
-    'the evidence file. A platform that does not answer makes the run',
-    'INCOMPLETE (exit 3), never a failure -- the rows never reached the API.',
+    'The platform liveness is observed before the rows, and recorded in the',
+    'evidence file. The probe WAITS for a bounded window (--platform-wait-ms,',
+    'default 60000) because the platform stops its Machine when it is idle:',
+    'the first request is the wake-up request, and it answers 502 while the',
+    'machine boots. A platform that is still not ready when the window ends',
+    'makes the run INCOMPLETE (exit 3), never a failure -- the rows never',
+    'reached the API.',
     '',
     'A request that dies of a TRANSPORT error is the same thing: the row was',
     'never tested, so it is skipped, not failed. The platform is observed',
@@ -825,6 +921,14 @@ async function main(argv) {
     console.error('error: --timeout-ms must be a positive number');
     return 2;
   }
+  if (!Number.isFinite(options.platformWaitMs) || options.platformWaitMs < 0) {
+    console.error('error: --platform-wait-ms must be a non-negative number');
+    return 2;
+  }
+  if (!Number.isFinite(options.platformPollIntervalMs) || options.platformPollIntervalMs <= 0) {
+    console.error('error: --platform-poll-interval-ms must be a positive number');
+    return 2;
+  }
 
   const credentials = {
     bearer: process.env[CREDENTIAL_ENV.bearer],
@@ -838,6 +942,8 @@ async function main(argv) {
       shellOrigin: options.shellOrigin,
       foreignOrigin: options.foreignOrigin,
       timeoutMs: options.timeoutMs,
+      platformWaitMs: options.platformWaitMs,
+      platformPollIntervalMs: options.platformPollIntervalMs,
       ...credentials,
     });
 
