@@ -13,7 +13,11 @@ import {
 } from './routes/contentSchedulerJobs.ts';
 import { processAutoPostJob } from './workers/autoPostWorker.ts';
 import { createRateLimit } from './middleware/rateLimit.ts';
-import { requireAuthenticatedUser } from './middleware/requireAuth.ts';
+import {
+  optionalAuthenticatedUser,
+  requireAuthenticatedUser
+} from './middleware/requireAuth.ts';
+import { autoPostHealthHandler } from './routes/contentSchedulerAutoPost.ts';
 import { healthRouter } from './routes/health.ts';
 import { sendError } from './lib/http.ts';
 
@@ -179,6 +183,31 @@ export function createApp() {
   app.use('/api/v1/content-scheduler/items', requireAuthenticatedUser);
   app.use('/api/v1/content-scheduler/reorder', requireAuthenticatedUser);
   app.use('/api/v1/content-scheduler/today-status', requireAuthenticatedUser);
+
+  // Auto-post health is mounted ABOVE the browser gate on purpose. The
+  // stable-hostname verification harness fetches
+  // `GET /api/v1/content-scheduler/auto-post/health` with NO Authorization
+  // header and requires a 2xx (AC5; `docs/cloud/production-blockers.md` lists
+  // that exact URL as a staging requirement, and
+  // `tests/cloud/scripts/stable-hostname-verification.mjs` probes it via
+  // `HEALTH_PATHS_BY_SURFACE`). Behind the gate the probe would get a 401
+  // and the stable-hostname AC5 clause would be false after this lands.
+  //
+  // The route therefore resolves a principal OPTIONALLY: an anonymous probe
+  // gets a liveness-only payload (no queue state, no overdue item ids, no
+  // Prisma query, no Redis ping), and an authenticated caller — the staging
+  // workflow sends the scheduler service bearer — still gets the full
+  // diagnostic payload it asserts on. AC1 holds: the anonymous shape
+  // contains no browser-facing scheduler data.
+  //
+  // Every OTHER auto-post route (reconcile, items) stays behind the gate
+  // below.
+  app.get(
+    '/api/v1/content-scheduler/auto-post/health',
+    optionalAuthenticatedUser,
+    autoPostHealthHandler
+  );
+
   // Auto-post diagnostics and reconciliation expose scheduler item data and
   // queue state; they are no longer public.
   app.use('/api/v1/content-scheduler/auto-post', requireAuthenticatedUser);

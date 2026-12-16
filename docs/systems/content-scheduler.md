@@ -129,6 +129,16 @@ All routes are mounted under `/api/v1` from `services/content-scheduler-api/src/
 
 Browser-facing routes (the scheduler reads and mutations under `/content-scheduler/items*`, `/content-scheduler/reorder`, `/content-scheduler/today-status`, and `/content-scheduler/auto-post/**`) require a bearer credential: either a Clerk session JWT issued by the shared Sindustries Clerk application, or a scheduler service credential from `CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS`. The authenticated identity is authoritative for actor attribution — `x-actor` never selects an actor. A missing, malformed, expired, wrong-issuer, or wrong-party credential is `401 AUTH_REQUIRED`; a valid Clerk token for a subject outside `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS` is `403 AUTH_FORBIDDEN`. Both are answered before any route handler or Prisma query runs.
 
+**One exception inside that list: `GET /content-scheduler/auto-post/health` is a liveness surface, not a data surface.** The stable-hostname verification harness (`tests/cloud/scripts/stable-hostname-verification.mjs`) probes that exact URL with no `Authorization` header and requires a 2xx, and `docs/cloud/production-blockers.md` lists it as a staging requirement — so the route is mounted above the browser gate and resolves a principal *optionally*. The response shape follows the credential:
+
+| Caller | Status | Body |
+|---|---|---|
+| No credential | `200` | `data.scope = 'liveness'` — `status`, `adapter`, `scope`, `now`. No queue state, no overdue item ids, no Redis result, and no Prisma query runs. |
+| Valid service bearer or allowlisted Clerk session | `200` | `data.scope = 'full'` — `adapter`, `queue`, `overdue`, `redis`, `recommended`, `now` (unchanged from before the Clerk cutover). |
+| Credential presented but rejected | `401` / `403` | `AUTH_REQUIRED` / `AUTH_FORBIDDEN` — a rejected credential fails closed and is never downgraded to the liveness shape. |
+
+Every other `/content-scheduler/auto-post/**` route (reconcile, items) stays behind the browser gate. The anonymous shape carries no browser-facing scheduler data, so the unauthenticated-visitor rule above still holds for it.
+
 The legacy `tasks_api_session` cookie path (cookie parsing plus the cross-schema `tasks_api."ApprovalSession"` read) was removed with the Clerk cutover: the browser credential for this service is a bearer token, never a cookie. Machine callers are unaffected — they keep their own route-specific secrets (`x-actor-secret` for the publish worker, `x-content-ingest-secret` for the CTO Craft import), and those routes are mounted before the browser gate so the gate can never shadow them.
 
 Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` (task `7f3ba2e1`).
