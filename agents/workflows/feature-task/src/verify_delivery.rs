@@ -314,15 +314,15 @@ fn match_attested_pr(pins: &RecordedPins, live: &[(String, LiveEvidence)]) -> At
 /// *intent* while the wiring did something else. Splitting the decision out
 /// makes the shipped path provable without a live PR or a Tasks API.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct QaInvalidationPlan {
-    drift: EvidenceDrift,
+pub(crate) struct QaInvalidationPlan {
+    pub(crate) drift: EvidenceDrift,
     /// Index into `live` of the PR this grant was verified against. `None`
     /// when the attested PR is no longer one of the task's current delivery
     /// PRs, or when the row pinned nothing to begin with.
-    matched: Option<usize>,
+    pub(crate) matched: Option<usize>,
     /// Index into `live` of a *current* delivery PR to re-verify against when
     /// nothing matched. Never the attested PR — see `plan_qa_invalidation`.
-    recovery: Option<usize>,
+    pub(crate) recovery: Option<usize>,
 }
 
 /// Decide whether a granted `qa_agent` approval is still trustworthy, and if
@@ -349,7 +349,7 @@ struct QaInvalidationPlan {
 /// read at all: `live_delivery_pins` already fails closed on that path and
 /// records a blocking failure, so revoking on an unreadable PR would revoke a
 /// grant we could not *check* rather than one we know to be stale.
-fn plan_qa_invalidation(
+pub(crate) fn plan_qa_invalidation(
     pins: &RecordedPins,
     live: &[(String, LiveEvidence)],
 ) -> Option<QaInvalidationPlan> {
@@ -386,7 +386,7 @@ fn plan_qa_invalidation(
     }
 }
 
-fn invalidate_stale_qa_approval(
+pub(crate) fn invalidate_stale_qa_approval(
     args: &StageArgs,
     env: &mut Envelope,
     live: &[(String, LiveEvidence)],
@@ -480,6 +480,129 @@ fn revoke_and_route_stale_qa_approval(
         &format!("[qa-evidence-invalidated]\n{note}"),
     )?;
     Ok(true)
+}
+
+/// The id of the human-override request parked on this task's `qa_agent`
+/// row, when one is outstanding.
+///
+/// `None` when there is nothing to seal: no `qa_agent` row, a row with no
+/// request id, or a row that is already `approved` (an Ash attestation that
+/// raced the request wins and clears the request fields).
+pub(crate) fn pending_override_request(task: &Task) -> Option<String> {
+    task.approvals
+        .iter()
+        .find(|approval| {
+            approval.approval_type == "qa_agent"
+                && approval.state != "approved"
+                && approval.override_request_id.is_some()
+        })
+        .and_then(|approval| approval.override_request_id.clone())
+}
+
+/// The live PR an outstanding override request would be sealed against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OverrideSealTarget {
+    /// Seal against this PR's live pins.
+    Pin {
+        pr_number: i64,
+        head_sha: String,
+        ac_section_digest: String,
+    },
+    /// No current delivery PR could be pinned, so the request stays pending.
+    NoPinnablePr,
+}
+
+/// Choose the PR a pending override request is sealed against.
+///
+/// The pins come from this pass's own live PR fetch — never from the
+/// request and never from a browser — so a request is only sealed when a
+/// current delivery PR exposes a readable head SHA and an AC-section digest.
+///
+/// When a task is delivered over several current PRs, the FIRST one in the
+/// task's delivery order is sealed. The choice only has to be deterministic:
+/// the drift check compares the seal's PR number against the live set, so a
+/// later PR swap still revokes the grant exactly like an attested grant.
+fn override_seal_target(live_pins: &[(String, LiveEvidence)]) -> OverrideSealTarget {
+    match live_pins.first() {
+        Some((_, evidence)) => OverrideSealTarget::Pin {
+            pr_number: evidence.pr_number,
+            head_sha: evidence.head_sha.clone(),
+            ac_section_digest: evidence.ac_section_digest.clone(),
+        },
+        None => OverrideSealTarget::NoPinnablePr,
+    }
+}
+
+/// Seal a pending `qa_agent` human-override request.
+///
+/// The design puts the seal between "the live pins exist" and "the QA gate
+/// is consulted": the pins come from this pass's own live PR fetch, and a
+/// sealed override then satisfies the same gate an Ash attestation
+/// satisfies.
+///
+/// Fail closed. A request is never sealed with null pins — the invalidator
+/// treats a null-pinned grant as stale, so a "successful" seal without
+/// evidence would manufacture exactly the failure this gate exists to
+/// prevent. When no current delivery PR can be pinned, the request stays
+/// pending and the pass reports ONE actionable failure (deduplicated by the
+/// lobster's own fingerprint mechanism).
+fn seal_pending_qa_override(
+    args: &StageArgs,
+    env: &mut Envelope,
+    live_pins: &[(String, LiveEvidence)],
+    failures: &mut Vec<String>,
+) -> Result<()> {
+    let Some(request_id) = pending_override_request(&env.task) else {
+        return Ok(());
+    };
+    let (pr_number, head_sha, ac_section_digest) = match override_seal_target(live_pins) {
+        OverrideSealTarget::Pin {
+            pr_number,
+            head_sha,
+            ac_section_digest,
+        } => (pr_number, head_sha, ac_section_digest),
+        OverrideSealTarget::NoPinnablePr => {
+            let failure = format!(
+                "A qa_agent human-override request ({request_id}) is waiting to be sealed, but no current delivery PR could be pinned (no readable head SHA or AC-section digest); the request stays pending until a delivery PR exposes live evidence."
+            );
+            if !failures.iter().any(|existing| existing == &failure) {
+                failures.push(failure);
+            }
+            return Ok(());
+        }
+    };
+    if args.dry_run {
+        return Ok(());
+    }
+    match api_client::api_fulfil_qa_override(
+        &args.base_url,
+        &env.task.id,
+        &request_id,
+        pr_number,
+        &head_sha,
+        &ac_section_digest,
+    ) {
+        Ok(_) => {
+            // Refresh the in-memory row so the QA gate below reads the
+            // sealed grant instead of the pending request it replaced.
+            env.task = api_client::api_get_task(&args.base_url, &env.task.id)?;
+        }
+        Err(err) if api_client::is_qa_override_request_stale(&err) => {
+            // An Ash attestation won the race, or another pass already
+            // consumed this request id. Nothing to seal and nothing to
+            // retry — re-read the row and let the gate see the real state.
+            env.task = api_client::api_get_task(&args.base_url, &env.task.id)?;
+        }
+        Err(err) => {
+            let failure = format!(
+                "Could not seal the qa_agent human-override request {request_id}: {err}. The request stays pending; the next verify_delivery pass retries it."
+            );
+            if !failures.iter().any(|existing| existing == &failure) {
+                failures.push(failure);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Revoke a granted `qa_agent` approval on an explicit, human-supplied
@@ -810,6 +933,13 @@ pub(crate) fn verify_delivery(args: StageArgs) -> Result<Envelope> {
     let (live_pins, pin_failures) = live_delivery_pins(&latest_urls, &delivery_evidence);
     failures.extend(pin_failures);
     invalidate_stale_qa_approval(&args, &mut env, &live_pins)?;
+    // A Tom-requested qa_agent human override is sealed HERE — after the
+    // live pins exist (the seal must snapshot the PR as it is now) and
+    // before the QA gate is consulted (a sealed override satisfies the same
+    // gate an Ash attestation satisfies). A request that cannot be sealed
+    // against a pinnable PR stays pending and reports one actionable
+    // failure rather than being granted without evidence.
+    seal_pending_qa_override(&args, &mut env, &live_pins, &mut failures)?;
 
     if qa_agent_gate_eligible(mechanical_gate_failed, &failures) {
         let qa_agent_failures = qa_agent_verified_failures(&env.task);
@@ -1394,5 +1524,109 @@ mod tests {
         // was bypassed".
         let pending = qa_agent_verified_failures(&acceptance_task(Some("pending")));
         assert_ne!(pending.join("\n"), QA_GATE_SKIPPED_FINGERPRINT);
+    }
+
+    // ---- pending qa_agent human override ----
+
+    /// A task in `doing` whose `qa_agent` row carries a pending override
+    /// request. `request_id` of `None` means the row has no request parked
+    /// on it (nothing outstanding, or the request was already sealed).
+    fn task_with_override_request(state: &str, request_id: Option<&str>) -> Task {
+        Task {
+            id: "6e0bd691-fb0d-43cb-bd02-a81586afb5f8".to_string(),
+            title: "Tom has no way to override the qa_agent gate in the Tasks UI"
+                .to_string(),
+            status: "doing".to_string(),
+            task_type: Some("code".to_string()),
+            approvals: vec![crate::TaskApproval {
+                approval_type: "qa_agent".to_string(),
+                state: state.to_string(),
+                override_request_id: request_id.map(|value| value.to_string()),
+                override_requested_by: Some("Tom".to_string()),
+                override_requested_at: Some("2026-12-15T00:00:00.000Z".to_string()),
+                override_reason: Some("Ash's verifier is unavailable".to_string()),
+                ..Default::default()
+            }],
+            ..Task::default()
+        }
+    }
+
+    #[test]
+    fn a_pending_override_request_is_the_one_to_seal() {
+        let task = task_with_override_request("pending", Some("11111111-2222-3333-4444-555555555555"));
+        assert_eq!(
+            pending_override_request(&task),
+            Some("11111111-2222-3333-4444-555555555555".to_string())
+        );
+    }
+
+    #[test]
+    fn an_approved_override_row_has_nothing_left_to_seal() {
+        // An Ash attestation that raced the request wins: the row is
+        // approved, so the workflow must not try to seal it again.
+        let task = task_with_override_request("approved", Some("11111111-2222-3333-4444-555555555555"));
+        assert_eq!(pending_override_request(&task), None);
+    }
+
+    #[test]
+    fn a_row_without_a_request_has_nothing_to_seal() {
+        let task = task_with_override_request("pending", None);
+        assert_eq!(pending_override_request(&task), None);
+    }
+
+    #[test]
+    fn the_seal_target_is_the_first_current_delivery_pr() {
+        let pins = vec![
+            live_pr(1234, "head-a", "digest-a"),
+            live_pr(1235, "head-b", "digest-b"),
+        ];
+        assert_eq!(
+            override_seal_target(&pins),
+            OverrideSealTarget::Pin {
+                pr_number: 1234,
+                head_sha: "head-a".to_string(),
+                ac_section_digest: "digest-a".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn without_live_evidence_there_is_no_pr_to_seal_against() {
+        assert_eq!(
+            override_seal_target(&[]),
+            OverrideSealTarget::NoPinnablePr
+        );
+    }
+
+    #[test]
+    fn an_unpinnable_override_request_stays_pending_with_one_failure() {
+        // The request must NOT be sealed with null pins: the invalidator
+        // treats a null-pinned grant as stale, so that would manufacture the
+        // exact failure the gate exists to prevent. The request stays
+        // pending and the pass says so — once, not once per re-run.
+        let args = StageArgs {
+            base_url: "http://example.invalid".to_string(),
+            repo: PathBuf::from("."),
+            workspace_root: None,
+            dry_run: false,
+        };
+        let mut env = Envelope {
+            criteria_met: true,
+            already_past: false,
+            action_taken: String::new(),
+            task: task_with_override_request("pending", Some("req-1")),
+            lobster_state: LobsterState::default(),
+            failures: Vec::new(),
+        };
+        let mut failures = Vec::new();
+
+        seal_pending_qa_override(&args, &mut env, &[], &mut failures)
+            .expect("an unpinnable request must not error");
+        seal_pending_qa_override(&args, &mut env, &[], &mut failures)
+            .expect("an unpinnable request must not error");
+
+        assert_eq!(failures.len(), 1, "the failure must be deduplicated");
+        assert!(failures[0].contains("req-1"));
+        assert!(failures[0].contains("stays pending"));
     }
 }

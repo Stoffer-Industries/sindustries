@@ -120,3 +120,60 @@ export function authorizeApprovalType(req: Request, res: Response, type: Approva
   }
   return true;
 }
+
+// --- qa_agent human-override authorization (task `6e0bd691`) -------------
+//
+// Deliberately NOT built on `requireApprovalPrincipal` / `ACTOR_PERMISSIONS`
+// above. Those answer "which approval TYPES can this actor grant/revoke",
+// and the override request/fulfilment routes are not a grant of `qa_agent`
+// in that sense at all — they are a wholly separate, narrowly-scoped
+// authorization path with its own two rules:
+//
+//   - only a live Clerk session for Tom may REQUEST an override
+//   - only the `feature_task_lobster` service credential may FULFIL one
+//
+// Folding either into `ACTOR_PERMISSIONS` would be the exact "generic-route
+// regression" the approved design calls out as a risk: it would hand some
+// actor a general `qa_agent` grant permission, which is what the
+// attestation gate in `evaluateQaAttestation` exists to prevent. No entry in
+// `ACTOR_PERMISSIONS` or `REVOKE_ONLY_PERMISSIONS` changes for this feature.
+
+export const QA_OVERRIDE_FORBIDDEN = 'QA_OVERRIDE_FORBIDDEN';
+
+/**
+ * Tom-only guard for `POST /tasks/:id/approvals/qa_agent/override-requests`.
+ *
+ * Requires a live Clerk session principal whose actor is exactly "Tom" —
+ * not merely `actor === 'Tom'` on any principal. A Bearer service
+ * credential can never satisfy this check even if some future credential
+ * entry were misconfigured with `actor: 'Tom'`; the design derives the
+ * override requester strictly from the Clerk principal, and this guard
+ * enforces that by checking `kind` first.
+ */
+export function requireQaOverrideRequester(req: Request, res: Response, next: NextFunction): void {
+  const principal = req.user;
+  if (!principal || principal.kind !== 'clerk_session' || principal.actor !== 'Tom') {
+    sendError(res, 403, QA_OVERRIDE_FORBIDDEN, 'Only Tom may request a qa_agent human override');
+    return;
+  }
+  next();
+}
+
+/**
+ * `feature_task_lobster`-only guard for
+ * `POST /tasks/:id/approvals/qa_agent/override-requests/:requestId/fulfill`.
+ *
+ * Requires a service-credential principal whose actor is exactly
+ * "feature_task_lobster". No human Clerk session — including Tom's own —
+ * can satisfy this: fulfilment snapshots live PR evidence that only the
+ * workflow has, and granting it to a human session would let that session
+ * supply arbitrary pins without the workflow's own PR fetch in between.
+ */
+export function requireQaOverrideFulfiller(req: Request, res: Response, next: NextFunction): void {
+  const principal = req.user;
+  if (!principal || principal.kind !== 'service' || principal.actor !== 'feature_task_lobster') {
+    sendError(res, 403, QA_OVERRIDE_FORBIDDEN, 'Only the feature_task_lobster service credential may fulfil a qa_agent human override');
+    return;
+  }
+  next();
+}

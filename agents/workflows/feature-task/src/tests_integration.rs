@@ -9,6 +9,10 @@ use std::{fs, path::Path};
 
 use super::*;
 use crate::brain_spec_reconcile::{reconciliation_spec_link, BrainSpecApprovalPlan};
+use crate::qa_evidence_drift::{DriftField, EvidenceDrift, LiveEvidence, RecordedPins};
+use crate::verify_delivery::{
+    invalidate_stale_qa_approval, pending_override_request, plan_qa_invalidation,
+};
 use tempfile::tempdir;
 
 fn fixture(name: &str) -> String {
@@ -1254,4 +1258,298 @@ fn an_unchanged_pr_keeps_its_qa_approval_valid() {
         EvidenceDrift::Current
     );
     assert!(task_approvals::qa_agent_verified(&task));
+}
+
+// ---------------------------------------------------------------------------
+// AC2 — a fulfilled human override is revalidated/revoked like an attested grant
+// ---------------------------------------------------------------------------
+//
+// Task `6e0bd691` adds a human-override path for the `qa_agent` gate: Tom
+// asks for an override, the delivery workflow seals it against the task's
+// live delivery PR, and the sealed row becomes a real grant with real pins.
+// AC2 requires that this grant is revalidated and revoked EXACTLY like an
+// Ash attestation — otherwise the override path becomes a way to keep a
+// grant alive after the PR moved underneath it, which is the failure mode
+// incident `39667e62` was about.
+//
+// The grant source is deliberately absent from every decision below: the
+// invalidation path reads pins, not provenance, so an override grant and an
+// attested grant must reach the same verdict from the same pins. The tests
+// pin that parity rather than assuming it.
+
+const OVERRIDE_PR_NUMBER: i64 = 1234;
+const OVERRIDE_PINNED_HEAD: &str = "1111111111111111111111111111111111111111";
+const OVERRIDE_PINNED_DIGEST: &str =
+    "2222222222222222222222222222222222222222222222222222222222222222";
+const OVERRIDE_REQUEST_ID: &str = "a1b2c3d4-0000-4000-8000-000000000003";
+
+/// A task whose `qa_agent` row is a SEALED human override: approved, pinned
+/// to a PR head and an AC-section digest, with Tom's reason recorded.
+fn fulfilled_override_task() -> Task {
+    let raw = fixture("qa_override_fulfilled.json");
+    serde_json::from_str(&raw).expect("the fulfilled-override fixture must deserialize")
+}
+
+/// The same grant, recorded as an Ash attestation instead of an override.
+///
+/// Only the provenance differs — the pins, the owner and the state are
+/// otherwise identical, so any difference in the verdict below is a
+/// difference in how provenance is treated.
+fn attested_task_with_same_pins() -> Task {
+    let mut task = fulfilled_override_task();
+    for approval in task.approvals.iter_mut() {
+        if approval.approval_type == "qa_agent" {
+            approval.qa_grant_source = Some("attested".to_string());
+            approval.owner = Some("Ash".to_string());
+        }
+    }
+    task
+}
+
+fn live_pins(pr_number: i64, head_sha: &str, ac_section_digest: &str) -> Vec<(String, LiveEvidence)> {
+    vec![(
+        format!("https://github.com/Stoffer-Industries/sindustries/pull/{pr_number}"),
+        LiveEvidence {
+            pr_number,
+            head_sha: head_sha.to_string(),
+            ac_section_digest: ac_section_digest.to_string(),
+        },
+    )]
+}
+
+#[test]
+fn a_fulfilled_human_override_grant_is_read_for_revocation_like_any_other_grant() {
+    let task = fulfilled_override_task();
+    let pins = RecordedPins::from_task(&task)
+        .expect("a granted qa_agent row must be read for revocation");
+    assert_eq!(pins.pr_number, Some(OVERRIDE_PR_NUMBER));
+    assert_eq!(pins.head_sha.as_deref(), Some(OVERRIDE_PINNED_HEAD));
+    assert_eq!(pins.ac_section_digest.as_deref(), Some(OVERRIDE_PINNED_DIGEST));
+}
+
+#[test]
+fn a_fulfilled_human_override_grant_is_invalidated_when_the_pr_head_moves() {
+    let pins = RecordedPins::from_task(&fulfilled_override_task()).unwrap();
+    let live = live_pins(
+        OVERRIDE_PR_NUMBER,
+        "9999999999999999999999999999999999999999",
+        OVERRIDE_PINNED_DIGEST,
+    );
+
+    let plan = plan_qa_invalidation(&pins, &live)
+        .expect("a moved PR head must plan a revocation of the override grant");
+    assert_eq!(plan.drift, EvidenceDrift::Drifted(vec![DriftField::HeadSha]));
+    assert_eq!(plan.matched, Some(0));
+    assert!(plan.drift.is_stale());
+}
+
+#[test]
+fn a_fulfilled_human_override_grant_is_invalidated_when_the_pr_body_is_rewritten() {
+    // The incident shape: the body changes and the code does not, so the
+    // head pin still matches and only the AC-section digest moves.
+    let pins = RecordedPins::from_task(&fulfilled_override_task()).unwrap();
+    let live = live_pins(
+        OVERRIDE_PR_NUMBER,
+        OVERRIDE_PINNED_HEAD,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+
+    let plan = plan_qa_invalidation(&pins, &live)
+        .expect("a rewritten AC-evidence section must plan a revocation of the override grant");
+    assert_eq!(
+        plan.drift,
+        EvidenceDrift::Drifted(vec![DriftField::AcSectionDigest])
+    );
+    assert_eq!(plan.matched, Some(0));
+}
+
+#[test]
+fn rewriting_the_ac_section_really_does_move_the_digest_the_grant_pinned() {
+    // The case above only means something if a body edit really does move
+    // the digest the workflow stores on the row. This is the same
+    // normalisation the seal uses, so a body-only edit is visible to it.
+    assert_ne!(
+        qa_evidence_attest::ac_section_digest(PR_BODY_AT_APPROVAL),
+        qa_evidence_attest::ac_section_digest(PR_BODY_AFTER_INCIDENT)
+    );
+}
+
+#[test]
+fn an_override_grant_is_revoked_on_exactly_the_same_drift_as_an_attested_grant() {
+    // AC2 in one assertion: same pins, same verdict, regardless of how the
+    // grant was earned. If this ever diverges, the override path has become
+    // a way to keep a grant alive after the PR moved underneath it.
+    let live = live_pins(
+        OVERRIDE_PR_NUMBER,
+        "9999999999999999999999999999999999999999",
+        OVERRIDE_PINNED_DIGEST,
+    );
+
+    let override_plan = plan_qa_invalidation(
+        &RecordedPins::from_task(&fulfilled_override_task()).unwrap(),
+        &live,
+    )
+    .expect("the override grant must be revoked");
+    let attested_plan = plan_qa_invalidation(
+        &RecordedPins::from_task(&attested_task_with_same_pins()).unwrap(),
+        &live,
+    )
+    .expect("the attested grant must be revoked");
+
+    assert_eq!(override_plan.drift, attested_plan.drift);
+    assert_eq!(override_plan.matched, attested_plan.matched);
+    assert_eq!(override_plan.recovery, attested_plan.recovery);
+}
+
+#[test]
+fn a_sealed_override_row_is_never_offered_for_sealing_again() {
+    // The seal consumes the request id exactly once. Even if the API keeps
+    // the id on the row for audit, a granted row must never be offered to
+    // the sealing path again — that would overwrite the grant with a new
+    // seal on every pass.
+    let task = fulfilled_override_task();
+    assert_eq!(
+        pending_override_request(&task),
+        None,
+        "a sealed override grant must not be sealed again"
+    );
+}
+
+#[test]
+fn a_pending_override_request_is_offered_for_sealing() {
+    let mut task = fulfilled_override_task();
+    for approval in task.approvals.iter_mut() {
+        if approval.approval_type == "qa_agent" {
+            approval.state = "pending".to_string();
+        }
+    }
+    assert_eq!(
+        pending_override_request(&task),
+        Some(OVERRIDE_REQUEST_ID.to_string()),
+        "an outstanding request must be sealed by the next verify_delivery pass"
+    );
+}
+
+/// A stub of the Tasks API that answers the requests the invalidation path
+/// makes, in order, and records the request lines it was asked for.
+///
+/// The stub reads the whole request (headers plus the Content-Length body)
+/// before answering, because the invalidation path POSTs JSON and a server
+/// that answers mid-upload makes the client fail for reasons that have
+/// nothing to do with the behaviour under test.
+fn spawn_tasks_api_stub(responses: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub Tasks API");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let handle = std::thread::spawn(move || {
+        let mut seen: Vec<String> = Vec::new();
+        for body in responses {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut header_end = 0usize;
+            let mut content_length = 0usize;
+            loop {
+                let read = match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(_) => break,
+                };
+                buffer.extend_from_slice(&chunk[..read]);
+                if header_end == 0 {
+                    let text = String::from_utf8_lossy(&buffer).to_string();
+                    if let Some(position) = text.find("\r\n\r\n") {
+                        header_end = position + 4;
+                        for line in text[..position].lines() {
+                            if let Some(value) = line.strip_prefix("Content-Length:") {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                if header_end > 0 && buffer.len() >= header_end + content_length {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&buffer).to_string();
+            seen.push(text.lines().next().unwrap_or("").to_string());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+        seen
+    });
+
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+#[test]
+fn a_drifted_override_grant_is_revoked_and_routed_back_to_the_assignee() {
+    let task = fulfilled_override_task();
+    let task_json = serde_json::to_string(&task).expect("the fixture task must serialise");
+    let responses = vec![
+        // 1. reconcile the attention stack (route first, revoke second).
+        format!("{{\"data\":{task_json}}}"),
+        // 2. revoke the qa_agent row.
+        "{}".to_string(),
+        // 3. re-read the task so the gate sees the revoked row.
+        format!("{{\"data\":{task_json}}}"),
+        // 4. record the invalidation as a task comment.
+        "{}".to_string(),
+    ];
+    let (base_url, server) = spawn_tasks_api_stub(responses);
+
+    let revoked = api_client::with_test_credential(|| {
+        let args = StageArgs {
+            base_url: base_url.clone(),
+            dry_run: false,
+            repo: Path::new(".").to_path_buf(),
+            workspace_root: None,
+        };
+        let mut env = Envelope {
+            task,
+            ..Envelope::default()
+        };
+        invalidate_stale_qa_approval(
+            &args,
+            &mut env,
+            &live_pins(
+                OVERRIDE_PR_NUMBER,
+                "9999999999999999999999999999999999999999",
+                OVERRIDE_PINNED_DIGEST,
+            ),
+        )
+    })
+    .expect("the invalidation path must not fail");
+
+    assert!(revoked, "a drifted override grant must be revoked");
+
+    let seen = server.join().expect("the stub server thread must finish");
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("POST") && line.contains("attention-owners/reconcile")),
+        "the task must be routed back to its assignee: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("DELETE") && line.contains("/approvals/qa_agent")),
+        "the override grant must be revoked: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("POST") && line.contains("/comments")),
+        "the invalidation must be recorded on the task: {seen:?}"
+    );
 }

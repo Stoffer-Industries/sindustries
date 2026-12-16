@@ -105,6 +105,46 @@ function asFailures(value: unknown): string[] {
 }
 
 /**
+ * Verdict for the shared PR-evidence-pin shape check: the three values that
+ * pin WHICH PR, what CODE, and what EVIDENCE a `qa_agent` grant was checked
+ * against (see the three `verified*` columns on `TaskApproval`).
+ */
+export type EvidencePinsVerdict =
+  | { ok: true; prNumber: number; headSha: string; acSectionDigest: string }
+  | { ok: false; message: string };
+
+/**
+ * Structural validation ONLY for the three evidence pins
+ * (`prNumber`/`headSha`/`acSectionDigest`) — the exact non-empty-string /
+ * positive-integer checks `evaluateQaAttestation` already applies to
+ * `attestation.{headSha,acSectionDigest,prNumber}` below, pulled out so a
+ * second structurally-distinct caller (the qa_agent human-override
+ * fulfilment route, task `6e0bd691`) can validate the same shape without a
+ * second hand-rolled implementation.
+ *
+ * Deliberately NOT a reuse of the attestation TTL/freshness/failures logic:
+ * those concepts (a mechanical check that must be *current*) do not apply to
+ * a human override, where Tom — not a live mechanical check — is the
+ * approving judgment. Reusing only the shape check, and not folding this
+ * into `evaluateQaAttestation` itself, keeps that function's existing
+ * enforcement semantics for the ordinary attestation path completely
+ * unchanged (same messages, same reason codes, same order of checks).
+ */
+export function validateEvidencePinShape(value: unknown): EvidencePinsVerdict {
+  const input = (value ?? {}) as { prNumber?: unknown; headSha?: unknown; acSectionDigest?: unknown };
+  const headSha = asNonEmptyString(input.headSha);
+  const acSectionDigest = asNonEmptyString(input.acSectionDigest);
+  if (!headSha || !acSectionDigest) {
+    return { ok: false, message: '`headSha` and `acSectionDigest` must be non-empty strings.' };
+  }
+  const prNumber = input.prNumber;
+  if (typeof prNumber !== 'number' || !Number.isInteger(prNumber) || prNumber <= 0) {
+    return { ok: false, message: '`prNumber` must be a positive integer naming the PR that was verified.' };
+  }
+  return { ok: true, prNumber, headSha, acSectionDigest };
+}
+
+/**
  * Evaluate a `qa_agent` attestation supplied with an approval write.
  *
  * Pure and synchronous: no I/O, no clock read beyond the injected `now`, so

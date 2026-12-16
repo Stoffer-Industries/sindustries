@@ -187,22 +187,22 @@ def required_approvals_for(task_type: str, base_url: str, cache: dict) -> list[s
     return required
 
 
-def _urlencode(params: dict) -> str:
-    import urllib.parse
-
-    return urllib.parse.urlencode(params)
-
-
 def list_audited_tasks(base_url: str, limit: int = 200) -> list[dict]:
-    """Every task in an audited status, following the list cursor."""
+    """Every task in an audited status, following the list cursor.
+
+    The read goes through the shared client's conditional list path, so an
+    unchanged page costs a 304 instead of a full collection query — and
+    there is no second list implementation to keep in step (task a610bbf9).
+    """
     tasks: list[dict] = []
     cursor: str | None = None
     while True:
-        params = {"status": ",".join(AUDITED_STATUSES), "limit": str(limit)}
-        if cursor:
-            params["cursor"] = cursor
-        response = tasks_api_client.api_request(
-            "GET", base_url, "/tasks?" + _urlencode(params)
+        extra: dict = {"cursor": cursor} if cursor else {}
+        response = tasks_api_client.list_tasks_envelope(
+            limit=limit,
+            status=",".join(AUDITED_STATUSES),
+            base_url=base_url,
+            **extra,
         )
         if not isinstance(response, dict):
             break

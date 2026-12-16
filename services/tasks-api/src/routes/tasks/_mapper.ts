@@ -31,6 +31,17 @@ export function mapTaskApproval(approval) {
     verifiedPrNumber: approval.verifiedPrNumber ?? null,
     verifiedPrHeadSha: approval.verifiedPrHeadSha ?? null,
     verifiedAcSectionDigest: approval.verifiedAcSectionDigest ?? null,
+    // qa_agent human-override fields (task `6e0bd691`). `qaGrantSource`
+    // distinguishes Ash's mechanically-attested grant from Tom's explicit
+    // override in the audit trail; the four `override*` fields describe the
+    // CURRENT pending request only (cleared on fulfilment or whenever an
+    // ordinary attested grant lands on the row) — never a history of past
+    // requests, which lives in the task's comments instead.
+    qaGrantSource: approval.qaGrantSource ?? null,
+    overrideRequestId: approval.overrideRequestId ?? null,
+    overrideRequestedBy: approval.overrideRequestedBy ?? null,
+    overrideRequestedAt: approval.overrideRequestedAt ?? null,
+    overrideReason: approval.overrideReason ?? null,
     createdAt: approval.createdAt,
     updatedAt: approval.updatedAt
   };

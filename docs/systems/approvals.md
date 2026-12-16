@@ -156,6 +156,26 @@ AC3's drift detector only fires on a mechanical pin mismatch: the attested PR nu
 
 **The general rule this generalises to:** an AC must be discharged by evidence read from the surface the AC's text is actually about. A live PRE-auth cross-app redirect target is not covered by a POST-auth component test; a health-route probe answering 401 is an AUTH verdict, not a HEALTH verdict (see `agents/workflows/feature-task/src/ac_parsing.rs::ac_claims_pr_body_content` for the sibling mechanical case — a PR-body/credential claim discharged by a source-tree CI job that has never read the PR body). None of these are drift; all of them are a verifier reading the wrong state.
 
+### Human override path (task `6e0bd691`)
+
+Tom cannot run `feature-task mechanical-evidence-check`, so the attestation-backed grant path was a dead end for him: the Tasks UI offered a QA row he could click, and the API refused the click with `409 QA_EVIDENCE_GATE_BLOCKED`. Task `6e0bd691` adds a **distinct** human-override path. It is not a general skip-gate mechanism and it does not weaken Ash's path: `POST /tasks/:id/approvals` is still attestation-only for every caller, including Tom.
+
+The path has two steps, and they are deliberately split:
+
+| Step | Caller | Route | Effect |
+|---|---|---|---|
+| **Request** | Tom, from the Tasks UI | `POST /tasks/:id/approvals/qa_agent/override-requests` body `{"reason":"..."}` | Writes `overrideRequestId`, `overrideRequestedBy`, `overrideRequestedAt`, `overrideReason` on the pending `qa_agent` row and a `qaGrantSource` of `human_override` once sealed. |
+| **Seal** | `feature_task_lobster` only | `POST /tasks/:id/approvals/qa_agent/override-requests/:requestId/fulfill` body `{"prNumber":…,"headSha":"…","acSectionDigest":"…"}` | Compare-and-sets the pending request into an approved grant with all three pins recorded. |
+
+Rules that are load-bearing:
+
+- **The actor is server-derived.** The request carries only a reason. The API derives the requester from the Clerk principal and refuses any attempt to supply an actor (`403 QA_OVERRIDE_FORBIDDEN` for every other human and every service credential).
+- **The reason is required, trimmed, and capped at 1,000 characters.** It becomes the grant's `note` and a permanent task comment, so the UI warns against putting secrets in it.
+- **The seal comes from the workflow, never from the browser.** The pins are taken from the delivery pass's own live PR fetch, so there is exactly one implementation of the AC-section digest (Rust `qa_evidence_attest::ac_section_digest`) and no second source of truth in the API. If no current delivery PR can be pinned, the request stays pending and the pass reports one actionable failure — it is never sealed with null pins, because a null-pinned grant reads as stale and would manufacture exactly the failure this gate exists to prevent.
+- **A grant is a grant.** The sealed row satisfies the same `qa_agent` gate an Ash attestation satisfies, and it is revalidated and revoked by **exactly** the same drift check (AC2 of task `6e0bd691`). The invalidation path reads pins, not provenance: `RecordedPins::from_task` does not look at `qaGrantSource`, so a PR head move, a PR swap, or an AC-section rewrite revokes an override grant and an attested grant alike. The parity is pinned by tests in `agents/workflows/feature-task/src/tests_integration.rs` rather than assumed.
+- **Ash wins a race.** An attestation that lands while a request is outstanding sets `qaGrantSource=attested`, clears the request fields, and the seal then returns `409 QA_OVERRIDE_REQUEST_STALE`. The workflow does not retry a consumed request id.
+- **Deploy in order: Tasks API (schema + routes), then the feature-task processor, then the Tasks UI.** UI-last prevents a request being filed before anything can seal it. The schema change is additive and pending requests survive a rollback.
+
 ### Known gap
 
 **Single-use within the 15-minute TTL is not enforced.** An attestation can in principle be replayed inside the window; replay is idempotent (the route's existing same-owner/same-note branch returns the existing row) rather than rejected. Closing it needs the mint timestamp persisted on the row, which is a distinct concern from the three pins — `verifiedPrNumber` records *identity*, not *single-use*. Flagged rather than quietly widened.

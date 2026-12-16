@@ -349,6 +349,36 @@ struct TaskApproval {
     /// move the head at all (AC3 of task ad8346ee).
     #[serde(default)]
     verified_ac_section_digest: Option<String>,
+    /// How this `qa_agent` grant was earned: `attested` (Ash's mechanical
+    /// verification) or `human_override` (Tom's requested override, sealed
+    /// by this workflow). `None` on a pending row and on legacy rows
+    /// written before the override migration.
+    ///
+    /// The workflow treats both sources alike: a sealed override is a real
+    /// grant with real pins, so it is revalidated and revoked by exactly
+    /// the same drift check as an attested grant.
+    #[serde(default)]
+    qa_grant_source: Option<String>,
+    /// Id of the human-override request currently parked on this row.
+    ///
+    /// `Some` means a request is outstanding: Tom asked for an override and
+    /// the next `verify_delivery` pass seals it against the task's live
+    /// delivery PR. `None` when no request is outstanding — including after
+    /// a seal, which consumes the request id exactly once.
+    #[serde(default)]
+    override_request_id: Option<String>,
+    /// Server-derived identity of the human who requested the override.
+    /// Read-only: the workflow never supplies it, and the API rejects a
+    /// caller that tries to forge it.
+    #[serde(default)]
+    override_requested_by: Option<String>,
+    /// When the override was requested.
+    #[serde(default)]
+    override_requested_at: Option<String>,
+    /// The required human reason for the override. It becomes the grant's
+    /// `note` when the request is sealed.
+    #[serde(default)]
+    override_reason: Option<String>,
     #[serde(default)]
     revoked_at: Option<String>,
     #[serde(default)]

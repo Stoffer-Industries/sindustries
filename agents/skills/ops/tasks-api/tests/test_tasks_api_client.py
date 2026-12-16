@@ -1,6 +1,11 @@
 import importlib.util
+import io
+import json
 import pathlib
+import sys
+import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 # Task 2cee0bcd: patch --description now replaces (not appends) the task description.
@@ -647,6 +652,383 @@ class TasksApiClientGetTaskUnwrapTest(unittest.TestCase):
             tasks_api_client, "api_request", return_value={"data": payload}
         ):
             self.assertEqual(payload, tasks_api_client.get_task("task-1"))
+
+# ---------------------------------------------------------------------------
+# Conditional list reads (task a610bbf9)
+# ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    """Minimal stand-in for the object ``opener.open`` returns."""
+
+    def __init__(self, body: bytes, headers: dict):
+        self._body = body
+        self.headers = headers
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class _FakeOpener:
+    """Replay canned responses and record the requests that were sent."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        if not self.responses:
+            raise AssertionError("unexpected extra HTTP request")
+        status, body, headers = self.responses.pop(0)
+        if status == 304:
+            raise self._error(req, 304, "Not Modified")
+        if status >= 400:
+            raise self._error(req, status, "boom")
+        raw = json.dumps(body).encode("utf-8") if body is not None else b""
+        return _FakeResponse(raw, headers)
+
+    @staticmethod
+    def _error(req, status, msg):
+        # The file is closed before the error is raised: the transport only
+        # reads ``code``, and an unclosed file would leave a ResourceWarning.
+        err = urllib.error.HTTPError(req.full_url, status, msg, {}, io.BytesIO(b""))
+        err.close()
+        return err
+
+    @property
+    def calls(self):
+        return len(self.requests)
+
+
+def _header(req, name):
+    """Read a request header case-insensitively."""
+    for key, value in req.header_items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+class TasksApiClientConditionalListTest(unittest.TestCase):
+    """Task a610bbf9: durable ETag/conditional list reads in the one client."""
+
+    BASE_URL = "http://tasks.test/api/v1"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cache_path = pathlib.Path(self._tmp.name) / "list-responses-v1.json"
+        self._env = patch.dict(
+            tasks_api_client.os.environ,
+            {"TASKS_API_LIST_CACHE_PATH": str(self.cache_path)},
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _opener(self, responses):
+        opener = _FakeOpener(responses)
+        patcher = patch.object(tasks_api_client, "_proxy_free_opener", return_value=opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opener
+
+    def _cache(self):
+        if not self.cache_path.exists():
+            return {}
+        return json.loads(self.cache_path.read_text(encoding="utf-8"))
+
+    def _entry(self, key, origin=None, scope=None):
+        cache = self._cache()
+        origins = cache.get("origins") or {}
+        origin_key = origin or self.BASE_URL
+        scope_map = origins.get(origin_key) or {}
+        if scope is None:
+            for candidate in scope_map.values():
+                if key in candidate:
+                    return candidate[key]
+            return None
+        return (scope_map.get(scope) or {}).get(key)
+
+    # ---- AC1: durable per-agent cache, keyed by the normalised request ----
+
+    def test_first_read_is_a_miss_and_seeds_the_cache(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+        ])
+        tasks = tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(tasks, [{"id": "t1"}])
+        self.assertEqual(opener.calls, 1)
+        self.assertIsNone(_header(opener.requests[0], "if-none-match"))
+
+        cache = self._cache()
+        self.assertEqual(cache.get("version"), 1)
+        entry = self._entry("/tasks?limit=20&status=doing")
+        self.assertIsNotNone(entry, f"no cache entry written: {cache}")
+        self.assertEqual(entry["etag"], 'W/"v1"')
+        self.assertEqual(entry["body"]["data"], [{"id": "t1"}])
+
+    def test_cache_survives_a_fresh_module_instance(self):
+        # The callers are separate PROCESSES, so the hit has to come from the
+        # file and not from anything a module remembers. A second, independent
+        # module instance stands in for the next process: it shares nothing
+        # with the first one except the filesystem.
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (304, None, {}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+
+        fresh_spec = importlib.util.spec_from_file_location(
+            "tasks_api_client_fresh_process", MODULE_PATH
+        )
+        fresh = importlib.util.module_from_spec(fresh_spec)
+        assert fresh_spec.loader is not None
+        fresh_spec.loader.exec_module(fresh)
+        with patch.object(fresh, "_proxy_free_opener", return_value=opener):
+            tasks = fresh.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(tasks, [{"id": "t1"}])
+        self.assertEqual(_header(opener.requests[1], "if-none-match"), 'W/"v1"')
+
+    def test_equivalent_parameter_order_maps_to_one_key(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (304, None, {}),
+        ])
+        tasks_api_client.list_tasks(status="doing", assignee="Rowan", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(assignee="Rowan", status="doing", base_url=self.BASE_URL)
+        self.assertEqual(opener.calls, 2)
+        self.assertEqual(_header(opener.requests[1], "if-none-match"), 'W/"v1"')
+        self.assertEqual(opener.requests[0].full_url, opener.requests[1].full_url)
+
+    def test_distinct_filters_stay_isolated(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="ready", base_url=self.BASE_URL)
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+        self.assertIsNotNone(self._entry("/tasks?limit=20&status=doing"))
+        self.assertIsNotNone(self._entry("/tasks?limit=20&status=ready"))
+
+    # ---- AC2: the second call sends If-None-Match ----
+
+    def test_second_read_sends_the_cached_validator(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (304, None, {}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(_header(opener.requests[1], "if-none-match"), 'W/"v1"')
+
+    # ---- AC3: a 304 returns the cached result ----
+
+    def test_304_returns_the_cached_result_without_a_second_query(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1", "title": "one"}]}, {"ETag": 'W/"v1"'}),
+            (304, None, {}),
+        ])
+        first = tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        second = tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(second, first)
+        self.assertEqual(opener.calls, 2)
+
+    def test_304_without_a_cached_entry_is_a_protocol_error(self):
+        opener = self._opener([(304, None, {})])
+        with self.assertRaises(tasks_api_client.ListCacheProtocolError):
+            tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+
+    # ---- AC4: a 200 replaces the cached validator and body ----
+
+    def test_200_replaces_the_cached_etag_and_body(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+            (304, None, {}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        third = tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(third, [{"id": "t2"}])
+        self.assertEqual(_header(opener.requests[2], "if-none-match"), 'W/"v2"')
+        entry = self._entry("/tasks?limit=20&status=doing")
+        self.assertEqual(entry["etag"], 'W/"v2"')
+        self.assertEqual(entry["body"]["data"], [{"id": "t2"}])
+
+    def test_200_without_an_etag_evicts_the_stale_entry(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {}),
+            (200, {"data": [{"id": "t3"}]}, {"ETag": 'W/"v3"'}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertIsNone(self._entry("/tasks?limit=20&status=doing"))
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertIsNone(_header(opener.requests[2], "if-none-match"))
+
+    # ---- AC5: an explicit fresh fetch bypasses the cache ----
+
+    def test_fresh_bypasses_the_validator_but_refreshes_the_cache(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL, fresh=True)
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+        entry = self._entry("/tasks?limit=20&status=doing")
+        self.assertEqual(entry["etag"], 'W/"v2"')
+
+    def test_cli_fresh_flag_bypasses_the_cache(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        parser = tasks_api_client.build_parser()
+        with patch.object(tasks_api_client, "get_base_url", return_value=self.BASE_URL), patch(
+            "builtins.print"
+        ):
+            args = parser.parse_args(["list", "--status", "doing"])
+            args.func(args)
+            args = parser.parse_args(["list", "--status", "doing", "--fresh"])
+            args.func(args)
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+
+    # ---- AC6: one shared implementation, reached by every list path ----
+
+    def test_cmd_list_paths_all_use_the_shared_transport(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+            (200, {"data": [{"id": "t3"}]}, {"ETag": 'W/"v3"'}),
+            (200, {"data": [{"id": "t4"}]}, {"ETag": 'W/"v4"'}),
+        ])
+        parser = tasks_api_client.build_parser()
+        with patch.object(tasks_api_client, "get_base_url", return_value=self.BASE_URL), patch(
+            "builtins.print"
+        ) as printed:
+            for argv in (
+                ["list", "--status", "doing"],
+                ["list"],
+                ["list", "--status", "doing", "--status", "ready"],
+            ):
+                args = parser.parse_args(argv)
+                args.func(args)
+        self.assertEqual(printed.call_count, 3)
+        # Every path went through the one conditional transport, so every
+        # request was a list read with the shared auth header.
+        for req in opener.requests:
+            self.assertIn("/tasks?", req.full_url)
+        self.assertEqual(opener.calls, 4)
+
+    def test_multi_status_fans_out_and_caches_each_status(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        tasks = tasks_api_client.list_tasks(status=["doing", "ready"], base_url=self.BASE_URL)
+        self.assertEqual(tasks, [{"id": "t1"}, {"id": "t2"}])
+        self.assertIsNotNone(self._entry("/tasks?limit=20&status=doing"))
+        self.assertIsNotNone(self._entry("/tasks?limit=20&status=ready"))
+
+    # ---- resilience ----
+
+    def test_malformed_cache_is_a_live_miss(self):
+        self.cache_path.write_text("{not json", encoding="utf-8")
+        opener = self._opener([(200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'})])
+        tasks = tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(tasks, [{"id": "t1"}])
+        self.assertIsNone(_header(opener.requests[0], "if-none-match"))
+
+    def test_unknown_cache_version_is_a_live_miss(self):
+        self.cache_path.write_text(
+            json.dumps({"version": 999, "origins": {}}), encoding="utf-8"
+        )
+        opener = self._opener([(200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'})])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertIsNone(_header(opener.requests[0], "if-none-match"))
+
+    def test_partial_entry_is_a_miss(self):
+        self.cache_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "origins": {
+                        self.BASE_URL: {
+                            "scope": {"/tasks?limit=20&status=doing": {"etag": 'W/"v1"'}}
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        opener = self._opener([(200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'})])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertIsNone(_header(opener.requests[0], "if-none-match"))
+
+    def test_server_error_leaves_the_cached_entry_untouched(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (500, None, {}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        with self.assertRaises(urllib.error.HTTPError):
+            tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        entry = self._entry("/tasks?limit=20&status=doing")
+        self.assertEqual(entry["etag"], 'W/"v1"')
+
+    def test_cache_file_is_owner_only(self):
+        self._opener([(200, {"data": []}, {"ETag": 'W/"v1"'})])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        self.assertEqual(self.cache_path.stat().st_mode & 0o777, 0o600)
+
+    def test_origin_isolation(self):
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL)
+        tasks_api_client.list_tasks(status="doing", base_url="http://other.test/api/v1")
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+
+    def test_authorization_scope_isolation(self):
+        # Task data is per-user; one caller's body must never be replayed
+        # for a caller with a different credential.
+        opener = self._opener([
+            (200, {"data": [{"id": "t1"}]}, {"ETag": 'W/"v1"'}),
+            (200, {"data": [{"id": "t2"}]}, {"ETag": 'W/"v2"'}),
+        ])
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL, token="token-a")
+        tasks_api_client.list_tasks(status="doing", base_url=self.BASE_URL, token="token-b")
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+
+    def test_scope_id_does_not_leak_the_credential(self):
+        scope = tasks_api_client.list_cache_scope_id({"Authorization": "Bearer secret-token"})
+        self.assertNotIn("secret-token", scope)
+        self.assertEqual(scope, tasks_api_client.list_cache_scope_id({"authorization": "Bearer secret-token"}))
+        self.assertNotEqual(
+            scope, tasks_api_client.list_cache_scope_id({"Authorization": "Bearer other"})
+        )
+        self.assertEqual(tasks_api_client.list_cache_scope_id({}), "anon")
+
+    def test_cache_path_defaults_per_agent(self):
+        with patch.dict(
+            tasks_api_client.os.environ,
+            {"OPENCLAW_AGENT_ID": "rowan"},
+            clear=False,
+        ):
+            tasks_api_client.os.environ.pop("TASKS_API_LIST_CACHE_PATH", None)
+            path = tasks_api_client.list_cache_path()
+        self.assertIn("rowan", str(path))
+        self.assertTrue(str(path).endswith("list-responses-v1.json"))
 
 
 if __name__ == "__main__":

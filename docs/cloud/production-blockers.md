@@ -420,16 +420,20 @@ credential boundary.
 
 Neither environment has one deploy workflow per service. Staging deploys the
 consolidated platform app, production follows the same consolidated topology,
-and the health probe keeps its own app and its own workflow in both.
+and the health probe keeps its own app and its own workflow — in production
+only since task `39b79a40` retired the staging probe.
 
-The live staging deploy surfaces are `deploy-staging-platform.yml` (the
-consolidated platform app, added by PR #920) and
-`deploy-staging-health-probe.yml` (the health probe's own app, added by PR
-#756); `.github/workflows/ci.yml` calls only these two. The per-service
-staging workflows were retired at the 2026-11-07 consolidation (task
-`219fb673`): their deploy jobs were removed from `ci.yml` on that date and
-their Fly apps were destroyed, so the four files are `workflow_call`-only with
-no caller. They stay in the tree until the §5 cleanup in
+The live staging deploy surface is `deploy-staging-platform.yml` (the
+consolidated platform app, added by PR #920). A second staging deploy surface
+existed — `deploy-staging-health-probe.yml` (the health probe's own app, added
+by PR #756) — until task `39b79a40` retired it: its Fly app, its DNS record
+and its Fly certificate were destroyed on 2026-12-15, and the workflow file
+itself is deleted, so `.github/workflows/ci.yml` now calls only
+`deploy-staging-platform.yml`. The
+per-service staging workflows were retired at the 2026-11-07 consolidation
+(task `219fb673`): their deploy jobs were removed from `ci.yml` on that date
+and their Fly apps were destroyed, so the four files are `workflow_call`-only
+with no caller. They stay in the tree until the §5 cleanup in
 `docs/runbooks/platform-consolidation-rollback.md` deletes them.
 `tests/cloud/scripts/check-deploy-workflow-stable-hostname.mjs` still requires
 three of them (tasks-api, budget-api, content-scheduler-api) to exist.
@@ -451,7 +455,7 @@ bundle against the production values.
 | Workflow | Status | Owner |
 | --- | --- | --- |
 | `deploy-staging-platform.yml` | Live staging deploy surface — the consolidated platform app (PR #920; stable-hostname migration PR #775) | Rowan |
-| `deploy-staging-health-probe.yml` | Live staging deploy surface — the health probe keeps its own app (PR #756; stable-hostname migration PR #775) | Rowan |
+| `deploy-staging-health-probe.yml` | Retired by task `39b79a40` — the staging health-probe app, its DNS record and its certificate were destroyed 2026-12-15, and the workflow file is deleted | Rowan |
 | `deploy-staging-tasks-api.yml` | Retired at the 2026-11-07 consolidation — `workflow_call`-only, no caller, Fly app destroyed; retained pending the §5 cleanup | Rowan |
 | `deploy-staging-budget-api.yml` | Retired at the 2026-11-07 consolidation — `workflow_call`-only, no caller, Fly app destroyed; retained pending the §5 cleanup | Rowan |
 | `deploy-staging-content-scheduler-api.yml` | Retired at the 2026-11-07 consolidation — `workflow_call`-only, no caller, Fly app destroyed; retained pending the §5 cleanup | Rowan |
@@ -525,7 +529,7 @@ acting on the contract alone would hit a wall.
 | Mission Control | Vercel project `sindustries-mission-control` (production), staging project `sindustries-mission-control-staging` | Project `sindustries-mission-control-staging` exists, holds the verified binding for `mission-control.staging.sindustries.co.nz` (bound + verified 2026-10-23T16:44Z), and now serves a deployment that carries the custom-domain alias — built from `main`, commit 7ba14896. The staging hostname presents a valid Let's Encrypt certificate (`CN=mission-control.staging.sindustries.co.nz`, issuer `Let's Encrypt CN=YR1`, valid 2026-11-13 → 2027-02-11) | **Closed.** The staging hostname resolves, serves a valid certificate and serves the rebuilt bundle. The 2026-11-11 gap — no deployment carrying the alias, no certificate — no longer holds |
 | Tasks app | Vercel project `sindustries-tasks` (production), staging project `sindustries-tasks-app-staging` | Project `sindustries-tasks-app-staging` exists, holds the verified binding for `tasks.staging.sindustries.co.nz` (bound + verified 2026-10-23T16:44Z), and now serves a deployment that carries the custom-domain alias — built from `main`, commit 7ba14896. The staging hostname presents a valid Let's Encrypt certificate (`CN=tasks.staging.sindustries.co.nz`, issuer `Let's Encrypt CN=YR2`, valid 2026-11-13 → 2027-02-11) | **Closed.** Same shape as Mission Control |
 | Mission Control / Tasks app (production) | Vercel projects `sindustries-mission-control` / `sindustries-tasks` | **Both projects exist** as of 2026-11-18 — `prj_ENmOURHrIHcj9YGaHfrS20HXDM1P` and `prj_yt715KyS0dbricuHwma7lR4Qv8vQ`, read back from the Vercel API — and each production custom domain is bound and verified. Each project now also carries a production deployment, so both hostnames present a Vercel-provisioned Let's Encrypt certificate | **Closed.** Project, custom domain, DNS, TLS certificate and live bundle are all in place; see the deployment readback below |
-| Tasks API / Budget API / Content Scheduler API / Health probe | Fly apps `sindustries-tasks-api` / `sindustries-budget-api` / `sindustries-content-scheduler-api` / `sindustries-health-probe` | All four staging hostnames resolve, present valid Let's Encrypt certificates whose CN/SAN is the stable hostname (valid 2026-11-10 → 2027-02-08), and answer HTTP 200 on their health endpoints — including `content-scheduler-api/api/v1/content-scheduler/auto-post/health` | The API half of AC2's certificate clause and AC5's API clauses are satisfied on the staging hostnames |
+| Tasks API / Budget API / Content Scheduler API / Health probe | Fly apps `sindustries-tasks-api` / `sindustries-budget-api` / `sindustries-content-scheduler-api` / `sindustries-health-probe` | On 2026-11-13, all four staging hostnames resolved, presented valid Let's Encrypt certificates whose CN/SAN is the stable hostname (valid 2026-11-10 → 2027-02-08), and answered HTTP 200 on their health endpoints — including `content-scheduler-api/api/v1/content-scheduler/auto-post/health` | **Historical (observed 2026-11-13).** The API half of AC2's certificate clause and AC5's API clauses were satisfied on the staging hostnames. The health probe's staging hostname and app were retired on 2026-12-15 (task `39b79a40`), so that fourth hostname no longer resolves — the three API hostnames are unaffected |
 | Mission Control / Tasks app (build inputs) | Vercel env matrix supplies `VITE_*` base URLs per environment | The staging `VITE_*` values are set on both live staging projects, and the redeployed bundles carry them: `mission-control.staging.sindustries.co.nz` ships `/assets/index-C22LF23z.js` containing `https://tasks-api.staging.sindustries.co.nz/api/v1` and `https://content-scheduler-api.staging.sindustries.co.nz/api/v1`; `tasks.staging.sindustries.co.nz` ships `/assets/index-Cq7sZnj1.js` containing `https://tasks-api.staging.sindustries.co.nz/api/v1`. The production bundles carry the production values: `mission-control.sindustries.co.nz` ships `/assets/index-C9KuN78k.js` containing both production API base URLs, and `tasks.sindustries.co.nz` ships `/assets/index-DQBKHpIW.js` containing the production Tasks API base URL | **Closed on both sides.** The staging frontends call the stable staging API hostnames and the production frontends call the stable production API hostnames — neither carries the other's URLs. The production live-bundle readback is recorded below |
 
 **Resolved decision — project model (Quinn, 2026-11-13).** The matrix and this

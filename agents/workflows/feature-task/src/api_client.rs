@@ -306,6 +306,69 @@ pub(crate) fn api_delete(base_url: &str, path: &str) -> Result<Value> {
     )
 }
 
+/// Fulfil a pending `qa_agent` human-override request.
+///
+/// `POST /tasks/:id/approvals/qa_agent/override-requests/:requestId/fulfill`
+/// with `{prNumber, headSha, acSectionDigest}`.
+///
+/// Only the `feature_task_lobster` service credential may call this route
+/// (`requireQaOverrideFulfiller` in
+/// `services/tasks-api/src/middleware/approvalAuth.ts`): the pins must come
+/// from the workflow's own live PR fetch, immediately before this call, and
+/// never from a browser. That is why this helper reads
+/// `FEATURE_TASK_LOBSTER_TOKEN` directly and does NOT fall back to
+/// `TASKS_API_APPROVAL_TOKEN` (actor `Quinn`), which the route refuses with
+/// 403 — a fallback here would turn a clear credential error into an
+/// opaque authorization failure on every pass.
+pub(crate) fn api_fulfil_qa_override(
+    base_url: &str,
+    task_id: &str,
+    request_id: &str,
+    pr_number: i64,
+    head_sha: &str,
+    ac_section_digest: &str,
+) -> Result<Value> {
+    let token = std::env::var("FEATURE_TASK_LOBSTER_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "FEATURE_TASK_LOBSTER_TOKEN is required to seal a qa_agent human override; the fulfil route is restricted to the feature_task_lobster service identity"
+            )
+        })?;
+    let url = format!(
+        "{}/tasks/{task_id}/approvals/qa_agent/override-requests/{request_id}/fulfill",
+        base_url.trim_end_matches('/')
+    );
+    let payload = json!({
+        "prNumber": pr_number,
+        "headSha": head_sha,
+        "acSectionDigest": ac_section_digest,
+    });
+    let value: Value = handle_api_result(
+        ureq::post(&url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(payload),
+    )?;
+    Ok(value.get("data").cloned().unwrap_or(value))
+}
+
+/// True when `err` is the API's "this override request is no longer current"
+/// conflict (`409 QA_OVERRIDE_REQUEST_STALE`).
+///
+/// The request id was consumed — either an Ash attestation won the race
+/// (the attested grant clears the request fields) or another pass already
+/// sealed this exact request. Either way the workflow must not retry the
+/// id: the next pass reads the row and finds nothing left to seal.
+pub(crate) fn is_qa_override_request_stale(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ApiStatusError>()
+        .map(|status| {
+            status.status == 409 && status.code.as_deref() == Some("QA_OVERRIDE_REQUEST_STALE")
+        })
+        .unwrap_or(false)
+}
+
 /// Token used for the lobster's own service-identity calls (comments, the
 /// `qa_agent` bootstrap gate): prefers the per-agent `FEATURE_TASK_LOBSTER_TOKEN`
 /// (actor `feature_task_lobster`), falling back to the shared

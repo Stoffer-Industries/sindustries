@@ -161,7 +161,11 @@ class TallyOutputTest(unittest.TestCase):
 
     def _run_main(self, fetcher):
         stdout = io.StringIO()
+        # `fetch_tasks` serves the task-list read (the shared client's
+        # conditional transport) and `fetch` serves the analytics routes.
         with patch.object(tally_events, "fetch", fetcher), patch.object(
+            tally_events, "fetch_tasks", fetcher
+        ), patch.object(
             tally_events, "fetch_terminal_tasks", return_value=[]
         ), patch.object(
             sys, "argv", ["tally_events.py"]
@@ -199,6 +203,8 @@ class TallyOutputTest(unittest.TestCase):
 
         stderr = io.StringIO()
         with patch.object(tally_events, "fetch", fetcher), patch.object(
+            tally_events, "fetch_tasks", fetcher
+        ), patch.object(
             tally_events, "fetch_terminal_tasks", return_value=[]
         ), patch.object(
             sys, "argv", ["tally_events.py"]

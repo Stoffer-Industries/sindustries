@@ -6,6 +6,7 @@ import { createHealthHandler, createHealthRouter } from './routes/health';
 import { config } from './config/index.ts';
 import { tasksRouter } from './routes/tasks';
 import { taskApprovalsRouter } from './routes/taskApprovals';
+import { qaAgentOverridesRouter } from './routes/qaAgentOverrides.ts';
 import { taskAttentionOwnersRouter } from './routes/taskAttentionOwners.ts';
 import { authSessionRouter } from './routes/authSession.ts';
 import { requiredApprovalsRouter } from './routes/requiredApprovals';
@@ -136,6 +137,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/v1', createTaskStreamRouter());
   app.use('/api/v1', tasksRouter);
   app.use('/api/v1', taskApprovalsRouter);
+  app.use('/api/v1', qaAgentOverridesRouter);
   app.use('/api/v1', taskAttentionOwnersRouter);
   app.use('/api/v1', authSessionRouter);
   app.use('/api/v1', requiredApprovalsRouter);

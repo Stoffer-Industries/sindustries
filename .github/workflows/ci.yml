@@ -1328,6 +1328,23 @@ jobs:
       - name: Run production deploy contract test
         run: node --test tests/cloud/tests/check-production-deploy-contract.test.mjs
 
+      # Task 564fbe70 (Slice A): the tasks-api service registered two health
+      # routes, and the one under /api/v1 reported a hardcoded version 'v1' —
+      # a constant that answers 200 on a stale build, which is how the
+      # 2026-12-15 stale-image incident was filed with a claim that was wrong.
+      # This guard fails if any tasks-api health route reports a version that
+      # is not derived from the deployed build identity. It needs no
+      # credentials and no network, and it lands outside the platform deploy
+      # filter, so it creates no release.
+      - name: Check health route build identity
+        run: node tests/cloud/scripts/check-health-route-build-identity.mjs
+
+      # Run by explicit path so the repository-wide contract-test orphan
+      # guard sees it as executed. The sentinel cases prove the checker can
+      # go red — a checker that cannot fail asserts nothing.
+      - name: Run health route build identity test
+        run: node --test tests/cloud/tests/check-health-route-build-identity.test.mjs
+
       # Task fb1240c0 (Slice D preparation) AC2 evidence gate: the
       # production Neon treatment — the branch, its three schemas, the
       # service roles and the connectivity restriction — had no repo-owned

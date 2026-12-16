@@ -460,6 +460,15 @@ export const PLATFORM_ENVIRONMENTS = {
      * the values that were registered out of band on the staging app and
      * crash-looped the platform; `localhost` is the prodlike database that
      * must never be reachable from a production app.
+     *
+     * The names of apps that NO LONGER EXIST stay on this list on
+     * purpose. The four per-service staging apps were destroyed at the
+     * 2026-11-07 consolidation and the staging health-probe app was
+     * destroyed on 2026-12-15 (task 39b79a40) — and their names are
+     * still the ones most likely to sit in a copy-pasted secret value
+     * or a stale config an operator carries around. A marker whose app
+     * is gone costs nothing and still refuses the mistake; dropping it
+     * would only widen the hole.
      */
     forbiddenValueMarkers: [
       'staging.sindustries.co.nz',

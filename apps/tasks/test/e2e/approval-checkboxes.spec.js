@@ -94,3 +94,96 @@ test('approval checkboxes approve, revoke, reconcile, and roll back failures', a
   await expect(page.getByRole('alert')).toContainText('Approval denied');
   await expect(checkbox).not.toBeChecked();
 });
+
+// Task `6e0bd691`: Tom overrides the `qa_agent` gate. A bare Tom qa_agent
+// POST is refused server-side by the attestation gate, so the UI offers the
+// distinct "Request human override" action instead, behind a modal that
+// requires a reason. The request is recorded, not granted.
+test('Tom requests a qa_agent human override with a required reason', async ({ page }) => {
+  const task = {
+    id: 'approval-task', title: 'Approval target', description: '', status: 'ready',
+    statusChangedAt: new Date().toISOString(), priority: 'medium', archivedAt: null,
+    blocked: false, tags: [], taskType: 'feature', approvals: [], comments: []
+  };
+  const overrideRequests = [];
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+
+    if (method === 'GET' && /\/auth\/session$/.test(url.pathname)) {
+      await route.fulfill({
+        json: {
+          data: {
+            actor: 'Tom',
+            displayName: 'Tom',
+            approvalTypes: ['spec', 'tech_design', 'qa_agent', 'accepted']
+          }
+        }
+      });
+      return;
+    }
+    if (method === 'GET' && /\/task-types\/feature\/required-approvals$/.test(url.pathname)) {
+      await route.fulfill({ json: { data: { taskType: 'feature', requiredApprovals: ['spec', 'qa_agent'], version: 1, source: 'builtin-default' } } });
+      return;
+    }
+    if (method === 'GET' && /\/tasks$/.test(url.pathname)) {
+      await route.fulfill({ json: { data: [task] } });
+      return;
+    }
+    if (method === 'GET' && /\/tasks\/approval-task$/.test(url.pathname)) {
+      await route.fulfill({ json: { data: task } });
+      return;
+    }
+    if (method === 'POST' && /\/tasks\/approval-task\/approvals\/qa_agent\/override-requests$/.test(url.pathname)) {
+      const body = request.postDataJSON();
+      overrideRequests.push(body);
+      const approval = {
+        id: 'qa-1', type: 'qa_agent', owner: 'Ash', state: 'pending',
+        approvedAt: null, revokedAt: null, note: null,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        qaGrantSource: null,
+        overrideRequestId: 'b5f3c0e2-0000-4000-8000-000000000001',
+        overrideRequestedBy: 'Tom',
+        overrideRequestedAt: new Date().toISOString(),
+        overrideReason: body.reason
+      };
+      task.approvals = [approval];
+      await route.fulfill({ json: { data: approval } });
+      return;
+    }
+    await route.fulfill({ status: 404, json: { error: { message: 'Not found' } } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Approval target' }).first().click();
+
+  // Tom gets the override action on the unapproved QA row, and NOT an
+  // ordinary QA grant checkbox (the server would refuse it).
+  const overrideButton = page.getByRole('button', { name: 'Request human override' });
+  await expect(overrideButton).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'QA (Ash) approval' })).toHaveCount(0);
+
+  // Scope the status/alert assertions to the approvals section: the board
+  // shell renders its own role="status" regions.
+  const approvalsSection = page.getByLabel('Approvals', { exact: true });
+
+  await overrideButton.click();
+  const dialog = page.getByRole('dialog', { name: 'Request human override' });
+  await expect(dialog).toBeVisible();
+
+  // The reason is mandatory: an empty submit never reaches the API.
+  await dialog.getByRole('button', { name: 'Request override' }).click();
+  await expect(approvalsSection.getByRole('alert')).toContainText('A reason is required');
+  expect(overrideRequests).toHaveLength(0);
+
+  await dialog.getByLabel('Override reason (required)').fill('Ash is unavailable; QA reviewed manually.');
+  await dialog.getByRole('button', { name: 'Request override' }).click();
+
+  await expect(dialog).toHaveCount(0);
+  // Exactly one request, and the client never supplies the actor.
+  expect(overrideRequests).toEqual([{ reason: 'Ash is unavailable; QA reviewed manually.' }]);
+  await expect(approvalsSection.getByRole('status')).toContainText('Override requested by Tom');
+  await expect(page.getByRole('button', { name: 'Request human override' })).toHaveCount(0);
+});
