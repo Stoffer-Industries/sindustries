@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
 vi.mock('../contentSchedulerApi.js', () => ({
+  fetchPrincipal: vi.fn(),
   listItems: vi.fn(),
   createItem: vi.fn(),
   updateItem: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('../contentSchedulerApi.js', () => ({
   getTodayStatus: vi.fn()
 }));
 
-import { listItems, updateItem, getTodayStatus } from '../contentSchedulerApi.js';
+import { fetchPrincipal, listItems, updateItem, getTodayStatus } from '../contentSchedulerApi.js';
 import { ContentSchedulerTab } from './ContentSchedulerTab.jsx';
 
 const SINGLE_ID = '11111111-1111-1111-1111-111111111111';

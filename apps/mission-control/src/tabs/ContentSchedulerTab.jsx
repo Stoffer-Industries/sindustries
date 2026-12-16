@@ -2,7 +2,7 @@ import React from 'react';
 import { Badge, Button, Card, CardContainer, Field, Select, Textarea } from '@sindustries/ui/react';
 import { SchedulerItemCard } from './SchedulerItemCard.jsx';
 import { DAILY_PUBLISH_CAP, SOURCES, dayStatusLabel } from './contentSchedulerConstants.js';
-import { useContentScheduler } from './useContentScheduler.js';
+import { useContentScheduler, SCHEDULER_AUTH_STATE } from './useContentScheduler.js';
 
 // Slim container: composer + 10-day calendar grid + unscheduled strip + day-strip.
 // Data, drag/drop, and CRUD handlers live in `useContentScheduler` (extracted
@@ -12,6 +12,8 @@ export function ContentSchedulerTab() {
     items,
     today,
     error,
+    authState,
+    authMessage,
     body,
     source,
     scheduledFor,
@@ -41,8 +43,37 @@ export function ContentSchedulerTab() {
     handleUnscheduledDragOver,
     handleUnscheduledDrop,
     dragOverZone,
-    dropError
+    dropError,
+    retryAuth
   } = useContentScheduler();
+
+  // AC3: a signed-in but non-allowlisted subject gets a clear
+  // not-authorized state and NO scheduler data — the calendar and the
+  // composer are not mounted at all.
+  if (authState === SCHEDULER_AUTH_STATE.FORBIDDEN) {
+    return (
+      <div className="pulse-tab" data-testid="pulse-content-scheduler-forbidden">
+        <h2>Content Scheduler</h2>
+        <p data-testid="pulse-content-scheduler-forbidden-message">
+          You are signed in, but this account is not authorized for the Content Scheduler.
+        </p>
+      </div>
+    );
+  }
+
+  // AC6: a failed authentication is fail-closed — no scheduler data is
+  // shown and the operator retries explicitly.
+  if (authState === SCHEDULER_AUTH_STATE.ERROR) {
+    return (
+      <div className="pulse-tab" data-testid="pulse-content-scheduler-auth-error">
+        <h2>Content Scheduler</h2>
+        <p data-testid="pulse-content-scheduler-auth-error-message">
+          {authMessage ?? 'Your session could not be verified. Sign in again to continue.'}
+        </p>
+        <Button onClick={retryAuth} data-testid="pulse-content-scheduler-auth-retry">Retry</Button>
+      </div>
+    );
+  }
 
   if (error && !items) {
     return (

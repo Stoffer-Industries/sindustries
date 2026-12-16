@@ -30,7 +30,7 @@ import {
 import { parseId, parseScheduledFor } from './contentSchedulerValidation.ts';
 import { validateImportItems } from './contentSchedulerValidation.ts';
 import { decideAutoPostAction, getJobSchedulerAdapter } from './contentSchedulerJobs.ts';
-import { publishContentSchedulerItem } from './contentSchedulerPublishService.ts';
+import { executeManualPublish, sendManualPublishOutcome } from './contentSchedulerManualPublish.ts';
 import { publishThreadContentSchedulerItem, retryThreadPublish } from './contentSchedulerThreadPublish.ts';
 
 export const contentSchedulerServiceRouter = Router();
@@ -67,67 +67,13 @@ contentSchedulerServiceRouter.post(
         );
       }
 
-      // Dispatch by kind: single-tweet items go through the existing
-      // publish service; thread items (task 1016cbff) go through the
-      // chain orchestrator so positions 1..n are posted as in_reply_to
-      // replies with full compensation on partial failure.
-      const existing = await prisma.contentSchedulerItem.findUnique({
-        where: { id },
-        select: { kind: true }
-      });
-      const isThread = (existing?.kind ?? 'scheduled') === 'thread';
-
-      if (isThread) {
-        const threadResult = await publishThreadContentSchedulerItem(id);
-        if (threadResult.ok === false) {
-          if (threadResult.code === 'NOT_FOUND')
-            return notFound(res, 'NOT_FOUND', threadResult.message);
-          if (threadResult.code === 'NOT_THREAD')
-            return badRequest(res, 'NOT_THREAD', threadResult.message);
-          if (threadResult.code === 'MISSING_CREDENTIALS')
-            return sendError(res, 503, 'MISSING_CREDENTIALS', threadResult.message);
-          if (threadResult.code === 'PUBLISH_FAILED')
-            return sendError(res, 502, 'PUBLISH_FAILED', threadResult.message);
-          if (threadResult.code === 'CLEANUP_REQUIRED')
-            return sendError(res, 409, 'CLEANUP_REQUIRED', threadResult.message);
-          return sendError(res, 409, threadResult.code, threadResult.message);
-        }
-        const { date } = getAucklandTodayParts();
-        const threadItem = await prisma.contentSchedulerItem.findUnique({ where: { id } });
-        return res.json({ data: threadItem, today: date });
-      }
-
-      const result = await publishContentSchedulerItem(id, 'manual');
-
-      if (result.ok === false) {
-        if (result.code === 'NOT_FOUND') return notFound(res, 'NOT_FOUND', result.message);
-        if (result.code === 'MISSING_CREDENTIALS')
-          return sendError(res, 503, 'MISSING_CREDENTIALS', result.message);
-        if (result.code === 'PUBLISH_FAILED')
-          return sendError(res, 502, 'PUBLISH_FAILED', result.message);
-        return sendError(res, 409, result.code, result.message);
-      }
-
-      // On successful manual publish, cancel any in-flight auto-post job
-      // and bump the schedule version so a stale delayed job exits cleanly.
-      if (result.item?.autoPostJobId) {
-        try {
-          await getJobSchedulerAdapter().cancelAutoPost(result.item.autoPostJobId);
-        } catch (err) {
-          // Stale-version check is the safety net.
-        }
-        await prisma.contentSchedulerItem.update({
-          where: { id },
-          data: {
-            autoPostJobId: null,
-            autoPostScheduleVersion: (result.item.autoPostScheduleVersion ?? 0) + 1,
-            autoPostLastEnqueuedAt: new Date()
-          }
-        });
-      }
-
-      const { date } = getAucklandTodayParts();
-      res.json({ data: result.item, today: date });
+      // The domain publish orchestration (single-tweet and thread paths,
+      // auto-post cancellation, result mapping) lives in
+      // `./contentSchedulerManualPublish.ts` and is SHARED with the browser
+      // manual-publish route. The worker contract — URL, `x-actor-secret`
+      // gate, response body — is unchanged by that extraction.
+      const outcome = await executeManualPublish(id);
+      return sendManualPublishOutcome(res, outcome);
     } catch (err) {
       next(err);
     }

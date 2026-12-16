@@ -27,12 +27,70 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { sendError } from '../lib/http.ts';
+import { config } from '../config/index.ts';
 import {
   AuthenticationFailure,
   authenticateRequest
 } from './authenticate.ts';
 
 export type { SchedulerPrincipal } from './authenticate.ts';
+
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Normalize a request path into a ROUTE TEMPLATE: every uuid-shaped path
+ * segment becomes `:id`. Item ids are not secret, but a template keeps the
+ * event shape stable and avoids turning the log into an item index.
+ */
+function routeTemplate(req: Request): string {
+  const raw = `${req.baseUrl ?? ''}${req.path ?? ''}`;
+  const normalized = raw
+    .split('/')
+    .map((segment) => (UUID_SEGMENT.test(segment) ? ':id' : segment))
+    .join('/');
+  return normalized || '/';
+}
+
+/**
+ * Correlation id for an auth failure, taken from the caller's request id
+ * header when it is safe to echo (strict charset and length). Anything
+ * else is dropped rather than sanitized-and-logged.
+ */
+function correlationId(req: Request): string | null {
+  const raw = req.headers['x-request-id'] ?? req.headers['x-correlation-id'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value === 'string' && SAFE_REQUEST_ID.test(value)) return value;
+  return null;
+}
+
+/**
+ * Sanitized structured auth-failure event (AC6).
+ *
+ * Emitted ONLY with: route template, method, status, reason category,
+ * environment, correlation id, and the principal kind when it is known.
+ *
+ * It never carries: bearer values, cookies, raw Clerk claims, a full Clerk
+ * user id, service credential material, item content, or approval data.
+ * The principal kind is `clerk_session` for a 403 (the token verified but
+ * the subject is not allowlisted) and `unknown` for a 401 (the credential
+ * could not be resolved to a principal at all).
+ */
+export function reportAuthFailure(req: Request, status: number, code: string): void {
+  const event = {
+    event: 'auth_failure',
+    service: 'content-scheduler-api',
+    environment: config.NODE_ENV,
+    routeTemplate: routeTemplate(req),
+    method: req.method,
+    status,
+    reason: code,
+    principalKind: status === 403 ? 'clerk_session' : 'unknown',
+    correlationId: correlationId(req)
+  };
+  // eslint-disable-next-line no-console
+  console.warn(JSON.stringify(event));
+}
 
 /**
  * Middleware: authenticate the request via a service bearer credential or a
@@ -49,6 +107,7 @@ export async function requireAuthenticatedUser(
     return next();
   } catch (error) {
     if (error instanceof AuthenticationFailure) {
+      reportAuthFailure(req, error.status, error.code);
       return sendError(res, error.status, error.code, error.message);
     }
     return next(error);
@@ -92,6 +151,7 @@ export async function optionalAuthenticatedUser(
     return next();
   } catch (error) {
     if (error instanceof AuthenticationFailure) {
+      reportAuthFailure(req, error.status, error.code);
       return sendError(res, error.status, error.code, error.message);
     }
     return next(error);

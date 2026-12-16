@@ -33,10 +33,61 @@ export function contentSchedulerApiBaseUrl() {
   );
 }
 
+// A uuid-shaped path segment is an item id. Collapsing it to `:id` keeps
+// the telemetry event shape stable and keeps the log out of item-index
+// territory.
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function routeTemplate(path) {
+  return path
+    .split('/')
+    .map((segment) => (UUID_SEGMENT.test(segment) ? ':id' : segment))
+    .join('/');
+}
+
+/**
+ * Sanitized structured auth-failure event (AC6).
+ *
+ * Carries only the route template, method, status, and reason category.
+ * It never carries a bearer value, a claim, an item id, or item content.
+ * The server emits the matching boundary event (services/content-scheduler-api
+ * src/middleware/requireAuth.ts) so a staging failure can be correlated
+ * across both sides.
+ */
+function reportAuthFailure({ path, method, status, code }) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    JSON.stringify({
+      event: 'auth_failure',
+      service: 'mission-control',
+      surface: 'content-scheduler',
+      routeTemplate: routeTemplate(path),
+      method,
+      status: status ?? null,
+      reason: code
+    })
+  );
+}
+
 async function request(path, { method = 'GET', body, actor } = {}) {
   // A fresh token per request: the Clerk session token is short-lived and
   // is never cached, stored, or persisted by the app.
-  const token = await getAccessToken();
+  //
+  // A token-acquisition failure performs NO fetch. `getAccessToken()` throws
+  // a plain `Error` — it has no `body` property and no HTTP status — so the
+  // failure is reported with its own code (`AUTH_UNAVAILABLE`) and a null
+  // status instead of being read off the error object.
+  let token;
+  try {
+    token = await getAccessToken();
+  } catch (err) {
+    reportAuthFailure({ path, method, status: null, code: 'AUTH_UNAVAILABLE' });
+    const error = new Error(err?.message ?? 'Authentication is not available');
+    error.code = 'AUTH_UNAVAILABLE';
+    error.status = null;
+    throw error;
+  }
+
   const res = await fetch(`${contentSchedulerApiBaseUrl()}${path}`, {
     method,
     headers: {
@@ -53,12 +104,29 @@ async function request(path, { method = 'GET', body, actor } = {}) {
     parsed = null;
   }
   if (!res.ok) {
+    const code = parsed?.error?.code ?? 'UNKNOWN';
+    if (res.status === 401 || res.status === 403) {
+      reportAuthFailure({ path, method, status: res.status, code });
+    }
     const error = new Error(parsed?.error?.message ?? `Content Scheduler API ${res.status}`);
-    error.code = parsed?.error?.code ?? 'UNKNOWN';
+    error.code = code;
     error.status = res.status;
     throw error;
   }
   return parsed?.data ?? null;
+}
+
+/**
+ * Principal probe for the scheduler surface.
+ *
+ * The tab calls this BEFORE it loads any scheduler data. `200` means the
+ * caller may load data; `403` means the signed-in subject is not on the
+ * scheduler allowlist and the tab must render a not-authorized state
+ * instead of mounting the calendar (AC3). `401` is a fail-closed
+ * authentication error (AC6).
+ */
+export async function fetchPrincipal() {
+  return request('/auth/principal');
 }
 
 export async function listItems(status) {
@@ -101,8 +169,16 @@ export async function unapproveItem(id, actor) {
   return request(`/content-scheduler/items/${id}/unapprove`, { method: 'POST', actor });
 }
 
-export async function publishItem(id, actor) {
-  return request(`/content-scheduler/items/${id}/publish`, { method: 'POST', actor });
+export async function publishItem(id) {
+  // Browser manual publish uses its OWN route. The worker-owned
+  // `POST /content-scheduler/items/:id/publish` demands the machine
+  // `x-actor-secret` credential in production — a secret the browser must
+  // never hold — so the browser calls `manual-publish`, which is gated by
+  // the same Clerk-or-service bearer as every other browser command.
+  //
+  // No `x-actor` header is sent: the verified principal is the only actor
+  // the server accepts for this command (AC5).
+  return request(`/content-scheduler/items/${id}/manual-publish`, { method: 'POST' });
 }
 
 export async function removeItem(id, actor) {

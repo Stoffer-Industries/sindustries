@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   approveItem,
   createItem,
+  fetchPrincipal,
   getTodayStatus,
   listItems,
   publishItem,
@@ -29,10 +30,46 @@ import { ACTOR, DROP_REFUSED_MESSAGE, defaultScheduledFor, fromDatetimeLocal } f
 // picked for the visible-board path and cuts the request rate of this tab
 // by two thirds. The interval is UI-only: it never drives publishing.
 export const SCHEDULER_POLL_INTERVAL_MS = 30_000;
+
+/**
+ * Authorization state of the Content Scheduler tab.
+ *
+ * - `pending`   the principal probe has not answered yet
+ * - `authorized` the caller may load scheduler data
+ * - `forbidden`  a verified but non-allowlisted subject (403) — no data
+ * - `error`     authentication failed (401) or the token could not be
+ *                obtained — fail closed, no data
+ */
+export const SCHEDULER_AUTH_STATE = {
+  PENDING: 'pending',
+  AUTHORIZED: 'authorized',
+  FORBIDDEN: 'forbidden',
+  ERROR: 'error'
+};
+
+/**
+ * Is this error an authorization failure rather than a scheduler data
+ * error? `AUTH_UNAVAILABLE` is the code the client raises when the token
+ * could not be obtained at all — no fetch was performed — so it is a
+ * fail-closed authentication error too (AC6).
+ */
+function isAuthFailure(err) {
+  if (!err) return false;
+  if (err.status === 401 || err.status === 403) return true;
+  return (
+    err.code === 'AUTH_UNAVAILABLE' ||
+    err.code === 'AUTH_REQUIRED' ||
+    err.code === 'AUTH_FORBIDDEN'
+  );
+}
+
 export function useContentScheduler() {
   const [items, setItems] = useState(null);
   const [today, setToday] = useState(null);
   const [error, setError] = useState(null);
+  const [authState, setAuthState] = useState(SCHEDULER_AUTH_STATE.PENDING);
+  const [authMessage, setAuthMessage] = useState(null);
+  const [principal, setPrincipal] = useState(null);
   const [body, setBody] = useState('');
   const [source, setSource] = useState('manual');
   const [scheduledFor, setScheduledFor] = useState(defaultScheduledFor());
@@ -46,6 +83,21 @@ export function useContentScheduler() {
   const [dragOverZone, setDragOverZone] = useState(null);
   const [dropError, setDropError] = useState(null); // { dayKey, message } | null
 
+  const handleAuthFailure = useCallback((err) => {
+    // Clear stale scheduler content on an auth failure: the previous
+    // session's items must not stay on screen after the credential stops
+    // being accepted (AC3 / AC6).
+    setItems(null);
+    setToday(null);
+    setError(null);
+    setAuthState(
+      err?.status === 403
+        ? SCHEDULER_AUTH_STATE.FORBIDDEN
+        : SCHEDULER_AUTH_STATE.ERROR
+    );
+    setAuthMessage(err?.message ?? 'Not authorized');
+  }, []);
+
   const reload = useCallback(async () => {
     try {
       const [list, status] = await Promise.all([listItems(), getTodayStatus()]);
@@ -53,13 +105,44 @@ export function useContentScheduler() {
       setToday(status);
       setError(null);
     } catch (err) {
+      if (isAuthFailure(err)) {
+        handleAuthFailure(err);
+        return;
+      }
       setError(err?.message ?? String(err));
     }
-  }, []);
+  }, [handleAuthFailure]);
+
+  // The principal probe runs BEFORE any scheduler data is loaded. A
+  // signed-in but non-allowlisted subject must never see scheduler data,
+  // so the tab asks the API who it is first and only loads data when the
+  // answer is 200 (AC3, AC4).
+  const probePrincipal = useCallback(async () => {
+    try {
+      const resolved = await fetchPrincipal();
+      setPrincipal(resolved ?? null);
+      setAuthState(SCHEDULER_AUTH_STATE.AUTHORIZED);
+      setAuthMessage(null);
+      await reload();
+    } catch (err) {
+      if (isAuthFailure(err)) {
+        handleAuthFailure(err);
+        return;
+      }
+      setError(err?.message ?? String(err));
+    }
+  }, [reload, handleAuthFailure]);
 
   useEffect(() => {
-    reload();
-  }, [reload]);
+    probePrincipal();
+  }, [probePrincipal]);
+
+  // Auth state mirrored into a ref so the polling effect does not have to
+  // re-subscribe (and restart its interval) on every state change.
+  const authStateRef = useRef(authState);
+  useEffect(() => {
+    authStateRef.current = authState;
+  }, [authState]);
 
   // AC6: refresh the queue + today-status every 30s while the tab is
   // mounted so auto-posted items (driven by the worker's delayed job)
@@ -73,6 +156,11 @@ export function useContentScheduler() {
   useEffect(() => {
     function refreshVisibleItems() {
       if (document.visibilityState === 'hidden') return;
+      // A forbidden or failed authorization does not recover on its own:
+      // stop polling so the tab does not keep hammering an endpoint it is
+      // not allowed to read. The operator retries explicitly.
+      if (authStateRef.current === SCHEDULER_AUTH_STATE.FORBIDDEN) return;
+      if (authStateRef.current === SCHEDULER_AUTH_STATE.ERROR) return;
       reload();
     }
 
@@ -174,7 +262,7 @@ export function useContentScheduler() {
   }), [reload, captureError]);
 
   const handlePublish = useCallback((id) => captureError(async () => {
-    await publishItem(id, ACTOR);
+    await publishItem(id);
     await reload();
   }), [reload, captureError]);
 
@@ -303,6 +391,9 @@ export function useContentScheduler() {
     items,
     today,
     error,
+    authState,
+    authMessage,
+    principal,
     body,
     source,
     scheduledFor,
@@ -320,6 +411,7 @@ export function useContentScheduler() {
     days,
     grouped,
     reload,
+    retryAuth: probePrincipal,
     handleCreate,
     handleApprove,
     handleUnapprove,
