@@ -56,6 +56,49 @@ export async function requireAuthenticatedUser(
 }
 
 /**
+ * Middleware: resolve the principal when a credential is presented, but do
+ * not require one.
+ *
+ * Used by the auto-post health endpoint, which must answer an
+ * UNAUTHENTICATED probe: the stable-hostname verification harness fetches
+ * `GET /api/v1/content-scheduler/auto-post/health` with no Authorization
+ * header and requires a 2xx (AC5; `docs/cloud/production-blockers.md` lists
+ * that exact URL as a staging requirement). The route is mounted ABOVE the
+ * browser gate and answers that probe with a liveness-only payload, while an
+ * authenticated caller still gets the full diagnostic payload.
+ *
+ * Contract:
+ *   - no Authorization header at all  -> no principal; the request continues
+ *     as an anonymous liveness probe
+ *   - a valid credential              -> `req.user` is set; the request
+ *     continues as an authenticated call
+ *   - a credential presented but rejected -> 401 AUTH_REQUIRED /
+ *     403 AUTH_FORBIDDEN
+ *
+ * A presented-but-rejected credential is an authentication FAILURE, not an
+ * anonymous request: it must never be answered with the public payload
+ * (AC6, fail closed).
+ */
+export async function optionalAuthenticatedUser(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (req.headers.authorization === undefined) {
+    return next();
+  }
+  try {
+    await authenticateRequest(req);
+    return next();
+  } catch (error) {
+    if (error instanceof AuthenticationFailure) {
+      return sendError(res, error.status, error.code, error.message);
+    }
+    return next(error);
+  }
+}
+
+/**
  * Build a method-scoped gate. Mirrors tasks-api's gateMutations helper
  * (`services/tasks-api/src/app.ts`); kept inline because it's a one-liner
  * and exposing it from the shared extraction would be premature.

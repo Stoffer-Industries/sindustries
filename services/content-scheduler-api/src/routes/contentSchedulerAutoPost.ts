@@ -3,9 +3,7 @@
 // Exposes the queue provider, queue depth, overdue approved items, and
 // Redis liveness for the Content Scheduler auto-post path. Used by both
 // humans (Tom checking the queue) and the brittle reconciliation sweep
-// on the worker side. Returns a structured JSON payload with no auth
-// in dev (single-user MVP); production should keep this endpoint behind
-// the existing network ACLs.
+// on the worker side.
 //
 // GET /api/v1/content-scheduler/auto-post/health
 //   -> { adapter, queue, overdue, redis, recommended }
@@ -13,8 +11,15 @@
 // POST /api/v1/content-scheduler/auto-post/reconcile
 //   -> triggers reconcileAutoPostItems() inline; for ops use only
 //      (the worker runs reconciliation on every boot).
+//
+// AUTH: the health route is owned by `app.ts`, which mounts it ABOVE the
+// browser gate so an unauthenticated hostname probe still gets a 2xx. The
+// handler below serves a liveness-only payload to an anonymous caller and
+// the full diagnostic payload to an authenticated one. The reconcile route
+// stays behind the browser gate.
 
 import { Router } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.ts';
 import {
   getJobSchedulerAdapter,
@@ -38,10 +43,48 @@ type OverdueSummary = {
   itemIds: string[];
 };
 
-contentSchedulerAutoPostRouter.get('/content-scheduler/auto-post/health', async (_req, res, next) => {
+/**
+ * Auto-post health handler.
+ *
+ * The endpoint answers in two shapes, decided by the resolved principal:
+ *
+ *   - anonymous (no credential): a LIVENESS-ONLY payload. No Prisma query,
+ *     no Redis ping, no queue state, no overdue item ids. The stable
+ *     hostname verification harness fetches this path with no Authorization
+ *     header and requires a 2xx (AC5; `docs/cloud/production-blockers.md`),
+ *     so the route must stay reachable without a principal — and because it
+ *     is publicly reachable, it must not trigger an infrastructure or
+ *     database call on the anonymous path.
+ *   - authenticated (service bearer or Clerk session): the full diagnostic
+ *     payload — adapter, queue depth, overdue summary, Redis liveness and
+ *     the operator recommendation — exactly as before the Clerk gate landed.
+ *
+ * AC1 still holds: an unauthenticated visitor cannot view browser-facing
+ * scheduler data, because the anonymous shape contains none of it.
+ */
+export async function autoPostHealthHandler(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const adapterKind = getJobSchedulerAdapterKind() ?? 'in-process';
     const adapter = getJobSchedulerAdapter();
+
+    // Anonymous callers get liveness only: no queue introspection, no Redis
+    // ping, no database read. Every extra call this publicly reachable route
+    // can trigger is an amplification surface.
+    if (!req.user) {
+      res.status(200).json({
+        data: {
+          status: 'ok',
+          adapter: adapterKind,
+          scope: 'liveness',
+          now: new Date().toISOString()
+        }
+      });
+      return;
+    }
 
     // Queue stats: only the BullMQ adapter supports this. The in-process
     // adapter reports pending jobs by introspection.
@@ -129,13 +172,14 @@ contentSchedulerAutoPostRouter.get('/content-scheduler/auto-post/health', async 
         overdue,
         redis,
         recommended,
+        scope: 'full',
         now: now.toISOString()
       }
     });
   } catch (err) {
     next(err);
   }
-});
+}
 
 contentSchedulerAutoPostRouter.post('/content-scheduler/auto-post/reconcile', async (_req, res, next) => {
   try {
