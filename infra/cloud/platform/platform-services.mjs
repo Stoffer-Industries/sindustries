@@ -112,7 +112,25 @@ export const ROUTER_STATUS_PATH = '/__status';
  * genuinely needs is listed here, including the Redis ones: a missing
  * Redis URL otherwise fails at the first queue operation, long after the
  * boot that should have caught it.
+ * `configLoader` names the configuration module the child's process loads.
+ * It is a MARKER, not an index: a child that loads a given loader declares
+ * it, so anything that derives the set of children covering that loader
+ * picks the child up without a human having to remember to add it.
  */
+/**
+ * The configuration module the content-scheduler children load.
+ *
+ * Two children of the platform share this loader — the HTTP API and the
+ * auto-post worker — and the loader is strict in production, so the
+ * contract between the manifest and the loader is a real thing that can
+ * be tested rather than a comment. The path is exported here so the
+ * contract test derives both the SET of covered children and the module it
+ * loads from the manifest, instead of naming either of them by hand
+ * (PR #1241 slice 9, Quinn review 6).
+ */
+export const CONTENT_SCHEDULER_CONFIG_MODULE =
+  'services/content-scheduler-api/src/config/env.ts';
+
 export const CHILDREN = [
   {
     name: 'tasks-api',
@@ -184,6 +202,9 @@ export const CHILDREN = [
   {
     name: 'content-scheduler-api',
     role: 'service',
+    // This child loads the shared content-scheduler config loader, so it
+    // declares which one (PR #1241 slice 9).
+    configLoader: CONTENT_SCHEDULER_CONFIG_MODULE,
     command: ['npm', 'run', 'start', '--workspace', 'services/content-scheduler-api'],
     port: 4003,
     defaults: {
@@ -237,6 +258,9 @@ export const CHILDREN = [
   {
     name: 'auto-post-worker',
     role: 'service',
+    // The worker runs from the same workspace as the API and therefore
+    // loads the same config loader, and declares it (PR #1241 slice 9).
+    configLoader: CONTENT_SCHEDULER_CONFIG_MODULE,
     // The worker is queue-bound: no HTTP listener, no route. Its health is
     // observed through content-scheduler-api, exactly as today.
     command: ['npm', 'run', 'content-scheduler:worker', '--workspace', 'services/content-scheduler-api'],
