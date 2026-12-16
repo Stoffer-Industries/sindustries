@@ -74,6 +74,18 @@ export const DEFAULT_TIMEOUT_MS = 10000;
 // So the probe waits for a bounded window and records the wait.
 export const DEFAULT_PLATFORM_WAIT_MS = 60000;
 export const DEFAULT_PLATFORM_POLL_INTERVAL_MS = 2000;
+// The poll interval has a FLOOR. A client that asks faster than this turns
+// a readiness wait into a load test against a machine that is still
+// booting: with a 1ms interval and the shipped 60s window the probe would
+// ask ~60,000 times (PR #1241 review 11). Below the floor is a usage
+// error, so the request rate is bounded by the client, not by the
+// operator's patience.
+export const MIN_PLATFORM_POLL_INTERVAL_MS = 100;
+// The wait has an attempt BUDGET. Whatever the window and the interval
+// say, the probe asks at most this many times. The cap is recorded in the
+// evidence file, so a large `attempts` value reads as a fact about the
+// CLIENT's configuration rather than a fact about the platform.
+export const DEFAULT_PLATFORM_MAX_ATTEMPTS = 200;
 
 export const CREDENTIAL_ENV = {
   bearer: 'CONTENT_SCHEDULER_MATRIX_BEARER',
@@ -509,13 +521,14 @@ function sleep(ms) {
  * making -- a readiness wait at the door, or a point-in-time snapshot at
  * the moment a request failed.
  */
-async function observePlatformOnce(options, requestImpl, path) {
+async function observePlatformOnce(options, requestImpl, path, attemptTimeoutMs) {
+  const requestTimeoutMs = attemptTimeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
     const res = await requestImpl(options.apiBase, {
       method: 'GET',
       path,
       headers: {},
-      timeoutMs: options.timeoutMs,
+      timeoutMs: requestTimeoutMs,
     });
     const healthy = res.status === 200;
     const scope = res.json?.data?.scope ?? null;
@@ -556,6 +569,8 @@ export async function probePlatformOnce(options, requestImpl = httpRequest) {
     attempts: 1,
     waitedMs: 0,
     waitWindowMs: 0,
+    attemptCap: null,
+    waitEndedBy: 'single-request',
     detail: observation.detail,
   };
 }
@@ -583,23 +598,66 @@ export async function probePlatformOnce(options, requestImpl = httpRequest) {
  * fails CLOSED: a platform that is still not ready when the window ends is
  * `healthy: false`, exactly as before, so the run stays INCOMPLETE
  * (exit 3) rather than passing.
+ *
+ * The wait has TWO bounds, and the evidence says which one ended it:
+ *
+ *  - the WINDOW (`--platform-wait-ms`), a wall-clock budget. A probe
+ *    request may not outlive the window, so the total wait is at most
+ *    `waitWindowMs` -- not `waitWindowMs + timeoutMs` (PR #1241 review
+ *    11: the operator's worst case was ~70s against a 60s window).
+ *  - the ATTEMPT CAP (`--platform-max-attempts`), a request budget. The
+ *    window is a deadline, not a licence to ask thousands of times.
  */
 export async function probePlatform(options, requestImpl = httpRequest, sleepImpl = sleep) {
   const path = options.platformHealthPath ?? PLATFORM_HEALTH_PATH;
   const waitWindowMs = options.platformWaitMs ?? DEFAULT_PLATFORM_WAIT_MS;
   const pollIntervalMs = options.platformPollIntervalMs ?? DEFAULT_PLATFORM_POLL_INTERVAL_MS;
+  const attemptCap = options.platformMaxAttempts ?? DEFAULT_PLATFORM_MAX_ATTEMPTS;
+  const requestTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const startedAt = Date.now();
   let attempts = 0;
   let observation = null;
+  let waitEndedBy = 'ready';
   for (;;) {
+    // The window is a DEADLINE: once it has passed, no further request
+    // goes out. The FIRST observation always happens -- it is the door
+    // observation, not a wait, and a window of 0 still means "look once".
+    const elapsedBeforeAttempt = Date.now() - startedAt;
+    if (attempts > 0 && elapsedBeforeAttempt >= waitWindowMs) {
+      waitEndedBy = 'window';
+      break;
+    }
     attempts += 1;
-    observation = await observePlatformOnce(options, requestImpl, path);
-    if (observation.healthy) break;
+    // The window is a wall-clock budget: an attempt may not outlive it,
+    // so the wait ends at the window rather than at the window plus one
+    // more request timeout. A window that has ALREADY expired still gets
+    // one observation at the full timeout -- that is the door
+    // observation, not a wait.
+    const remainingMs = waitWindowMs - (Date.now() - startedAt);
+    const attemptTimeoutMs =
+      remainingMs > 0 ? Math.min(requestTimeoutMs, remainingMs) : requestTimeoutMs;
+    observation = await observePlatformOnce(options, requestImpl, path, attemptTimeoutMs);
+    if (observation.healthy) {
+      waitEndedBy = 'ready';
+      break;
+    }
+    // The request budget: the client stops asking, and says so.
+    if (attempts >= attemptCap) {
+      waitEndedBy = 'attempt-cap';
+      break;
+    }
     const elapsed = Date.now() - startedAt;
-    if (elapsed >= waitWindowMs) break;
+    if (elapsed >= waitWindowMs) {
+      waitEndedBy = 'window';
+      break;
+    }
     await sleepImpl(Math.min(pollIntervalMs, waitWindowMs - elapsed));
   }
   const waitedMs = Date.now() - startedAt;
+  const notReadyDetail =
+    waitEndedBy === 'attempt-cap'
+      ? `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited); the attempt cap (${attemptCap}) was reached before the window ended`
+      : `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited)`;
   return {
     observedAt: new Date().toISOString(),
     path,
@@ -609,9 +667,11 @@ export async function probePlatform(options, requestImpl = httpRequest, sleepImp
     attempts,
     waitedMs,
     waitWindowMs,
+    attemptCap,
+    waitEndedBy,
     detail: observation.healthy
       ? observation.detail
-      : `${observation.detail} -- it did not become ready within ${waitWindowMs}ms (${attempts} attempt(s), ${waitedMs}ms waited)`,
+      : notReadyDetail,
   };
 }
 
@@ -826,6 +886,7 @@ export function parseArgs(argv) {
     timeoutMs: DEFAULT_TIMEOUT_MS,
     platformWaitMs: DEFAULT_PLATFORM_WAIT_MS,
     platformPollIntervalMs: DEFAULT_PLATFORM_POLL_INTERVAL_MS,
+    platformMaxAttempts: DEFAULT_PLATFORM_MAX_ATTEMPTS,
     out: undefined,
     help: false,
   };
@@ -855,6 +916,9 @@ export function parseArgs(argv) {
       case '--platform-poll-interval-ms':
         options.platformPollIntervalMs = Number(next());
         break;
+      case '--platform-max-attempts':
+        options.platformMaxAttempts = Number(next());
+        break;
       case '--out':
         options.out = next();
         break;
@@ -874,6 +938,7 @@ export function usage() {
     'Usage: node scripts/ops/content-scheduler-staging-matrix.mjs \\',
     '         --api-base <scheduler api url> --shell-origin <mission control origin> [--out <file>]',
     '         [--platform-wait-ms <ms>] [--platform-poll-interval-ms <ms>]',
+    '         [--platform-max-attempts <n>]',
     '',
     'Credentials (environment only; never written to the evidence file):',
     `  ${CREDENTIAL_ENV.bearer}            allow-listed Clerk JWT`,
@@ -888,9 +953,24 @@ export function usage() {
     'evidence file. The probe WAITS for a bounded window (--platform-wait-ms,',
     'default 60000) because the platform stops its Machine when it is idle:',
     'the first request is the wake-up request, and it answers 502 while the',
-    'machine boots. A platform that is still not ready when the window ends',
-    'makes the run INCOMPLETE (exit 3), never a failure -- the rows never',
-    'reached the API.',
+    'machine boots.',
+    '',
+    'The wait ends at whichever bound comes first:',
+    '  --platform-wait-ms        the wall-clock window (default 60000). A',
+    '                            probe request cannot outlive the window, so',
+    '                            the wait is at most this long.',
+    '  --platform-max-attempts   the request budget (default 200). The window',
+    '                            is a deadline, not a licence to ask',
+    '                            thousands of times.',
+    '  --platform-poll-interval-ms  the gap between attempts (default 2000,',
+    '                            minimum 100 -- asking faster turns a',
+    '                            readiness wait into a load test against a',
+    '                            machine that is still booting).',
+    '',
+    'The evidence file records the attempts, the cap and which bound ended',
+    'the wait. A platform that is still not ready when the wait ends makes',
+    'the run INCOMPLETE (exit 3), never a failure -- the rows never reached',
+    'the API.',
     '',
     'A request that dies of a TRANSPORT error is the same thing: the row was',
     'never tested, so it is skipped, not failed. The platform is observed',
@@ -906,27 +986,46 @@ export function usage() {
   ].join('\n');
 }
 
+/**
+ * Validate the parsed options. Returns the first error message, or null.
+ *
+ * The poll interval has a FLOOR here, at the CLI boundary: a readiness
+ * wait that asks faster than 10x/second is a load test against a machine
+ * that is still booting. The function-level bound is the attempt cap in
+ * `probePlatform`, which applies however the options were set.
+ */
+export function validateOptions(options) {
+  if (!options.apiBase || !options.shellOrigin) {
+    return '--api-base and --shell-origin are required';
+  }
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
+    return '--timeout-ms must be a positive number';
+  }
+  if (!Number.isFinite(options.platformWaitMs) || options.platformWaitMs < 0) {
+    return '--platform-wait-ms must be a non-negative number';
+  }
+  if (
+    !Number.isFinite(options.platformPollIntervalMs) ||
+    options.platformPollIntervalMs < MIN_PLATFORM_POLL_INTERVAL_MS
+  ) {
+    return `--platform-poll-interval-ms must be at least ${MIN_PLATFORM_POLL_INTERVAL_MS}ms`;
+  }
+  if (!Number.isInteger(options.platformMaxAttempts) || options.platformMaxAttempts < 1) {
+    return '--platform-max-attempts must be a positive integer';
+  }
+  return null;
+}
+
 async function main(argv) {
   const options = parseArgs(argv);
   if (options.help) {
     console.log(usage());
     return 0;
   }
-  if (!options.apiBase || !options.shellOrigin) {
+  const optionError = validateOptions(options);
+  if (optionError) {
     console.error(usage());
-    console.error('\nerror: --api-base and --shell-origin are required');
-    return 2;
-  }
-  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
-    console.error('error: --timeout-ms must be a positive number');
-    return 2;
-  }
-  if (!Number.isFinite(options.platformWaitMs) || options.platformWaitMs < 0) {
-    console.error('error: --platform-wait-ms must be a non-negative number');
-    return 2;
-  }
-  if (!Number.isFinite(options.platformPollIntervalMs) || options.platformPollIntervalMs <= 0) {
-    console.error('error: --platform-poll-interval-ms must be a positive number');
+    console.error(`\nerror: ${optionError}`);
     return 2;
   }
 
@@ -944,6 +1043,7 @@ async function main(argv) {
       timeoutMs: options.timeoutMs,
       platformWaitMs: options.platformWaitMs,
       platformPollIntervalMs: options.platformPollIntervalMs,
+      platformMaxAttempts: options.platformMaxAttempts,
       ...credentials,
     });
 
