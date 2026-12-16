@@ -30,6 +30,9 @@ import {
   MANUAL_BROWSER_ROWS,
   MIN_PLATFORM_POLL_INTERVAL_MS,
   DEFAULT_PLATFORM_MAX_ATTEMPTS,
+  DEFAULT_PLATFORM_WAIT_MS,
+  DEFAULT_PLATFORM_POLL_INTERVAL_MS,
+  usage,
 } from '../ops/content-scheduler-staging-matrix.mjs';
 
 const SHELL_ORIGIN = 'https://mission-control.staging.example';
@@ -737,7 +740,7 @@ test('a platform that is never ready inside the window is INCOMPLETE, and says s
 
 test('the documented default waits for the platform it wakes', () => {
   const options = parseArgs(['--api-base', 'https://api.example', '--shell-origin', SHELL_ORIGIN]);
-  assert.equal(options.platformWaitMs, 60000, 'the wait window has a default');
+  assert.equal(options.platformWaitMs, 300000, 'the wait window has a default');
   assert.equal(options.platformPollIntervalMs, 2000);
   const explicit = parseArgs([
     '--api-base',
@@ -751,6 +754,78 @@ test('the documented default waits for the platform it wakes', () => {
   ]);
   assert.equal(explicit.platformWaitMs, 1500);
   assert.equal(explicit.platformPollIntervalMs, 250);
+});
+
+// ---------------------------------------------------------------------------
+// The default window has to cover a COLD boot (PR #1241, slice 18 --
+// Ash's pass-169 finding: the readiness window is not a bound on the
+// platform's cold boot).
+//
+// Measured on the deployed staging platform on 2026-12-16 (Ash's cold
+// runs A and B): the scheduler API answered 200 about 72 s after the
+// wake-up in one run and about 211 s after it in another. The shipped
+// 60 s window expired BEFORE the platform was healthy in both, so the
+// operator run ended INCOMPLETE (all nine rows skipped, exit 3) while the
+// platform was healthy seconds later -- a scarce human window (two
+// browser-minted Clerk tokens) burned on a platform that was merely
+// booting. The window was reporting the cold boot as a broken platform.
+//
+// These are PINS, not restatements: they fail if someone lowers the
+// default window back under the measured cold boot, or if the default
+// request budget starts ending the default wait before the window does
+// (which would report the client's own budget as a fact about the
+// platform -- the failure mode of PR #1241 review 11).
+test('the default window covers the cold boot that was measured', () => {
+  // 211 s: the longest wake-up-to-API-answering interval measured on the
+  // deployed staging platform (2026-12-16). The default must cover it.
+  const MEASURED_COLD_BOOT_MS = 211000;
+  assert.ok(
+    DEFAULT_PLATFORM_WAIT_MS >= MEASURED_COLD_BOOT_MS,
+    `the default window (${DEFAULT_PLATFORM_WAIT_MS}ms) must cover the measured cold boot (${MEASURED_COLD_BOOT_MS}ms)`,
+  );
+});
+
+test('the default request budget does not end the default wait', () => {
+  // At the default poll interval the window allows at most
+  // ceil(window / interval) attempts. The cap has to be above that, or
+  // the CLIENT's budget ends the wait before the operator's window does
+  // and the run reports a platform that is still booting as broken.
+  const attemptsTheWindowAllows = Math.ceil(
+    DEFAULT_PLATFORM_WAIT_MS / DEFAULT_PLATFORM_POLL_INTERVAL_MS,
+  );
+  assert.ok(
+    DEFAULT_PLATFORM_MAX_ATTEMPTS > attemptsTheWindowAllows,
+    `the default cap (${DEFAULT_PLATFORM_MAX_ATTEMPTS}) must not bind before the default window (${attemptsTheWindowAllows} attempts)`,
+  );
+});
+
+test('the help text names only the defaults the code uses', () => {
+  // The operator reads the help text, so a number in it that the runner
+  // does not use is a claim about the client that nothing backs. Every
+  // default and minimum the help text names has to be a shipped one --
+  // in either direction: a stale number fails, and a number the code
+  // changed while the text did not fails.
+  const text = usage();
+  const shipped = new Set(
+    [
+      DEFAULT_PLATFORM_WAIT_MS,
+      DEFAULT_PLATFORM_MAX_ATTEMPTS,
+      DEFAULT_PLATFORM_POLL_INTERVAL_MS,
+      MIN_PLATFORM_POLL_INTERVAL_MS,
+    ].map((value) => String(value)),
+  );
+  const named = [...text.matchAll(/(?:default|minimum)\s+(\d+)/g)].map((match) => match[1]);
+  assert.ok(named.length > 0, 'the help text names some defaults');
+  for (const value of named) {
+    assert.ok(
+      shipped.has(value),
+      `the help text names ${value}, which is not a default the runner uses`,
+    );
+  }
+  assert.ok(
+    text.includes(`default ${DEFAULT_PLATFORM_WAIT_MS}`),
+    'the help text names the default window the code uses',
+  );
 });
 
 // ---------------------------------------------------------------------------

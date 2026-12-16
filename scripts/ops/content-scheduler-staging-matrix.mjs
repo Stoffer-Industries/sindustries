@@ -72,7 +72,26 @@ export const DEFAULT_TIMEOUT_MS = 10000;
 // boots. A single probe therefore throws away the wake-up it just caused:
 // the run records every row as skipped, exits 3, and produces no evidence.
 // So the probe waits for a bounded window and records the wait.
-export const DEFAULT_PLATFORM_WAIT_MS = 60000;
+// The window has to cover a COLD boot, not only a warm one. The platform
+// stops its Machine when it is idle (`auto_stop_machines = 'stop'`), so
+// the operator's first request IS the wake-up request -- and the Machine
+// then has to pull, boot nginx, spawn four children and wait for the
+// scheduler API to LISTEN. Measured on the deployed staging platform on
+// 2026-12-16 (Ash's cold runs A and B): the API answered 200 about 72 s
+// after the wake-up in one run, and about 211 s after it in another. A
+// 60 s window expired BEFORE the platform was healthy in both: the run
+// ended INCOMPLETE (all nine rows skipped, exit 3) with the platform
+// healthy seconds later. So the window was reporting the COLD BOOT as
+// though the platform were broken, and it burned a scarce human operator
+// window (two browser-minted Clerk tokens) to do it.
+//
+// The default is therefore 5 minutes -- it covers the worst observed cold
+// boot (211 s) with margin. A window is a budget, not a stop condition
+// (PR #1241 slice 15), so it does not make a healthy platform slower:
+// the wait ends the moment the platform answers. 60 s is still reachable
+// explicitly (`--platform-wait-ms 60000`) for a platform that is already
+// running.
+export const DEFAULT_PLATFORM_WAIT_MS = 300000;
 export const DEFAULT_PLATFORM_POLL_INTERVAL_MS = 2000;
 // The poll interval has a FLOOR. A client that asks faster than this turns
 // a readiness wait into a load test against a machine that is still
@@ -961,12 +980,14 @@ export function usage() {
     '',
     'The platform liveness is observed before the rows, and recorded in the',
     'evidence file. The probe WAITS for a bounded window (--platform-wait-ms,',
-    'default 60000) because the platform stops its Machine when it is idle:',
+    'default 300000) because the platform stops its Machine when it is idle:',
     'the first request is the wake-up request, and it answers 502 while the',
-    'machine boots.',
+    'machine boots. The default window covers a COLD boot -- measured at',
+    '72 s and 211 s from the wake-up to the API answering on 2026-12-16 --',
+    'so it does not expire while the platform is still coming up.',
     '',
     'The wait ends at whichever bound comes first:',
-    '  --platform-wait-ms        the wall-clock window (default 60000). A',
+    '  --platform-wait-ms        the wall-clock window (default 300000). A',
     '                            probe request cannot outlive the window, so',
     '                            the wait is at most this long.',
     '  --platform-max-attempts   the request budget (default 200). The window',
