@@ -16,11 +16,17 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import http from 'node:http';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildRows,
   buildEvidence,
   runMatrix,
+  runWakeOnly,
   parseArgs,
   validateOptions,
   probePlatform,
@@ -37,6 +43,29 @@ import {
 
 const SHELL_ORIGIN = 'https://mission-control.staging.example';
 const FOREIGN_ORIGIN = 'https://not-the-sindustries-shell.invalid';
+
+// The runner's own CLI, for the pins that are about what the operator SEES
+// on the command line (and about what it does NOT write).
+const RUNNER_PATH = fileURLToPath(
+  new URL('../ops/content-scheduler-staging-matrix.mjs', import.meta.url),
+);
+
+function runCli(args) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [RUNNER_PATH, ...args],
+      { timeout: 30000 },
+      (err, stdout, stderr) => {
+        resolve({
+          code: err && typeof err.code === 'number' ? err.code : err ? 1 : 0,
+          stdout,
+          stderr,
+        });
+      },
+    );
+  });
+}
 
 /**
  * Build an unsigned JWT with the given payload.
@@ -799,33 +828,182 @@ test('the default request budget does not end the default wait', () => {
   );
 });
 
-test('the help text names only the defaults the code uses', () => {
+test('the help text names each flag ITS OWN default', () => {
   // The operator reads the help text, so a number in it that the runner
-  // does not use is a claim about the client that nothing backs. Every
-  // default and minimum the help text names has to be a shipped one --
-  // in either direction: a stale number fails, and a number the code
-  // changed while the text did not fails.
+  // does not use for that flag is a claim about the client that nothing
+  // backs. A SET-membership check cannot tell which number belongs to
+  // which flag: naming the window's default on the poll-interval line
+  // leaves the suite green while the operator polls every five minutes
+  // (PR #1241 review 15, finding 2). So the check is PER FLAG: the line
+  // that documents a flag must name that flag's own number.
   const text = usage();
-  const shipped = new Set(
-    [
-      DEFAULT_PLATFORM_WAIT_MS,
-      DEFAULT_PLATFORM_MAX_ATTEMPTS,
-      DEFAULT_PLATFORM_POLL_INTERVAL_MS,
-      MIN_PLATFORM_POLL_INTERVAL_MS,
-    ].map((value) => String(value)),
-  );
-  const named = [...text.matchAll(/(?:default|minimum)\s+(\d+)/g)].map((match) => match[1]);
-  assert.ok(named.length > 0, 'the help text names some defaults');
-  for (const value of named) {
-    assert.ok(
-      shipped.has(value),
-      `the help text names ${value}, which is not a default the runner uses`,
+  const lines = text.split('\n');
+  // A block starts at a line that begins with two spaces and a flag, and
+  // runs until the next such line.
+  const blocks = new Map();
+  let current = null;
+  for (const line of lines) {
+    const flag = line.match(/^ {2}(--[a-z-]+)\b/);
+    if (flag) {
+      current = flag[1];
+      blocks.set(current, []);
+    }
+    if (current) blocks.get(current).push(line);
+  }
+
+  const expected = new Map([
+    ['--platform-wait-ms', DEFAULT_PLATFORM_WAIT_MS],
+    ['--platform-max-attempts', DEFAULT_PLATFORM_MAX_ATTEMPTS],
+    ['--platform-poll-interval-ms', DEFAULT_PLATFORM_POLL_INTERVAL_MS],
+  ]);
+  for (const [flag, value] of expected) {
+    const block = blocks.get(flag);
+    assert.ok(block, `the help text documents ${flag}`);
+    const named = [...block.join('\n').matchAll(/default\s+(\d+)/g)].map((m) => Number(m[1]));
+    assert.deepEqual(
+      named,
+      [value],
+      `${flag} must name its own default (${value}) and no other number`,
     );
   }
-  assert.ok(
-    text.includes(`default ${DEFAULT_PLATFORM_WAIT_MS}`),
-    'the help text names the default window the code uses',
+
+  // The poll interval also has a floor, and it belongs to that flag.
+  const pollBlock = blocks.get('--platform-poll-interval-ms').join('\n');
+  const minimums = [...pollBlock.matchAll(/minimum\s+(\d+)/g)].map((m) => Number(m[1]));
+  assert.deepEqual(minimums, [MIN_PLATFORM_POLL_INTERVAL_MS]);
+
+  // And no number anywhere in the help text may be a default the runner
+  // does not use -- a stray number is a claim about nothing.
+  const shipped = new Set(
+    [...expected.values(), MIN_PLATFORM_POLL_INTERVAL_MS].map((value) => String(value)),
   );
+  for (const match of text.matchAll(/(?:default|minimum)\s+(\d+)/g)) {
+    assert.ok(
+      shipped.has(match[1]),
+      `the help text names ${match[1]}, which is not a default the runner uses`,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The wait can SPEND the credential (PR #1241, slice 19 -- Quinn review 15,
+// finding 1).
+//
+// The operator supplies the two browser-minted Clerk tokens BEFORE the run,
+// and the platform wait happens INSIDE the run. The cold boot was measured
+// at 72 s and 211 s; a Clerk session token lives 60 s by default. So on
+// every measured cold boot the two browser-token rows were skipped as
+// expired, `complete` was false and the run exited 3 -- with the platform
+// healthy seconds later. The window was fixed (slice 18); the OTHER half
+// of the same path is the credential's lifetime.
+//
+// So the credential is checked BEFORE the wait (a warning after the wait is
+// a warning about a token that is already dead), and the runner grows a
+// mode that lets the operator wake the platform FIRST and mint the token
+// after it answers.
+test('the credential is checked BEFORE the wait, so the operator is told before it is spent', async () => {
+  // A credential that lives 5 s, against a 60 s wait window: the wait can
+  // spend it.
+  const shortLived = makeJwt({ exp: Math.floor(Date.now() / 1000) + 5 });
+  await withServer({ acceptBearer: `Bearer ${shortLived}`, delayMs: 30 }, async (server) => {
+    const { warnings, platformObservation } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: shortLived,
+        platformWaitMs: 60000,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    const preWait = warnings.filter((w) => w.phase === 'pre-wait');
+    assert.equal(preWait.length, 1, 'the credential that the wait can spend is named');
+    assert.match(preWait[0].credential, /CONTENT_SCHEDULER_MATRIX_BEARER/);
+    assert.ok(preWait[0].remainingMs > 0, 'the credential is alive right now');
+    assert.ok(
+      preWait[0].remainingMs <= preWait[0].waitWindowMs,
+      'the warning is about a credential the window can spend',
+    );
+    assert.match(preWait[0].note, /--wake-only/);
+    // ORDER: the warning is issued BEFORE the platform was even asked.
+    // A warning issued after the wait is a warning about a token that is
+    // already dead.
+    assert.ok(
+      preWait[0].issuedAtMs < Date.parse(platformObservation.observedAt),
+      'the credential is checked before the wait, not after it',
+    );
+  });
+});
+
+test('a credential that outlives the wait window produces no lifetime warning', async () => {
+  const longLived = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 });
+  await withServer({ acceptBearer: `Bearer ${longLived}` }, async (server) => {
+    const { warnings } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: longLived,
+        platformWaitMs: 60000,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    assert.equal(
+      warnings.filter((w) => w.phase === 'pre-wait').length,
+      0,
+      'a credential the wait cannot spend is not warned about',
+    );
+  });
+});
+
+test('a row skipped because the platform wait spent the credential says so, and names the way out', async () => {
+  // The platform never answers inside the window, so the wait runs for the
+  // whole window -- longer than this credential's life.
+  const token = makeJwt({ exp: Math.floor(Date.now() / 1000) + 2 });
+  await withServer({ platformUp: false }, async (server) => {
+    const { results } = await runMatrix(
+      matrixOptions(server.apiBase, {
+        bearer: token,
+        platformWaitMs: 2400,
+        platformPollIntervalMs: 100,
+      }),
+    );
+    const row = rowResult(results, 'authorized_read_is_200');
+    assert.equal(row.status, 'skipped');
+    assert.match(row.detail, /the platform wait spent it/);
+    assert.match(row.detail, /Mint the credential after the platform answers/);
+  });
+});
+
+test('--wake-only waits for the platform, runs no rows, and says which way it went', async () => {
+  await withServer({}, async (server) => {
+    const up = await runWakeOnly({ apiBase: server.apiBase, platformWaitMs: 2000 });
+    assert.equal(up.exitCode, 0);
+    assert.equal(up.observation.healthy, true);
+    assert.equal(up.rows, undefined, 'a wake-only run runs no rows');
+    assert.equal(up.results, undefined, 'a wake-only run has no row results');
+  });
+  await withServer({ platformUp: false }, async (server) => {
+    const down = await runWakeOnly({
+      apiBase: server.apiBase,
+      platformWaitMs: 200,
+      platformPollIntervalMs: 100,
+      platformMaxAttempts: 2,
+    });
+    assert.equal(down.exitCode, 3, 'a platform that never answered is not a pass');
+    assert.equal(down.observation.healthy, false);
+  });
+});
+
+test('--wake-only writes no evidence file, so it can never be mistaken for the AC4 evidence', async () => {
+  await withServer({}, async (server) => {
+    const out = join(tmpdir(), `ac4-wake-only-${process.pid}-${Date.now()}.json`);
+    const { code, stdout } = await runCli([
+      '--wake-only',
+      '--api-base',
+      server.apiBase,
+      '--out',
+      out,
+    ]);
+    assert.equal(code, 0, stdout);
+    assert.match(stdout, /PLATFORM UP/);
+    assert.match(stdout, /No evidence file written/);
+    assert.equal(existsSync(out), false, 'a wake-only run must not write an evidence file');
+  });
 });
 
 // ---------------------------------------------------------------------------

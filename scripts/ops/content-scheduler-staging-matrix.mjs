@@ -223,6 +223,65 @@ export function jwtExpiryMs(token) {
 }
 
 /**
+ * Warn about credentials whose lifetime the platform WAIT can spend.
+ *
+ * The operator supplies the credentials before the run, and the platform
+ * wait happens INSIDE the run: so on a cold boot the wait is inside the
+ * credential's life, and a credential that is alive when the command
+ * starts can be DEAD by the time the first row is sent. Measured on the
+ * deployed staging platform (2026-12-16): the cold boot took 72 s and
+ * 211 s, and a Clerk session token lives 60 s by default -- so on every
+ * measured cold boot the browser-token rows were skipped as expired and
+ * the run exited 3 with the platform healthy (PR #1241 review 15,
+ * finding 1).
+ *
+ * So the lifetime is checked BEFORE the wait, and the operator is told
+ * before the wait spends the credential -- a warning after the wait is a
+ * warning about a token that is already dead. The window is a BUDGET, not
+ * a stop condition: the wait ends the moment the platform answers, so
+ * this warns; it never fails the run.
+ *
+ * Returns one warning per credential whose remaining life is shorter
+ * than the wait budget. A credential that outlives the window produces
+ * nothing, and so does one that was already expired (the run reports
+ * that separately).
+ */
+export function credentialLifetimeWarnings(
+  options,
+  nowMs = Date.now(),
+  waitWindowMs = DEFAULT_PLATFORM_WAIT_MS,
+) {
+  const warnings = [];
+  for (const key of Object.keys(CREDENTIAL_ENV)) {
+    const token = options[key];
+    if (!token) continue;
+    const expMs = jwtExpiryMs(token);
+    // An opaque credential (a machine bearer) has no `exp` claim, so
+    // there is no lifetime to compare against the window.
+    if (expMs === null) continue;
+    const remainingMs = expMs - nowMs;
+    // Already expired: the run reports that on its own.
+    if (remainingMs <= 0) continue;
+    // Outlives the window: the wait cannot spend it.
+    if (remainingMs > waitWindowMs) continue;
+    warnings.push({
+      credential: CREDENTIAL_ENV[key],
+      expiresAt: new Date(expMs).toISOString(),
+      remainingMs,
+      waitWindowMs,
+      issuedAtMs: nowMs,
+      phase: 'pre-wait',
+      note:
+        `this credential expires in ${remainingMs}ms, but the platform wait budget is ${waitWindowMs}ms -- ` +
+        'if the platform is still booting the wait spends the credential. Start the platform ' +
+        'first (--wake-only) and mint the credential after it answers, or mint it right ' +
+        'before a run against a platform that is already up.',
+    });
+  }
+  return warnings;
+}
+
+/**
  * Build the API-observable matrix rows.
  *
  * Each row is `{ id, ac, expectation, requires, request, check }`. `check`
@@ -708,6 +767,32 @@ export async function probePlatform(options, requestImpl = httpRequest, sleepImp
  * Run the matrix. Returns one record per row plus a summary.
  * A row whose credential was not supplied is `skipped`, never `pass`.
  */
+/**
+ * Wake the platform and stop there.
+ *
+ * The credential's lifetime is the other half of the cold-boot problem:
+ * the operator supplies the browser token BEFORE the run, so a wait that
+ * covers a cold boot (72 s and 211 s measured) spends a token that lives
+ * 60 s. The runner cannot re-mint it -- the credentials come from the
+ * environment, at start-up. So the wait has to happen in a run of its
+ * own: wake the platform, THEN mint, THEN run the matrix against a warm
+ * platform (PR #1241 review 15, finding 1, option (c)).
+ *
+ * This mode runs NO rows and writes NO evidence file: a wake-only run
+ * tests nothing, so it must never be mistaken for the AC4 evidence. The
+ * exit code says what happened -- 0 when the platform answered, 3 when
+ * the window ended without an answer (the platform is still booting or
+ * unreachable; not a contract violation).
+ */
+export async function runWakeOnly(options, requestImpl = httpRequest) {
+  const observation = await probePlatform(options, requestImpl);
+  return {
+    observation,
+    healthy: observation.healthy,
+    exitCode: observation.healthy ? 0 : 3,
+  };
+}
+
 export async function runMatrix(options, requestImpl = httpRequest) {
   const rows = buildRows(options);
   const results = [];
@@ -716,6 +801,15 @@ export async function runMatrix(options, requestImpl = httpRequest) {
   // The platform's state AGAIN, observed at the moment of a transport
   // failure. Null until a request fails.
   let platformObservationAfterFailure = null;
+
+  // The credential's lifetime is checked BEFORE the wait, because the
+  // wait happens inside the credential's life: the operator supplies the
+  // browser token before the run, so a cold boot can spend it. The
+  // operator is told BEFORE the wait, not after (PR #1241 review 15,
+  // finding 1). The window is a budget, so this warns; it never fails
+  // the run.
+  const waitWindowMs = options.platformWaitMs ?? DEFAULT_PLATFORM_WAIT_MS;
+  warnings.push(...credentialLifetimeWarnings(options, Date.now(), waitWindowMs));
 
   // The platform's liveness is observed FIRST, at the moment of the run,
   // because the matrix cannot be evidence of anything if the platform does
@@ -758,12 +852,19 @@ export async function runMatrix(options, requestImpl = httpRequest) {
     const expMs = key ? expiry.get(key) : undefined;
     const sentAt = Date.now();
     if (expMs !== undefined && expMs <= sentAt) {
+      // Three different facts, and the operator needs the right one:
+      // the wait SPENT the credential, the credential was ALREADY dead,
+      // or it died between rows.
+      const spentByTheWait =
+        expMs > startedAt && expMs <= startedAt + platformObservation.waitedMs;
       results.push({
         id: row.id,
         ac: row.ac,
         status: 'skipped',
         expectation: row.expectation,
-        detail: `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested`,
+        detail: spentByTheWait
+          ? `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested -- the platform wait spent it (the platform took ${platformObservation.waitedMs}ms to answer). Mint the credential after the platform answers and run again; the platform is awake now.`
+          : `credential expired at ${new Date(expMs).toISOString()} (${CREDENTIAL_ENV[key]}); this row was not tested -- it was already expired when the run started. Mint it right before the run.`,
       });
       continue;
     }
@@ -917,6 +1018,7 @@ export function parseArgs(argv) {
     platformPollIntervalMs: DEFAULT_PLATFORM_POLL_INTERVAL_MS,
     platformMaxAttempts: DEFAULT_PLATFORM_MAX_ATTEMPTS,
     out: undefined,
+    wakeOnly: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -950,6 +1052,9 @@ export function parseArgs(argv) {
         break;
       case '--out':
         options.out = next();
+        break;
+      case '--wake-only':
+        options.wakeOnly = true;
         break;
       case '--help':
       case '-h':
@@ -997,6 +1102,17 @@ export function usage() {
     '                            minimum 100 -- asking faster turns a',
     '                            readiness wait into a load test against a',
     '                            machine that is still booting).',
+    '  --wake-only                wake the platform and stop: wait for it to',
+    '                            answer, report, and exit. It runs no rows',
+    '                            and writes no evidence file, so it can',
+    '                            never be mistaken for the AC4 evidence.',
+    '',
+    'A SHORT-LIVED credential and a long wait do not fit. The credential is',
+    'supplied before the run and the wait happens inside it, so a cold boot',
+    'can spend it: the cold boot was measured at 72 s and 211 s, and a',
+    'Clerk session token lives 60 s by default. The runner checks the',
+    'credential BEFORE the wait and says so, and --wake-only lets the',
+    'operator wake the platform first and mint the token after it answers.',
     '',
     'The evidence file records the attempts, the cap and which bound ended',
     'the wait. A platform that is still not ready when the wait ends makes',
@@ -1026,8 +1142,12 @@ export function usage() {
  * `probePlatform`, which applies however the options were set.
  */
 export function validateOptions(options) {
-  if (!options.apiBase || !options.shellOrigin) {
-    return '--api-base and --shell-origin are required';
+  if (!options.apiBase) {
+    return '--api-base is required';
+  }
+  // A wake-only run runs no rows, so it needs no origin.
+  if (!options.wakeOnly && !options.shellOrigin) {
+    return '--shell-origin is required';
   }
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
     return '--timeout-ms must be a positive number';
@@ -1058,6 +1178,34 @@ async function main(argv) {
     console.error(usage());
     console.error(`\nerror: ${optionError}`);
     return 2;
+  }
+
+  // The wake-only mode runs BEFORE the credentials are read: it needs
+  // none. It waits for the platform and stops, so the operator can mint
+  // the browser token AFTER the platform answers -- the only way a cold
+  // boot and a 60 s token can both fit in one operator session.
+  if (options.wakeOnly) {
+    const { observation, exitCode } = await runWakeOnly({
+      apiBase: options.apiBase,
+      timeoutMs: options.timeoutMs,
+      platformWaitMs: options.platformWaitMs,
+      platformPollIntervalMs: options.platformPollIntervalMs,
+      platformMaxAttempts: options.platformMaxAttempts,
+    });
+    console.log(
+      `${observation.healthy ? 'PLATFORM UP  ' : 'PLATFORM DOWN'} ${observation.detail} at ${observation.observedAt}`,
+    );
+    if (observation.healthy) {
+      console.log(
+        'The platform is awake. Mint the browser tokens NOW and run the matrix: the wait will end in seconds.',
+      );
+    } else {
+      console.log(
+        'The platform did not answer inside the window -- it is still booting or unreachable. No rows were tested.',
+      );
+    }
+    console.log('No evidence file written: this run tested no rows, so it is not AC4 evidence.');
+    return exitCode;
   }
 
   const credentials = {
