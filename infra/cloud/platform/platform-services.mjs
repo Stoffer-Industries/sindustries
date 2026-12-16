@@ -502,6 +502,109 @@ export function environmentWorkspaces(env) {
 }
 
 /**
+ * The config layers' Boolean reading of a value.
+ *
+ * npm coerces a Boolean config value to FALSE for exactly two spellings --
+ * `false` and `0` -- and to TRUE for every other value, including an EMPTY
+ * one. Measured on npm 11.20.0, per value, in a scratch two-workspace
+ * project (the environment and an `.npmrc` were measured separately, and
+ * they agree):
+ *
+ *   value      | environment | `.npmrc`
+ *   -----------+------------+---------
+ *   `true`     | every      | every
+ *   `1`        | every      | every
+ *   `yes`/`on` | every      | every
+ *   `false`    | none       | none
+ *   `0`        | none       | none
+ *   `no`/`off` | every      | every
+ *   (empty)    | NOT SET    | every
+ *   `False`    | every      | every
+ *
+ * The ENVIRONMENT layer has one rule the file layer does not: an EMPTY
+ * variable is not set at all. Measured: `npm_config_workspace=` left the
+ * project `.npmrc` in charge of the selection, while an `.npmrc` holding
+ * `workspace=` (empty) decided it -- and decided it as "no workspace".
+ *
+ * @param {string} value  the raw value
+ * @returns {boolean} npm's Boolean reading of it
+ */
+function npmConfigBoolean(value) {
+  return value !== 'false' && value !== '0';
+}
+
+/**
+ * The value an environment names for a config key, if it names one.
+ *
+ * npm reads its config from the environment through `npm_config_` (the
+ * uppercase spelling normalises to the same key). An EMPTY variable is not
+ * set at all -- npm falls through to the next config layer -- so an empty
+ * value reads as "this layer names nothing".
+ *
+ * @param {object} env     an environment
+ * @param {string} lower   the lowercase spelling of the variable
+ * @param {string} upper   the uppercase spelling of the variable
+ * @returns {string|undefined} the trimmed value, or undefined when the
+ *   environment names none
+ */
+function environmentConfigValue(env, lower, upper) {
+  for (const candidate of [env?.[lower], env?.[upper]]) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (trimmed === '') continue;
+    return trimmed;
+  }
+  return undefined;
+}
+
+/**
+ * Does the ENVIRONMENT select every workspace?
+ *
+ * npm's `workspaces` config is a Boolean, and the environment can set it
+ * the same way the flag does: `npm_config_workspaces=true` (the uppercase
+ * spelling normalises to the same key) runs the script in EVERY workspace.
+ * Measured on npm 11.20.0: `npm_config_workspaces=true npm run show` ran
+ * the script in BOTH workspaces of a two-workspace project.
+ *
+ * A child inherits the app environment through `buildChildEnv`, so a
+ * platform-level `npm_config_workspaces=true` puts EVERY child into every
+ * workspace -- which is why this reading has to be here and not only in
+ * the argv.
+ *
+ * @param {object} env  an environment
+ * @returns {boolean}
+ */
+export function environmentSelectsEveryWorkspace(env) {
+  const value = environmentConfigValue(
+    env,
+    'npm_config_workspaces',
+    'NPM_CONFIG_WORKSPACES',
+  );
+  if (value === undefined) return false;
+  return npmConfigBoolean(value);
+}
+
+/**
+ * The value the environment names for the plural key, if it names one.
+ *
+ * `undefined` means the environment names no value at all -- an EMPTY
+ * variable is not set -- so the next config layer decides. `false` and
+ * `true` are npm's Boolean reading of the value that is there.
+ *
+ * @param {object} env  an environment
+ * @returns {boolean|undefined}
+ */
+function environmentEveryWorkspaceValue(env) {
+  const value = environmentConfigValue(
+    env,
+    'npm_config_workspaces',
+    'NPM_CONFIG_WORKSPACES',
+  );
+  if (value === undefined) return undefined;
+  return npmConfigBoolean(value);
+}
+
+/**
  * Does this selector name the workspace?
  *
  * Two spellings, both measured against npm: the directory path
@@ -542,12 +645,55 @@ export function selectorNamesWorkspace(selector, workspace) {
  * @param {object} [options]       `{ npmrcPaths }` -- the npmrc chain to read
  * @returns {string[]} the workspace selectors that apply to the child
  */
-export function childWorkspaceSelectors(child, parentEnv = {}, options = {}) {
-  const fromArgv = commandWorkspaces(child.command);
-  if (fromArgv.length > 0) return fromArgv;
+/**
+ * The workspace selection that applies to one child.
+ *
+ * npm's selection, in npm's order of precedence: a `--workspace` flag in
+ * argv OVERRIDES the environment's selector -- measured, with both set npm
+ * runs the script in the FLAG's workspace only -- so the environment is
+ * consulted only when argv names no workspace at all. The same precedence
+ * holds for the npmrc chain: a flag beats the environment, and the
+ * environment beats an `.npmrc` (PR #1241 slice 23, Quinn review 14
+ * finding 3).
+ *
+ * The child's effective environment is the one npm would see: the app
+ * environment inherited through `buildChildEnv`, plus the child's own
+ * `defaults`.
+ *
+ * `defined` says whether the selection names a workspace AT ALL -- an
+ * EMPTY selector is a value npm fails on ("No workspaces found", measured),
+ * not the absence of a selection, and the two must not be confused.
+ *
+ * @param {object} child          a CHILDREN entry
+ * @param {object} [parentEnv]    the app-level environment the child inherits
+ * @param {object} [options]       `{ npmrcPaths }` -- the npmrc chain to read
+ * @returns {{defined: boolean, selectors: string[]}} the selection
+ */
+export function childWorkspaceSelection(child, parentEnv = {}, options = {}) {
+  const fromArgv = commandWorkspaces(child?.command);
+  if (fromArgv.length > 0) return { defined: true, selectors: fromArgv };
   const fromEnv = environmentWorkspaces(buildChildEnv(child, parentEnv));
-  if (fromEnv.length > 0) return fromEnv;
-  return npmrcWorkspaces(options.npmrcPaths ?? defaultNpmrcPaths());
+  if (fromEnv.length > 0) return { defined: true, selectors: fromEnv };
+  const state = npmrcWorkspaceState(options.npmrcPaths ?? defaultNpmrcPaths());
+  return {
+    defined: state.defined,
+    selectors: state.selector ? [state.selector] : [],
+  };
+}
+
+/**
+ * The workspace selectors that apply to one child.
+ *
+ * The selection is the same one `childWorkspaceSelection` describes; this
+ * is the list of selectors, without the "is one named at all" flag.
+ *
+ * @param {object} child          a CHILDREN entry
+ * @param {object} [parentEnv]    the app-level environment the child inherits
+ * @param {object} [options]       `{ npmrcPaths }` -- the npmrc chain to read
+ * @returns {string[]} the workspace selectors that apply to the child
+ */
+export function childWorkspaceSelectors(child, parentEnv = {}, options = {}) {
+  return childWorkspaceSelection(child, parentEnv, options).selectors;
 }
 
 /**
@@ -575,18 +721,49 @@ export function childWorkspaceSelectors(child, parentEnv = {}, options = {}) {
  * @returns {boolean}
  */
 export function commandSelectsEveryWorkspace(command) {
-  if (!Array.isArray(command)) return false;
+  return commandEveryWorkspaceValue(command) === true;
+}
+
+/**
+ * The value the COMMAND LINE gives the plural key, if it gives one.
+ *
+ * npm's own flag parsing (`nopt`) reads a Boolean flag's value as FALSE
+ * for exactly one spelling -- `false` -- and as TRUE for every other
+ * value, including `0`, an empty value and `FALSE`. Measured on npm
+ * 11.20.0, per spelling: `--workspaces=false` ran the script in NO
+ * workspace, while `--workspaces=0`, `--workspaces=`, `--workspaces=FALSE`
+ * and `--workspaces=no` all ran it in EVERY workspace.
+ *
+ * `--no-workspaces` is the same key set to false, so the LAST spelling on
+ * the command line wins -- measured: `--workspaces=true --no-workspaces`
+ * ran the script in no workspace, and `--no-workspaces --workspaces` ran it
+ * in every one.
+ *
+ * @param {unknown} command  a child's argv array
+ * @returns {boolean|undefined} `true`/`false` when the command line
+ *   decides, `undefined` when it names nothing
+ */
+function commandEveryWorkspaceValue(command) {
+  if (!Array.isArray(command)) return undefined;
+  let value;
   for (const arg of command) {
     if (typeof arg !== 'string') continue;
     // `--` ends npm's flags; everything after it belongs to the script.
     if (arg === '--') break;
-    if (arg === '--no-workspaces') return false;
-    if (arg === '--workspaces') return true;
+    if (arg === '--no-workspaces') {
+      value = false;
+      continue;
+    }
+    if (arg === '--workspaces') {
+      value = true;
+      continue;
+    }
     if (arg.startsWith('--workspaces=')) {
-      return arg.slice('--workspaces='.length).trim() !== 'false';
+      value = arg.slice('--workspaces='.length).trim() !== 'false';
+      continue;
     }
   }
-  return false;
+  return value;
 }
 
 /**
@@ -598,10 +775,46 @@ export function commandSelectsEveryWorkspace(command) {
  * @param {object} child  a CHILDREN entry
  * @returns {boolean}
  */
-export function childRunsInEveryWorkspace(child) {
-  const command = child?.command;
-  if (commandWorkspaces(command).length > 0) return false;
-  return commandSelectsEveryWorkspace(command);
+export function childRunsInEveryWorkspace(child, parentEnv = {}, options = {}) {
+  // A singular selector NARROWS the plural one -- and it narrows it
+  // whatever the source. Measured on npm 11.20.0: with the plural set in
+  // the argv, the environment or an `.npmrc`, and a singular selector in
+  // ANY of the three, npm ran the script in the singular workspace only.
+  // So the plural only widens a child when NOTHING names a workspace.
+  //
+  // An EMPTY singular selector is not the absence of a selection: npm
+  // fails with "No workspaces found" (measured), so the child runs
+  // nowhere -- not in every workspace either.
+  if (childWorkspaceSelection(child, parentEnv, options).defined) return false;
+  return childSelectsEveryWorkspace(child, parentEnv, options);
+}
+
+/**
+ * Does this child run in EVERY workspace?
+ *
+ * The plural selector is read from the three sources npm reads it from,
+ * in npm's order of precedence -- the command line, then the environment,
+ * then the npmrc chain -- because npm takes "every workspace" from all
+ * three. Measured on npm 11.20.0: `npm_config_workspaces=true npm run
+ * show` ran the script in BOTH workspaces of a two-workspace project, and
+ * so did an `.npmrc` holding `workspaces=true`.
+ *
+ * A source that NAMES the key decides it; a source that names nothing
+ * leaves the decision to the next one.
+ *
+ * @param {object} child          a CHILDREN entry
+ * @param {object} [parentEnv]    the app-level environment the child inherits
+ * @param {object} [options]      `{ npmrcPaths }` -- the npmrc chain to read
+ * @returns {boolean}
+ */
+export function childSelectsEveryWorkspace(child, parentEnv = {}, options = {}) {
+  const fromArgv = commandEveryWorkspaceValue(child?.command);
+  if (fromArgv !== undefined) return fromArgv;
+  const fromEnv = environmentEveryWorkspaceValue(
+    buildChildEnv(child, parentEnv),
+  );
+  if (fromEnv !== undefined) return fromEnv;
+  return npmrcSelectsEveryWorkspace(options.npmrcPaths ?? defaultNpmrcPaths());
 }
 
 /**
@@ -625,21 +838,58 @@ export function childRunsInEveryWorkspace(child) {
  * @returns {string|null} the selector, or null when the file names none
  */
 export function npmrcWorkspaceSelector(filePath) {
+  const value = npmrcValues(filePath).workspace;
+  // `null` means the file names no `workspace` at all; `''` means it names
+  // one with an EMPTY value -- npm keeps that difference, and the chain
+  // must not fall through to the next file when it does.
+  return value === undefined ? null : value;
+}
+
+/**
+ * The config values ONE `.npmrc` file names.
+ *
+ * npm reads `.npmrc` files with npm's own ini reader, and the rules that
+ * matter for the top-level `workspace` and `workspaces` keys are measured
+ * against that reader's source (npm's bundled `ini`):
+ *
+ *   - a line that is blank, or that starts with `#` or `;`, is a comment;
+ *   - a `[section]` header starts a section, and the keys after it belong
+ *     to that section -- so a `workspace` key under a section is NOT the
+ *     top-level `workspace` config, and the scan stops there;
+ *   - a key is the text before the first `=`, the value the text after it,
+ *     with surrounding whitespace and one pair of quotes removed;
+ *   - a key with NO `=` is the boolean TRUE (npm's ini reads the value as
+ *     `match[3] ? unsafe(match[4]) : true`);
+ *   - the same key twice keeps the LAST value.
+ *
+ * A file that cannot be read names nothing: npm would not read it either.
+ *
+ * `undefined` means the file names no such key. `''` means the file names
+ * the key with an EMPTY value -- a value, and npm keeps that difference:
+ * an empty `workspace=` makes npm fail with "No workspaces found"
+ * (measured), while a file that names no `workspace` at all leaves the
+ * decision to the next file in the chain.
+ *
+ * @param {string} filePath  the path of one `.npmrc` file
+ * @returns {{workspace: string|undefined, workspaces: string|undefined}}
+ */
+function npmrcValues(filePath) {
   let content;
   try {
     content = readFileSync(filePath, 'utf8');
   } catch {
-    return null;
+    return {};
   }
-  let selector = null;
+  const values = {};
   for (const line of content.split(/[\r\n]+/g)) {
     if (!line || /^\s*[;#]/.test(line) || /^\s*$/.test(line)) continue;
     // A section header ends the top level; the keys after it belong to
-    // that section and are not the top-level `workspace` config.
+    // that section and are not the top-level config.
     if (/^\[[^\]]*\]\s*$/.test(line)) break;
     const match = line.match(/^([^=]+)(=(.*))?$/i);
     if (!match) continue;
-    if (match[1].trim() !== 'workspace') continue;
+    const key = match[1].trim();
+    if (key !== 'workspace' && key !== 'workspaces') continue;
     const raw = (match[3] ?? '').trim();
     const value = raw
       .replace(/^"(.*)"$/, '$1')
@@ -647,9 +897,37 @@ export function npmrcWorkspaceSelector(filePath) {
       .trim();
     // The last occurrence wins, exactly as npm's ini reader keeps the
     // last value for a repeated key.
-    selector = value === '' ? null : value;
+    values[key] = value;
   }
-  return selector;
+  return values;
+}
+
+/**
+ * The `workspace` selection the npmrc chain names.
+ *
+ * npm reads its config files in a fixed order -- the project's `.npmrc`
+ * first, then the user's, then the global one -- and the NEAREST file
+ * that names the key decides it, because the chain is one config key read
+ * from several files. The order is passed in as data rather than read
+ * from the machine, so the rule can be pinned by a test instead of by
+ * whatever happens to sit in a home directory.
+ *
+ * `defined` is the part that matters most: a file that NAMES the key
+ * decides, even when the value is EMPTY. npm keeps the last value, so an
+ * empty `workspace=` in the nearest file is the answer -- npm fails with
+ * "No workspaces found" rather than falling back to a later file
+ * (measured).
+ *
+ * @param {string[]} paths  the npmrc files, nearest first
+ * @returns {{defined: boolean, selector: string}}
+ */
+function npmrcWorkspaceState(paths) {
+  for (const path of paths ?? []) {
+    const value = npmrcValues(path).workspace;
+    if (value === undefined) continue;
+    return { defined: true, selector: value };
+  }
+  return { defined: false, selector: '' };
 }
 
 /**
@@ -666,11 +944,36 @@ export function npmrcWorkspaceSelector(filePath) {
  * @returns {string[]} the selector the chain names
  */
 export function npmrcWorkspaces(paths) {
+  const state = npmrcWorkspaceState(paths);
+  return state.selector ? [state.selector] : [];
+}
+
+/**
+ * Does the npmrc chain select EVERY workspace?
+ *
+ * npm's `workspaces` config is a Boolean, and an `.npmrc` can set it the
+ * same way the flag does: `workspaces=true` runs the script in EVERY
+ * workspace. Measured on npm 11.20.0: with a project `.npmrc` holding
+ * `workspaces=true`, no flag and no environment variable, npm ran the
+ * script in BOTH workspaces of a two-workspace project; the same held for
+ * a user-level `.npmrc`.
+ *
+ * The chain is read the way npm reads one config key from several files:
+ * the NEAREST file that NAMES the key decides, and a file that names no
+ * `workspaces` at all leaves the decision to the next file. Measured:
+ * a project `.npmrc` with `workspaces=false` beat a user `.npmrc` with
+ * `workspaces=true`.
+ *
+ * @param {string[]} paths  the npmrc files, nearest first
+ * @returns {boolean}
+ */
+export function npmrcSelectsEveryWorkspace(paths) {
   for (const path of paths ?? []) {
-    const selector = npmrcWorkspaceSelector(path);
-    if (selector) return [selector];
+    const value = npmrcValues(path).workspaces;
+    if (value === undefined) continue;
+    return npmConfigBoolean(value);
   }
-  return [];
+  return false;
 }
 
 /**
@@ -719,7 +1022,7 @@ export function childrenRunningInWorkspace(
 ) {
   return (children ?? []).filter(
     (child) =>
-      childRunsInEveryWorkspace(child) ||
+      childRunsInEveryWorkspace(child, parentEnv, options) ||
       childWorkspaceSelectors(child, parentEnv, options).some((selector) =>
         selectorNamesWorkspace(selector, workspace),
       ),
