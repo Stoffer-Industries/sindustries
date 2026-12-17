@@ -101,6 +101,38 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
     expect(projection?.specChecksum).toBe(row?.specChecksum ?? null);
   });
 
+  it('carries the structured facts on the real projection (task feb028e2, slice 3a)', async () => {
+    // Slice 3c removes the comment bodies from the projection. That is only
+    // safe if every fact a reader reads out of a body is already a field —
+    // the delivery URL above all, which the queue acts on (a marker class
+    // is not a URL), and the tech-design document, which the tech-design
+    // reader has to print.
+    const projection = await loadWorkflowProjection(taskId);
+    expect(projection).not.toBeNull();
+
+    // The tech-design document the task points at. The fixture comment is
+    // `   [tech-design] fixture plan` — leading whitespace, so this also
+    // proves the client's trim rule ran in the SQL.
+    expect(projection?.techDesignRef).toBe('fixture plan');
+
+    // The delivery fact the queue acts on.
+    expect(projection?.latestDeliveryComment?.kind).toBe('delivery');
+    expect(projection?.latestDeliveryComment?.markerClass).toBe('[implementer-prs]');
+    expect(projection?.latestDeliveryComment?.deliveryUrls).toEqual([
+      'https://example.test/pr/1'
+    ]);
+
+    // The progress fact.
+    expect(projection?.latestProgressComment?.kind).toBe('progress');
+    expect(projection?.latestProgressComment?.markerClass).toBe(
+      '[feature-task-progress-checklist]'
+    );
+    expect(projection?.latestProgressComment?.deliveryUrls).toEqual([]);
+
+    // Additive for now: the body still ships until slice 3c.
+    expect(projection?.latestDeliveryComment?.text).toContain('[implementer-prs]');
+  });
+
   it('negative control: the UNQUALIFIED relation fails in the same pinned session', async () => {
     const failure = await prisma
       .$transaction(async (tx) => {

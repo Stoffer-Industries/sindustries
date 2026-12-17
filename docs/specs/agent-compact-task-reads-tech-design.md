@@ -180,6 +180,52 @@ facts while keeping `body`; **(b)** client switches to the facts; **(c)** server
 removes `body`. Each step is independently deployable and each intermediate
 state is correct. Steps (a) and (b) are one PR; step (c) is the next.
 
+#### Slice 3(a) as implemented — the two facts this slice did not enumerate
+
+The design above says the comment fields become `kind` + `markerClass`. Two
+readers need one more field each, and the design's own "the client reads the
+facts, not the prose" rule is what makes them visible:
+
+1. **`deliveryUrls` — the URL, not the marker.** The queue's delivery gate
+   does not act on a marker class; it acts on a URL. `_delivery_urls`
+   (`agent_task_queue.py:286`) finds them in the delivery comment's BODY, and
+   `fetch_linked_delivery_prs` (`:1435`) turns them into the linked-PR set the
+   queue hydrates. `[implementer-prs]` names a vocabulary;
+   `https://github.com/.../pull/N` names the PR. **A marker class is not a
+   URL**, so the projection must ship the URLs too.
+2. **`techDesignRef` — the tagged VALUE, not the boolean.** The projection
+   carried `hasTechDesign` only, but `pending_tech_design_approvals.py`'s
+   entire output is the tagged value (`tech_design_url` → the text after
+   `[tech-design]`). A boolean cannot print a link.
+
+**Who owns the URL rule — a decision that changed.** The earlier
+`tasks-api-compact-workflow-projection-tech-design.md` (task `f597a4a3`)
+decided: *"the client keeps its own URL regex: the server returns the comment
+text, the client extracts URLs, so there is one source of truth for the
+regex."* That was right **while the body was still shipped**. Slice 3(c)
+removes the body, so the URL has to be a fact the server ships, and the rule
+has to move with it.
+
+The resolution keeps ONE expectation rather than one implementation:
+
+- the **server** owns the extraction (`extractDeliveryUrls`) and the tagged
+  value (`taggedValue`);
+- the **client** keeps its copy ONLY as the detail-path fallback (a
+  detail-hydrated task still carries the body);
+- both are pinned to the **same expectation table** by
+  `services/tasks-api/test/workflow-projection-facts.test.ts` and
+  `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`, so a
+  change to one that the other does not follow fails a test on the side that
+  moved.
+
+**The tech-design value's rule is the client's `tech_design_url` rule** — the
+FIRST NON-EMPTY tagged value, over the detail route's `(createdAt asc, id
+asc)` order — not the raw `tagged_values` rule (which keeps empty
+remainders). The SQL therefore selects the earliest tech-design comment whose
+remainder is non-empty. The parity test caught this: the first draft of the
+expectation table asserted `tagged_values` semantics, which is a different
+rule from the one the reader uses.
+
 ### Slice 4 — server: conditional reads on the compact route, scoped per task (AC3, AC4)
 
 **Files**
@@ -229,7 +275,8 @@ over-invalidate the readers, which is the hit rate the spec warns about.
 | `id`, `title`, `status`, `taskType`, `priority`, `assignee`, `blocked`, `dependencyBlocked`, `tags`, `updatedAt` | present | unchanged |
 | `description`, `specChecksum` | **absent** | **added** (slice 1) |
 | `hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker` | present | unchanged |
-| `latestProgressComment` / `latestDeliveryComment` | `{id, author, body, createdAt, updatedAt}` | `{id, author, createdAt, updatedAt, kind, markerClass}` — **no `body`** (slice 3) |
+| `latestProgressComment` / `latestDeliveryComment` | `{id, author, body, createdAt, updatedAt}` | `{id, author, createdAt, updatedAt, kind, markerClass, deliveryUrls}` — **no `body`** (slice 3) |
+| `techDesignRef` | **absent** | **added** — the tagged value of the `[tech-design]` comment (slice 3a) |
 | `approvals`, `attentionOwners`, `workflowGates` | present | unchanged (same helpers, same rows as the detail route) |
 | `ETag` header | absent | `W/"tasks-projection-v1-<revision>"` (slice 4) |
 | `If-None-Match` request header | ignored | honoured, weak comparison; matching tag → `304` with no body (slice 4) |

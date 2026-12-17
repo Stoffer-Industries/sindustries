@@ -1,0 +1,260 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { authedRequest } from './helpers/auth';
+
+// Task feb028e2, slice 3a — the compact projection's STRUCTURED facts.
+//
+// Slice 3c removes the comment bodies from the projection. That is only safe
+// if every fact a reader reads out of a body is already a field:
+//   - the delivery gate reads the URLS out of the delivery body
+//     (`agent_task_queue.py:286 _delivery_urls`), and the linked-PR set it
+//     builds from them (`:1435`) decides which PRs the queue hydrates.
+//     A marker class is NOT a URL.
+//   - the tech-design reader reads the tagged VALUE out of the tech-design
+//     body (`pending_tech_design_approvals.py:104 tagged_values`). The
+//     projection carried only the BOOLEAN, which cannot print a link.
+//
+// So the server now ships `kind`, `markerClass`, `deliveryUrls` and
+// `techDesignRef`. This slice is ADDITIVE: the body still ships, and the
+// client still reads it. The client switches over in slice 3b.
+//
+// The URL rule and the tagged-value rule moved from the client to the
+// server, which is a rule that can drift. The same expectation table is in
+// `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`, which
+// pins the CLIENT's copies — so a change to one implementation that the
+// other does not follow fails a test on the side that moved.
+
+const prismaMock = {
+  task: {
+    findMany: vi.fn(),
+    findFirst: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn()
+  },
+  taskDependency: {
+    findFirst: vi.fn(),
+    deleteMany: vi.fn(),
+    createMany: vi.fn()
+  },
+  taskComment: {
+    findMany: vi.fn(),
+    findFirst: vi.fn(),
+    create: vi.fn()
+  },
+  taskApproval: {
+    findUnique: vi.fn(),
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn()
+  },
+  taskTag: {
+    deleteMany: vi.fn(),
+    createMany: vi.fn()
+  },
+  tag: {
+    findMany: vi.fn(),
+    upsert: vi.fn()
+  },
+  taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
+  taskListRevision: { findUnique: vi.fn() },
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn()
+};
+
+vi.mock('../src/lib/prisma.ts', () => ({
+  prisma: prismaMock
+}));
+
+const { createApp } = await import('../src/app.ts');
+const {
+  extractDeliveryUrls,
+  markerClassFor,
+  taggedValue,
+  DELIVERY_TAGS,
+  PROGRESS_TAGS,
+  TECH_DESIGN_TAG
+} = await import('../src/routes/tasks/_workflowProjection.ts');
+
+const TASK_ID = '11111111-1111-1111-1111-111111111111';
+
+// The expectation table. The SAME cases, with the SAME expectations, are in
+// `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`.
+const URL_CASES: Array<[string, string[]]> = [
+  [
+    '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1202',
+    ['https://github.com/Stoffer-Industries/sindustries/pull/1202']
+  ],
+  [
+    '[implementer-prs] https://example.test/pull/1 and https://example.test/pull/2',
+    ['https://example.test/pull/1', 'https://example.test/pull/2']
+  ],
+  ['[implementer-prs] https://example.test/pull/1.', ['https://example.test/pull/1']],
+  ['[implementer-prs] (https://example.test/pull/1)', ['https://example.test/pull/1']],
+  [
+    '[implementer-prs] https://example.test/pull/1 https://example.test/pull/1',
+    ['https://example.test/pull/1']
+  ],
+  ['[implementer-prs] no link here', []],
+  ['[implementer-prs] ftp://example.test/pull/1', []],
+  ['[implementer-prs] https://example.test/pull/1)', ['https://example.test/pull/1']]
+];
+
+const TECH_DESIGN_CASES: Array<[string, string | null]> = [
+  [
+    '[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md',
+    'https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md'
+  ],
+  ['   [tech-design]   https://example.test/design.md   ', 'https://example.test/design.md'],
+  ['please see [tech-design] above', null],
+  ['[tech-design]', null],
+  ['[tech-design-not-required] because it is a chore', null]
+];
+
+function task(overrides: Record<string, unknown> = {}) {
+  return {
+    id: TASK_ID,
+    title: 'Compact task reads',
+    description: 'a description',
+    status: 'doing',
+    statusChangedAt: new Date('2026-12-10T00:00:00.000Z'),
+    priority: 'urgent',
+    dueAt: null,
+    completedAt: null,
+    assignee: 'Rowan',
+    archivedAt: null,
+    blocked: false,
+    specChecksum: null,
+    taskType: 'code',
+    workflowHandoffRoleId: null,
+    workflowHandoffGate: null,
+    workflowHandoffReason: null,
+    createdAt: new Date('2026-12-10T00:00:00.000Z'),
+    updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    tags: [],
+    dependencies: [],
+    comments: [],
+    approvals: [],
+    attentionOwners: [],
+    ...overrides
+  };
+}
+
+function factsRow(overrides: Record<string, unknown> = {}) {
+  return {
+    hasTechDesign: false,
+    hasTechDesignWaiver: false,
+    techDesignId: null,
+    techDesignBody: null,
+    deliveryId: null,
+    deliveryBody: null,
+    deliveryAuthor: null,
+    deliveryCreatedAt: null,
+    deliveryUpdatedAt: null,
+    progressId: null,
+    progressBody: null,
+    progressAuthor: null,
+    progressCreatedAt: null,
+    progressUpdatedAt: null,
+    ...overrides
+  };
+}
+
+describe('compact projection facts (slice 3a)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
+    prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+  });
+
+  it('extracts delivery URLs exactly as the client does', () => {
+    for (const [body, expected] of URL_CASES) {
+      expect(extractDeliveryUrls(body), body).toEqual(expected);
+    }
+  });
+
+  it('extracts no URLs from a body that carries none', () => {
+    expect(extractDeliveryUrls(null)).toEqual([]);
+    expect(extractDeliveryUrls(undefined)).toEqual([]);
+    expect(extractDeliveryUrls('')).toEqual([]);
+    expect(extractDeliveryUrls('no link here')).toEqual([]);
+  });
+
+  it('reads the marker class of a comment', () => {
+    expect(markerClassFor('[implementer-prs] https://x/pull/1', DELIVERY_TAGS)).toBe(
+      '[implementer-prs]'
+    );
+    expect(markerClassFor('  [rowan-prs] https://x/pull/1', DELIVERY_TAGS)).toBe('[rowan-prs]');
+    expect(markerClassFor('[code-task-progress-checklist] - not done', PROGRESS_TAGS)).toBe(
+      '[code-task-progress-checklist]'
+    );
+    // A comment that merely mentions the marker carries no marker class.
+    expect(markerClassFor('please see [implementer-prs] above', DELIVERY_TAGS)).toBeNull();
+    expect(markerClassFor(null, DELIVERY_TAGS)).toBeNull();
+  });
+
+  it('reads the tagged value exactly as the client does', () => {
+    for (const [body, expected] of TECH_DESIGN_CASES) {
+      expect(taggedValue(body, TECH_DESIGN_TAG), body).toBe(expected);
+    }
+  });
+
+  it('ships the facts the reader needs alongside the still-present body', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    prismaMock.$queryRaw.mockResolvedValue([
+      factsRow({
+        hasTechDesign: true,
+        techDesignId: 'c0000007-0000-0000-0000-000000000007',
+        techDesignBody:
+          '[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md',
+        deliveryId: 'c0000009-0000-0000-0000-000000000009',
+        deliveryBody:
+          '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1202',
+        deliveryAuthor: 'Rowan',
+        deliveryCreatedAt: new Date('2026-12-11T00:00:00.000Z'),
+        deliveryUpdatedAt: new Date('2026-12-11T00:00:00.000Z'),
+        progressId: 'c0000008-0000-0000-0000-000000000008',
+        progressBody: '[code-task-progress-checklist] AC1 done',
+        progressAuthor: 'Rowan',
+        progressCreatedAt: new Date('2026-12-11T01:00:00.000Z'),
+        progressUpdatedAt: new Date('2026-12-11T01:00:00.000Z')
+      })
+    ]);
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    const data = response.body.data;
+
+    // The tech-design document the task points at.
+    expect(data.techDesignRef).toBe(
+      'https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md'
+    );
+
+    // The delivery fact the queue acts on: the URL, not the marker.
+    expect(data.latestDeliveryComment.kind).toBe('delivery');
+    expect(data.latestDeliveryComment.markerClass).toBe('[implementer-prs]');
+    expect(data.latestDeliveryComment.deliveryUrls).toEqual([
+      'https://github.com/Stoffer-Industries/sindustries/pull/1202'
+    ]);
+
+    // The progress fact.
+    expect(data.latestProgressComment.kind).toBe('progress');
+    expect(data.latestProgressComment.markerClass).toBe('[code-task-progress-checklist]');
+    expect(data.latestProgressComment.deliveryUrls).toEqual([]);
+
+    // Additive: the body is STILL shipped until slice 3c.
+    expect(data.latestDeliveryComment.text).toContain('/pull/1202');
+  });
+
+  it('ships no facts for a task with no comments', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    const data = response.body.data;
+    expect(data.techDesignRef).toBeNull();
+    expect(data.latestDeliveryComment).toBeNull();
+    expect(data.latestProgressComment).toBeNull();
+  });
+});
