@@ -492,6 +492,13 @@ for (const mutation of MUTATIONS) {
     const unexplained = suiteFailures.filter((failure) => !failure.explained);
     if (unexplained.length > 0 || (status !== 0 && failed.length === 0)) {
       notMeasured += 1;
+      // The failures this mutation ADDED are evidence, and the parser
+      // holds their names: a test ran and failed. The row's catch list
+      // stays EMPTY — a suite that failed at the suite level is not a
+      // clean measurement, so no catch is attributed — but the evidence
+      // is carried onto the row instead of being dropped on the floor
+      // (Quinn review 31).
+      const newFailures = failed.filter((name) => !alreadyFailing.has(name));
       rows.push({
         id: mutation.id,
         defect: mutation.defect,
@@ -500,6 +507,7 @@ for (const mutation of MUTATIONS) {
         measured: false,
         applied: true,
         suiteFailures: unexplained.map((failure) => failure.name),
+        failedTests: newFailures,
       });
       continue;
     }
@@ -542,7 +550,7 @@ for (const row of rows) {
         : row.verdict === 'SUITE DID NOT RUN'
           ? '(nothing — the suite could not run, so no test was measured)'
           : row.verdict === 'SUITE FAILED'
-            ? '(nothing — the suite failed at the suite level, so no test was measured)'
+            ? '(nothing — no catch is attributed: the suite failed at the suite level)'
             : row.measured
               ? '(nothing — the mutation SURVIVED)'
               : '(nothing — the row was NOT APPLIED, so no test was measured)'
@@ -556,12 +564,30 @@ for (const row of rows) {
     );
   }
   if (row.verdict === 'SUITE FAILED') {
-    // The suite ran and it failed where no test failed: the failure is in
-    // no test's result, so it caught nothing and measured nothing. The row
-    // is not green, and the summary counts it on its own.
-    console.log(
-      `    the suite failed under this mutation at the suite level (node reported: ${row.suiteFailures.join(', ') || 'a failure no test reported'}) — no test was measured, so this pin was NOT exercised`,
-    );
+    // The suite ran and it failed where no test accounts for the failure:
+    // the failure is in no test's result, so it caught nothing. The row is
+    // not green, and the summary counts it on its own.
+    //
+    // The tests that DID fail are evidence, and the row says so: a row
+    // that claims "no test was measured" while the parser holds the
+    // pin's own failing test contradicts itself (Quinn review 31). The
+    // catch list stays empty — the run is not a clean measurement — and
+    // the report says what the run DID measure.
+    const failedTests = row.failedTests ?? [];
+    if (failedTests.length === 0) {
+      console.log(
+        `    the suite failed under this mutation at the suite level (node reported: ${row.suiteFailures.join(', ') || 'a failure no test reported'}) — no test was measured, so this pin was NOT exercised`,
+      );
+    } else {
+      const pin = MUTATIONS.find((m) => m.id === row.id)?.caughtBy;
+      const pinFailed = pin !== undefined && failedTests.includes(pin);
+      console.log(`    failed : ${failedTests.join(', ')}`);
+      console.log(
+        `    the suite also failed at the suite level (node reported: ${row.suiteFailures.join(', ') || 'a failure no test reported'}); ${failedTests.length} test(s) failed under this mutation${
+          pinFailed ? `, including "${pin}"` : `, but the test that names this defect (${pin}) did not fail`
+        } — this row's catch list is empty, so no catch is attributed`,
+      );
+    }
   }
   if (row.named === false) {
     // Not a warning any more: this row is not green, and the exit code
@@ -589,7 +615,7 @@ console.log(
       : ''
   }${
     suiteFailed.length > 0
-      ? `, ${suiteFailed.length} not measured (${suiteFailed.join(', ')}: the suite failed at the suite level, so no test was measured)`
+      ? `, ${suiteFailed.length} not measured (${suiteFailed.join(', ')}: the suite failed at the suite level, so no catch is attributed)`
       : ''
   }${
     notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
@@ -601,7 +627,7 @@ console.log(
 // names the defect (the pin was not exercised either — some OTHER test
 // caught the mutation), the suite could not RUN under a mutation (so
 // no test was measured at all), or the suite FAILED at the suite level
-// (no test reported the failure, so the run measured nothing). An
+// (the failure is in no test's result, so no catch is attributed). An
 // unmeasured or unattributed pin is not a green harness.
 process.exit(
   survived === 0 && notAttributed === 0 && notApplied === 0 && notMeasured === 0 ? 0 : 1,
