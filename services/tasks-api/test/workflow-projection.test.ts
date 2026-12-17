@@ -258,6 +258,43 @@ describe('workflow projection', () => {
     expect(projection.body.data.attentionOwners).toEqual(detail.body.data.attentionOwners);
   });
 
+  it('carries the spec fields the detail route returns (rule: spec-field parity)', async () => {
+    // Task feb028e2, slice 1. The projection is the compact read the
+    // automation fleet is meant to migrate onto, and the spec-reading gates
+    // read `description` — so the projection has to carry it, or migrating a
+    // reader onto the compact route alone blinds it.
+    //
+    // Parity, not just presence: the compact read must return the SAME
+    // value the detail route returns, or a reader that trusts the compact
+    // read acts on a different task than the board shows.
+    prismaMock.task.findFirst.mockResolvedValue(
+      task({ description: 'spec-bearing description', specChecksum: 'abc123def456' })
+    );
+
+    const app = createApp();
+    const detail = await authedRequest(app).get(`/api/v1/tasks/${TASK_ID}`);
+    const projection = await authedRequest(app).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(detail.status).toBe(200);
+    expect(projection.status).toBe(200);
+    expect(projection.body.data.description).toBe(detail.body.data.description);
+    expect(projection.body.data.specChecksum).toBe(detail.body.data.specChecksum);
+    // The parity above could hold trivially if both sides were empty.
+    expect(projection.body.data.description).toBe('spec-bearing description');
+    expect(projection.body.data.specChecksum).toBe('abc123def456');
+  });
+
+  it('reports a null specChecksum the way the detail route does', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task({ specChecksum: null }));
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(200);
+    expect(response.body.data.specChecksum).toBeNull();
+    expect('specChecksum' in response.body.data).toBe(true);
+  });
+
   it('exposes the comment facts in place of the thread', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     prismaMock.$queryRaw.mockResolvedValue([

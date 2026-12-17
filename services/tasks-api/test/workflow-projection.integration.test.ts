@@ -29,11 +29,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/lib/prisma.ts';
 import {
   loadWorkflowFacts,
+  loadWorkflowProjection,
   tasksSchemaName,
   type WorkflowFactsClient
 } from '../src/routes/tasks/_workflowProjection.ts';
 
 const FIXTURE_TITLE = 'workflow-projection schema-qualification fixture';
+const FIXTURE_DESCRIPTION = 'workflow-projection spec-field fixture';
+const FIXTURE_SPEC_CHECKSUM = 'fixture-spec-checksum-0001';
 
 let taskId = '';
 
@@ -41,6 +44,8 @@ beforeAll(async () => {
   const task = await prisma.task.create({
     data: {
       title: FIXTURE_TITLE,
+      description: FIXTURE_DESCRIPTION,
+      specChecksum: FIXTURE_SPEC_CHECKSUM,
       status: 'open',
       priority: 'low',
       comments: {
@@ -79,6 +84,21 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
   it('uses the schema the datasource URL names, not a hard-coded one', () => {
     expect(tasksSchemaName()).toBe(tasksSchemaName());
     expect(tasksSchemaName()).toMatch(/^[A-Za-z_][A-Za-z0-9_$]*$/);
+  });
+
+  it('carries the spec fields on the real projection (task feb028e2, slice 1)', async () => {
+    // The compact read is what the automation fleet migrates onto; a
+    // spec-reading gate needs the description, so the projection has to
+    // carry it from the real row — not from a mock.
+    const projection = await loadWorkflowProjection(taskId);
+    expect(projection).not.toBeNull();
+    expect(projection?.description).toBe(FIXTURE_DESCRIPTION);
+    expect(projection?.specChecksum).toBe(FIXTURE_SPEC_CHECKSUM);
+
+    // Parity with the detail route's own mapping of the same row.
+    const row = await prisma.task.findUnique({ where: { id: taskId } });
+    expect(projection?.description).toBe(row?.description);
+    expect(projection?.specChecksum).toBe(row?.specChecksum ?? null);
   });
 
   it('negative control: the UNQUALIFIED relation fails in the same pinned session', async () => {
