@@ -1110,8 +1110,10 @@ jobs:
       # 25): it MUTATES the source and proves each pin is caught by the
       # test that names that defect. It ships WITH the mutation table
       # (retro note 2026-08-1x) and exits 1 when a mutation SURVIVES, when
-      # a row could not be APPLIED, or when a catch cannot be ATTRIBUTED
-      # to the test that names the defect -- so it is a gate, not a report.
+      # a row could not be APPLIED, when a catch cannot be ATTRIBUTED to
+      # the test that names the defect, or when the suite could not RUN
+      # under a mutation (so no test was measured) -- so it is a gate, not
+      # a report.
       # Without this step it only ran when a human ran it, and a future
       # slice that breaks one of these pins stayed green in CI. The file is
       # named explicitly, for the same reason the supervisor step above
