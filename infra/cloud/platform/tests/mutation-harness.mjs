@@ -20,18 +20,44 @@
  * mutation harness". A pin enforced only when a human remembers to run
  * the harness is a pin that decays (Quinn review 25).
  *
- * Every mutation is applied to a COPY of the source's text and the
- * original is restored in a `finally`, so a crashed run cannot leave the
- * tree mutated.
+ * THE TREE IS LEFT AS IT WAS FOUND — three ways, because a `finally` is
+ * not an unwind (Quinn review 26):
+ *
+ *   1. an uncaught exception: the source is restored in the `finally`;
+ *   2. SIGINT or SIGTERM: the handler restores the source and exits 130;
+ *   3. a SIGKILL (which nothing can handle): the next run HEALS the
+ *      tree from the backup the killed run left behind.
+ *
+ * The backup holds the source's pre-mutation text, so the heal restores
+ * exactly what was there — never a `git checkout`, which would throw
+ * away a developer's uncommitted work.
+ *
+ * The suite runs ASYNCHRONOUSLY on purpose: a harness that blocks the
+ * event loop cannot answer a signal until it has finished, so a Ctrl-C
+ * would be swallowed and the process would exit 0 — a cancelled CI step
+ * that reports success.
  */
-import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SOURCE = 'infra/cloud/platform/platform-services.mjs';
 const SUITE = 'infra/cloud/platform/tests/platform-supervisor.test.mjs';
+
+const SOURCE_PATH = join(REPO_ROOT, SOURCE);
+/**
+ * The backup the killed run leaves behind. It is keyed by the repository
+ * root, so two checkouts do not share one, and it lives in the OS's temp
+ * directory, so a run that dies never leaves a file in the tree.
+ */
+const BACKUP_PATH = join(
+  tmpdir(),
+  `sindustries-mutation-harness-${createHash('sha256').update(REPO_ROOT).digest('hex').slice(0, 12)}.json`,
+);
 
 /**
  * The mutation table.
@@ -87,30 +113,148 @@ const MUTATIONS = [
 /**
  * Run the suite and the names of the tests that failed.
  *
+ * Asynchronous on purpose: a blocked event loop cannot answer a signal.
+ *
  * @param {string} cwd  the repository root
- * @returns {{failed: string[], status: number}}
+ * @returns {Promise<{failed: string[], status: number}>}
  */
 function runSuite(cwd) {
-  const result = spawnSync(
-    process.execPath,
-    ['--test', '--test-reporter=tap', SUITE],
-    { cwd, encoding: 'utf8' },
-  );
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-  const failed = [];
-  for (const line of output.split('\n')) {
-    const match = /^not ok \d+ - (.+)$/.exec(line.trim());
-    if (match) failed.push(match[1].trim());
+  return new Promise((settle) => {
+    const child = spawn(
+      process.execPath,
+      ['--test', '--test-reporter=tap', SUITE],
+      { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.on('close', (code) => {
+      const failed = [];
+      for (const line of output.split('\n')) {
+        const match = /^not ok \d+ - (.+)$/.exec(line.trim());
+        if (match) failed.push(match[1].trim());
+      }
+      settle({ failed, status: code ?? 1 });
+    });
+    running = child;
+  });
+}
+
+/**
+ * The source's text as it was before the mutation in flight.
+ *
+ * `null` when nothing is in flight.
+ */
+let inFlight = null;
+
+/**
+ * The suite process in flight, so a signal can stop it too.
+ */
+let running = null;
+
+/**
+ * Write the backup the killed run leaves behind.
+ *
+ * @param {string} original  the source's pre-mutation text
+ */
+function writeBackup(original) {
+  writeFileSync(BACKUP_PATH, JSON.stringify({ source: SOURCE, original }), 'utf8');
+}
+
+/**
+ * Remove the backup.
+ */
+function clearBackup() {
+  try {
+    rmSync(BACKUP_PATH, { force: true });
+  } catch {
+    // a backup that cannot be removed is harmless: the next run reads it.
   }
-  return { failed, status: result.status ?? 1 };
+}
+
+/**
+ * Is this text one of the mutations the table applies?
+ *
+ * The heal must not clobber a developer's own edit, so it only restores
+ * a source it can recognise as mutated BY THIS HARNESS.
+ *
+ * @param {string} current   the source's text as it is now
+ * @param {string} original  the source's pre-mutation text
+ * @returns {boolean}
+ */
+function isKnownMutation(current, original) {
+  return MUTATIONS.some((mutation) => {
+    if (original.split(mutation.from).length - 1 !== 1) return false;
+    return original.replace(mutation.from, mutation.to) === current;
+  });
+}
+
+/**
+ * Restore the tree a killed run left mutated.
+ *
+ * Called before the first row runs. A source that already equals the
+ * backup needs no restore; a source that equals one of the table's
+ * mutations is the harness's own residue and is restored; a source that
+ * equals neither is a developer's edit and is left alone.
+ *
+ * @returns {boolean} whether a mutation was healed
+ */
+function healKilledRun() {
+  if (!existsSync(BACKUP_PATH)) return false;
+  let backup;
+  try {
+    backup = JSON.parse(readFileSync(BACKUP_PATH, 'utf8'));
+  } catch {
+    clearBackup();
+    return false;
+  }
+  const current = readFileSync(SOURCE_PATH, 'utf8');
+  if (current === backup.original) {
+    clearBackup();
+    return false;
+  }
+  if (!isKnownMutation(current, backup.original)) {
+    console.warn(
+      `${SOURCE} changed since a killed run left a backup behind; the source was NOT touched. The backup is at ${BACKUP_PATH}.`,
+    );
+    return false;
+  }
+  writeFileSync(SOURCE_PATH, backup.original, 'utf8');
+  clearBackup();
+  console.log(`healed: a killed run left ${SOURCE} mutated; the source is restored.`);
+  return true;
+}
+
+healKilledRun();
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    if (running) {
+      try {
+        running.kill(signal);
+      } catch {
+        // the suite is already gone.
+      }
+    }
+    if (inFlight) {
+      try {
+        writeFileSync(SOURCE_PATH, inFlight.original, 'utf8');
+      } catch {
+        // the backup below is the second line of defence.
+      }
+      clearBackup();
+    }
+    process.exit(130);
+  });
 }
 
 let survived = 0;
 const rows = [];
 
 for (const mutation of MUTATIONS) {
-  const path = join(REPO_ROOT, SOURCE);
-  const original = readFileSync(path, 'utf8');
+  const original = readFileSync(SOURCE_PATH, 'utf8');
   const occurrences = original.split(mutation.from).length - 1;
   if (occurrences !== 1) {
     console.error(
@@ -122,9 +266,11 @@ for (const mutation of MUTATIONS) {
   }
   // The mutated text is computed BEFORE the file is opened for writing.
   const mutated = original.replace(mutation.from, mutation.to);
+  inFlight = { original };
+  writeBackup(original);
   try {
-    writeFileSync(path, mutated, 'utf8');
-    const { failed } = runSuite(REPO_ROOT);
+    writeFileSync(SOURCE_PATH, mutated, 'utf8');
+    const { failed } = await runSuite(REPO_ROOT);
     const caught = failed;
     const verdict = caught.length > 0 ? 'CAUGHT' : 'SURVIVED';
     if (caught.length === 0) survived += 1;
@@ -136,7 +282,10 @@ for (const mutation of MUTATIONS) {
       named: caught.includes(mutation.caughtBy),
     });
   } finally {
-    writeFileSync(path, original, 'utf8');
+    writeFileSync(SOURCE_PATH, original, 'utf8');
+    clearBackup();
+    inFlight = null;
+    running = null;
   }
 }
 
