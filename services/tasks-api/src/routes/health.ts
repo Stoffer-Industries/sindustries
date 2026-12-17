@@ -1,5 +1,4 @@
 import type { RequestHandler } from 'express';
-import { Router } from 'express';
 
 type CheckDatabase = () => Promise<void>;
 type HealthMetadata = () => Record<string, unknown>;
@@ -29,10 +28,4 @@ export function createHealthHandler(
       });
     }
   };
-}
-
-export function createHealthRouter(checkDatabase: CheckDatabase): Router {
-  const router = Router();
-  router.get('/health', createHealthHandler(checkDatabase, () => ({ version: 'v1' })));
-  return router;
 }

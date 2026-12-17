@@ -22,7 +22,8 @@
 //   8. An allow-list entry with no usable remove_by fails.
 //   9. An allow-list entry that matches nothing is stale and fails.
 //  10. The real repository tree is clean.
-//  11. The real allow-list entry expires after the AC1 hold lifts.
+//  11. The real tree exposes NO constant-version route and holds NO
+//      exemption (after Slice B), and the guard is still armed.
 //  12. The CLI exits 0 on the real tree and 1 on a dirty one.
 //  13. A health registration in a LATER file is still in scope when it sits
 //      EARLIER in that file's text (the scope detector must not carry state
@@ -31,7 +32,7 @@
 // Run with: node --test tests/cloud/tests/check-health-route-build-identity.test.mjs
 
 import { execFile } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -195,27 +196,27 @@ test('the real repository tree is clean', () => {
   );
 });
 
-test('the real allow-list entry survives the hold lift, then expires', () => {
+test('the real tree exposes no constant-version health route and holds no exemption (564fbe70 Slice B)', () => {
+  // Slice B deleted the duplicate `/api/v1/health` route, so the service
+  // exposes exactly ONE health route and it reports the deployed build
+  // identity. The allow-list is EMPTY: there is nothing left to exempt, and
+  // an exemption that outlives the route it names is the same permanent
+  // exemption the `remove_by` date existed to prevent.
   const findings = findFindings(REPO_ROOT);
-  assert.equal(findings.length, 1, 'expected exactly one constant version in the service today');
-  assert.equal(findings[0].file, HEALTH_FILE);
-  assert.equal(findings[0].constant, 'v1');
-  assert.equal(findings[0].symbol, 'createHealthRouter');
+  assert.deepEqual(findings, [], 'the service must expose no constant-version health route');
 
-  // The AC1 measurement window holds the fix until 2026-12-16T08:00:00Z, so the
-  // exemption must live past that moment — a real date, not a placeholder.
-  const holdLift = Date.parse('2026-12-16T08:00:00Z');
-  const removeBy = Date.parse('2026-12-17T08:00:00Z');
-  assert.ok(removeBy > holdLift, 'the exemption must outlive the hold window');
+  const allowList = JSON.parse(readFileSync(join(REPO_ROOT, ALLOW_LIST_PATH), 'utf8'));
+  assert.deepEqual(allowList.entries, [], 'no exemption may outlive the route it names');
 
-  // Still valid the moment the hold lifts: the fix has not merged yet.
-  const duringSlack = checkRepo(REPO_ROOT, { now: '2026-12-16T08:00:01Z' });
-  assert.deepEqual(duringSlack.violations, []);
-
-  // Expired once the exemption's own date passes: the route is still there.
-  const afterExpiry = checkRepo(REPO_ROOT, { now: '2026-12-17T08:00:01Z' });
-  assert.equal(afterExpiry.violations.length, 1);
-  assert.equal(afterExpiry.violations[0].kind, 'expired-allow-list-entry');
+  // The guard is still ARMED: a constant route that comes back is a failure.
+  const dirty = treeWith({
+    [HEALTH_FILE]: "export function createHealthRouter() {\n  return { version: 'v1' };\n}\n",
+  });
+  const dirtyCheck = checkRepo(dirty);
+  assert.ok(
+    dirtyCheck.violations.some((violation) => violation.kind === 'constant-version'),
+    'a constant route that comes back must be a violation',
+  );
 });
 
 test('a health registration in a later file is still in scope when it sits earlier in its text', () => {

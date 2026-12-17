@@ -45,33 +45,38 @@ describe('health endpoints', () => {
     });
   });
 
-  it.each(['/health', '/api/v1/health'])(
-    'returns sanitized 503 when the database is unavailable: %s',
-    async path => {
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      const checkDatabase = vi.fn().mockRejectedValue(
-        new Error('ERROR: Your account or project has exceeded the quota')
-      );
+  it('returns sanitized 503 when the database is unavailable', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const checkDatabase = vi.fn().mockRejectedValue(
+      new Error('ERROR: Your account or project has exceeded the quota')
+    );
 
-      const response = await request(createApp({ checkDatabase })).get(path);
+    const response = await request(createApp({ checkDatabase })).get('/health');
 
-      expect(response.status).toBe(503);
-      expect(response.body.status).toBe('error');
-      expect(response.body.dependencies).toEqual({ database: 'unavailable' });
-      expect(JSON.stringify(response.body)).not.toContain('quota');
-      expect(JSON.stringify(response.body)).not.toContain('ERROR');
-    }
-  );
+    expect(response.status).toBe(503);
+    expect(response.body.status).toBe('error');
+    expect(response.body.dependencies).toEqual({ database: 'unavailable' });
+    expect(JSON.stringify(response.body)).not.toContain('quota');
+    expect(JSON.stringify(response.body)).not.toContain('ERROR');
+  });
 
-  it('keeps the versioned public health endpoint dependency-aware', async () => {
-    const response = await request(createApp({ checkDatabase: async () => {} }))
-      .get('/api/v1/health');
+  it('exposes exactly ONE health route and it reports the build identity (564fbe70 Slice B)', async () => {
+    // A real git SHA-1: 40 hex characters, the shape the deploy injects.
+    process.env.GIT_COMMIT_SHA = '26e0492218aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const app = createApp({ checkDatabase: async () => {} });
 
+    // The duplicate constant-version route is GONE: a request to it must 404
+    // rather than answer 200 with a hardcoded 'v1'. A missing route is loud;
+    // a constant route is not.
+    const removed = await request(app).get('/api/v1/health');
+    expect(removed.status).toBe(404);
+
+    // The one route that is left must report the DEPLOYED build identity.
+    const response = await request(app).get('/health');
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      status: 'ok',
-      version: 'v1',
-      dependencies: { database: 'ok' }
-    });
+    expect(response.body.service).toBe('tasks-api');
+    expect(response.body.version).toMatch(/^[0-9a-f]{40}$/);
+    expect(response.body.version).not.toBe('v1');
+    expect(response.body.dependencies).toEqual({ database: 'ok' });
   });
 });

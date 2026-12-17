@@ -2,7 +2,7 @@ import express from 'express';
 import { helmetPreset } from './middleware/helmetPreset';
 import { createRateLimit } from './middleware/rateLimit';
 import { requireAuthenticatedUser } from './middleware/requireAuth.ts';
-import { createHealthHandler, createHealthRouter } from './routes/health';
+import { createHealthHandler } from './routes/health';
 import { config } from './config/index.ts';
 import { tasksRouter } from './routes/tasks';
 import { taskApprovalsRouter } from './routes/taskApprovals';
@@ -131,7 +131,6 @@ export function createApp(options: CreateAppOptions = {}) {
     return res.status(200).json({ actor: user.actor, kind: user.kind });
   });
 
-  app.use('/api/v1', createHealthRouter(checkDatabase));
   // The SSE stream route is registered BEFORE tasksRouter: `tasksRouter` owns
   // `GET /tasks/:id`, which would otherwise swallow `GET /tasks/stream`.
   app.use('/api/v1', createTaskStreamRouter());
