@@ -32,6 +32,14 @@
  * exactly what was there — never a `git checkout`, which would throw
  * away a developer's uncommitted work.
  *
+ * A TREE THAT CANNOT BE HEALED IS NOT MEASURED (Quinn review 27). If a
+ * killed run left the source mutated and it has been edited since, the
+ * heal declines — it will not throw the edit away — and the run then
+ * STOPS before the first row: it reports no verdict, because a verdict
+ * about a tree this run knows is not the head is worth nothing, and it
+ * leaves the backup alone, because that file is the only copy of the
+ * pristine source the operator has.
+ *
  * The suite runs ASYNCHRONOUSLY on purpose: a harness that blocks the
  * event loop cannot answer a signal until it has finished, so a Ctrl-C
  * would be swallowed and the process would exit 0 — a cancelled CI step
@@ -197,37 +205,55 @@ function isKnownMutation(current, original) {
  * Called before the first row runs. A source that already equals the
  * backup needs no restore; a source that equals one of the table's
  * mutations is the harness's own residue and is restored; a source that
- * equals neither is a developer's edit and is left alone.
+ * equals neither is a developer's own edit on top of that residue and
+ * CANNOT be healed.
  *
- * @returns {boolean} whether a mutation was healed
+ * @returns {'none'|'healed'|'blocked'} `blocked` means the tree is not
+ *   known to be the head: the caller must stop before it measures
+ *   anything.
  */
 function healKilledRun() {
-  if (!existsSync(BACKUP_PATH)) return false;
+  if (!existsSync(BACKUP_PATH)) return 'none';
   let backup;
   try {
     backup = JSON.parse(readFileSync(BACKUP_PATH, 'utf8'));
   } catch {
-    clearBackup();
-    return false;
+    // A killed run may have died while writing the backup, so the tree
+    // may or may not be mutated and this run cannot prove it is not.
+    // Fail closed, and keep the file for inspection.
+    console.error(
+      `${SOURCE} may have been left mutated by a killed run, and the backup that run left behind at ${BACKUP_PATH} cannot be read. THIS RUN STOPPED BEFORE THE FIRST MUTATION: no verdict is reported, because the tree is not known to be the head. The source was NOT touched. Inspect that file, then delete it to continue.`,
+    );
+    return 'blocked';
   }
   const current = readFileSync(SOURCE_PATH, 'utf8');
   if (current === backup.original) {
     clearBackup();
-    return false;
+    return 'none';
   }
   if (!isKnownMutation(current, backup.original)) {
-    console.warn(
-      `${SOURCE} changed since a killed run left a backup behind; the source was NOT touched. The backup is at ${BACKUP_PATH}.`,
+    // The developer's own edit sits on top of the residue, so the heal
+    // will not restore — that would throw the edit away. It does not
+    // measure the tree either, and it does not overwrite the backup:
+    // that file is the only copy of the pristine source left.
+    console.error(
+      `${SOURCE} was left mutated by a killed run and has been edited since, so this run can neither heal it nor measure it. THIS RUN STOPPED BEFORE THE FIRST MUTATION: no verdict is reported, because the tree is not the head. The source was NOT touched. The pre-mutation copy of the source is at ${BACKUP_PATH} — diff it against the current file to recover your edit, then delete that file.`,
     );
-    return false;
+    return 'blocked';
   }
   writeFileSync(SOURCE_PATH, backup.original, 'utf8');
   clearBackup();
   console.log(`healed: a killed run left ${SOURCE} mutated; the source is restored.`);
-  return true;
+  return 'healed';
 }
 
-healKilledRun();
+if (healKilledRun() === 'blocked') {
+  // A run that knows its tree is not the head must not report a verdict
+  // about the head, and must not destroy its own recovery artefact: the
+  // first row's writeBackup() would overwrite the backup and the row's
+  // finally would delete it.
+  process.exit(1);
+}
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
@@ -251,6 +277,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 let survived = 0;
+let notApplied = 0;
 const rows = [];
 
 for (const mutation of MUTATIONS) {
@@ -258,10 +285,19 @@ for (const mutation of MUTATIONS) {
   const occurrences = original.split(mutation.from).length - 1;
   if (occurrences !== 1) {
     console.error(
-      `${mutation.id}: the edit occurs ${occurrences} times in ${SOURCE} — it must occur exactly once`,
+      `${mutation.id}: the edit occurs ${occurrences} times in ${SOURCE} — it must occur exactly once; this row was NOT APPLIED, so nothing was measured for it`,
     );
-    survived += 1;
-    rows.push({ id: mutation.id, defect: mutation.defect, caught: [], verdict: 'EDIT NOT UNIQUE' });
+    // A row that could not be applied is NOT a surviving mutation: the
+    // mutation was never in the tree, so no test was measured against
+    // it. It is not a measurement either, so the harness is not green.
+    notApplied += 1;
+    rows.push({
+      id: mutation.id,
+      defect: mutation.defect,
+      caught: [],
+      verdict: 'NOT APPLIED',
+      measured: false,
+    });
     continue;
   }
   // The mutated text is computed BEFORE the file is opened for writing.
@@ -279,6 +315,7 @@ for (const mutation of MUTATIONS) {
       defect: mutation.defect,
       caught,
       verdict,
+      measured: true,
       named: caught.includes(mutation.caughtBy),
     });
   } finally {
@@ -293,10 +330,25 @@ console.log('\nnon-vacuity: every mutation must be caught, and by the test that 
 for (const row of rows) {
   console.log(`${row.id}  ${row.verdict}`);
   console.log(`    defect : ${row.defect}`);
-  console.log(`    caught : ${row.caught.length > 0 ? row.caught.join(', ') : '(nothing — the mutation SURVIVED)'}`);
+  console.log(
+    `    caught : ${
+      row.caught.length > 0
+        ? row.caught.join(', ')
+        : row.measured
+          ? '(nothing — the mutation SURVIVED)'
+          : '(nothing — the row was NOT APPLIED, so no test was measured)'
+    }`,
+  );
   if (row.named === false) {
     console.log(`    WARNING: the test that names this defect (${MUTATIONS.find((m) => m.id === row.id)?.caughtBy}) did not fail`);
   }
 }
-console.log(`\n${MUTATIONS.length} mutations, ${survived} survived`);
-process.exit(survived === 0 ? 0 : 1);
+console.log(
+  `\n${MUTATIONS.length} mutations, ${survived} survived${
+    notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
+  }`,
+);
+// A row that was not applied is not a surviving mutation, but it is not a
+// measurement either: the pin was never exercised, so the harness is not
+// green. Both cases exit non-zero; the summary says which one happened.
+process.exit(survived === 0 && notApplied === 0 ? 0 : 1);
