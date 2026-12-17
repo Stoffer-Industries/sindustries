@@ -15,6 +15,11 @@
  * Usage:
  *   node infra/cloud/platform/tests/mutation-harness.mjs
  *
+ * It runs in CI: `.github/workflows/ci.yml`, job
+ * `infra-cloud-bootstrap-staging-tests`, step "Run the platform non-vacuity
+ * mutation harness". A pin enforced only when a human remembers to run
+ * the harness is a pin that decays (Quinn review 25).
+ *
  * Every mutation is applied to a COPY of the source's text and the
  * original is restored in a `finally`, so a crashed run cannot leave the
  * tree mutated.
@@ -62,6 +67,20 @@ const MUTATIONS = [
     from: '  if (cliPrefix) return resolve(options.cwd ?? process.cwd(), cliPrefix);',
     to: '  if (cliPrefix) return resolve(cliPrefix);',
     caughtBy: "resolves a RELATIVE prefix against the CHILD's directory",
+  },
+  {
+    id: 'M5',
+    defect: 'the --prefix=VALUE spelling is not read',
+    from: "      if (value !== '') return value;",
+    to: "      if (value !== '') return undefined; // MUTATED (M5): the --prefix=VALUE spelling is no longer read",
+    caughtBy: 'moves the project file for the --prefix=VALUE spelling too',
+  },
+  {
+    id: 'M6',
+    defect: "the ENVIRONMENT tier moves the project file",
+    from: '    projectNpmrcPath(options),',
+    to: "    projectNpmrcPath({ ...options, cliPrefix: options.cliPrefix ?? commandPrefix(options.command) ?? env?.npm_config_prefix ?? env?.NPM_CONFIG_PREFIX }),",
+    caughtBy: "does NOT move the project file for the ENVIRONMENT's prefix",
   },
 ];
 
