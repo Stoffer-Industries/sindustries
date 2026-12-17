@@ -47,6 +47,20 @@
  * leaves the backup alone, because that file is the only copy of the
  * pristine source the operator has.
  *
+ * A RUN THAT COULD NOT RUN ITS SUITE MEASURED NOTHING (Quinn review 29).
+ * A mutation whose replacement does not parse leaves the suite unable to
+ * load the module under mutation: node then reports ONE file-level
+ * failure whose "name" is the suite's PATH, not a test title. That entry
+ * is not a catch, and a summary that says "0 survived" over it is a
+ * verdict about a mutation that no test caught and no test could catch.
+ * Such a row is reported as SUITE DID NOT RUN, counted on its own, and it
+ * is not green.
+ *
+ * A FAILURE THAT WAS ALREADY FAILING IS NOT A CATCH (Quinn review 29).
+ * The suite is run ONCE, unmutated, as a CONTROL: a test that was already
+ * failing before the mutation cannot be evidence that the mutation was
+ * caught, so it is excluded from every row's catch list.
+ *
  * The suite runs ASYNCHRONOUSLY on purpose: a harness that blocks the
  * event loop cannot answer a signal until it has finished, so a Ctrl-C
  * would be swallowed and the process would exit 0 — a cancelled CI step
@@ -62,6 +76,11 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SOURCE = 'infra/cloud/platform/platform-services.mjs';
 const SUITE = 'infra/cloud/platform/tests/platform-supervisor.test.mjs';
+/**
+ * The suite's file name. It is what tells node's FILE-level failure (the
+ * suite could not be loaded, so no test ran) apart from a test title.
+ */
+const SUITE_FILE = SUITE.slice(SUITE.lastIndexOf('/') + 1);
 
 const SOURCE_PATH = join(REPO_ROOT, SOURCE);
 /**
@@ -126,12 +145,44 @@ const MUTATIONS = [
 ];
 
 /**
+ * Is the result on this line a TEST or a SUITE?
+ *
+ * node's TAP report prints a YAML block after every result, and that block
+ * says which it is. A SUITE is a container, not a test that caught
+ * anything, so it is not part of the evidence a row reports: a suite's
+ * name in a catch list reads like a test title and is not one.
+ *
+ * `null` when the report does not say — the entry is then KEPT, because a
+ * node version that omits the field must not silently empty the evidence.
+ *
+ * @param {string[]} lines  the report's lines
+ * @param {number} index  the line the result is on
+ * @returns {'test'|'suite'|null}
+ */
+function resultType(lines, index) {
+  for (let i = index + 1; i < lines.length && i < index + 12; i += 1) {
+    const line = lines[i].trim();
+    if (/^(ok|not ok) \d+ - /.test(line)) return null;
+    const type = /^type: '(test|suite)'$/.exec(line);
+    if (type) return type[1];
+  }
+  return null;
+}
+
+/**
  * Run the suite and the names of the tests that failed.
  *
  * Asynchronous on purpose: a blocked event loop cannot answer a signal.
  *
+ * The TAP report says more than which tests failed: it says whether the
+ * suite FILE could be loaded at all. When the module under mutation does
+ * not parse, node reports ONE file-level failure whose "name" is the
+ * suite's PATH rather than a test title, and no test ran. That entry is
+ * not a catch, so it is separated out here instead of being pushed into
+ * the failed list (Quinn review 29).
+ *
  * @param {string} cwd  the repository root
- * @returns {Promise<{failed: string[], status: number}>}
+ * @returns {Promise<{failed: string[], okCount: number, fileFailure: string|null, status: number}>}
  */
 function runSuite(cwd) {
   return new Promise((settle) => {
@@ -147,11 +198,30 @@ function runSuite(cwd) {
     child.stderr.on('data', (chunk) => { output += chunk; });
     child.on('close', (code) => {
       const failed = [];
-      for (const line of output.split('\n')) {
-        const match = /^not ok \d+ - (.+)$/.exec(line.trim());
-        if (match) failed.push(match[1].trim());
+      let fileFailure = null;
+      let okCount = 0;
+      const lines = output.split('\n');
+      for (let index = 0; index < lines.length; index += 1) {
+        const trimmed = lines[index].trim();
+        const notOk = /^not ok \d+ - (.+)$/.exec(trimmed);
+        const ok = /^ok \d+ - (.+)$/.exec(trimmed);
+        if (!notOk && !ok) continue;
+        const name = (notOk ?? ok)[1].trim();
+        if (notOk && name.endsWith(SUITE_FILE)) {
+          // node's file-level failure: the "name" is the suite's PATH.
+          fileFailure = name;
+          continue;
+        }
+        // A SUITE is a container: its name in a catch list reads like a
+        // test title and is not one, so it is not evidence.
+        if (resultType(lines, index) === 'suite') continue;
+        if (ok) {
+          okCount += 1;
+          continue;
+        }
+        failed.push(name);
       }
-      settle({ failed, status: code ?? 1 });
+      settle({ failed, okCount, fileFailure, status: code ?? 1 });
     });
     running = child;
   });
@@ -283,9 +353,31 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
+// The CONTROL RUN: the suite, unmutated, once. A test that was already
+// failing before any mutation cannot be evidence that the mutation was
+// caught, so it is excluded from every row's catch list. Without this
+// control, every `not ok` line in a mutated run is attributed to the
+// mutation, including one that was there before it (Quinn review 29).
+const control = await runSuite(REPO_ROOT);
+if (control.fileFailure !== null || control.okCount + control.failed.length === 0) {
+  // The suite does not run on this tree at all, so no mutation can be
+  // measured. Fail closed before the first row, and leave the tree alone.
+  console.error(
+    `the suite ${SUITE} does not run on this tree (${control.fileFailure ?? 'no test reported a result'}), so no mutation can be measured. THIS RUN STOPPED BEFORE THE FIRST MUTATION: no verdict is reported. The source was NOT touched.`,
+  );
+  process.exit(1);
+}
+const alreadyFailing = new Set(control.failed);
+if (alreadyFailing.size > 0) {
+  console.log(
+    `control: ${alreadyFailing.size} test(s) were already failing before any mutation, so a failure in this set is not a catch: ${[...alreadyFailing].join(', ')}`,
+  );
+}
+
 let survived = 0;
 let notAttributed = 0;
 let notApplied = 0;
+let notMeasured = 0;
 const rows = [];
 
 for (const mutation of MUTATIONS) {
@@ -305,6 +397,7 @@ for (const mutation of MUTATIONS) {
       caught: [],
       verdict: 'NOT APPLIED',
       measured: false,
+      applied: false,
     });
     continue;
   }
@@ -314,8 +407,27 @@ for (const mutation of MUTATIONS) {
   writeBackup(original);
   try {
     writeFileSync(SOURCE_PATH, mutated, 'utf8');
-    const { failed } = await runSuite(REPO_ROOT);
-    const caught = failed;
+    const { failed, okCount, fileFailure } = await runSuite(REPO_ROOT);
+    if (fileFailure !== null || okCount + failed.length === 0) {
+      // NO TEST RAN. The suite could not load the module under mutation,
+      // so this run measured nothing about the pin: it is not a catch, not
+      // a survival, and not a measurement. The row is not green.
+      notMeasured += 1;
+      rows.push({
+        id: mutation.id,
+        defect: mutation.defect,
+        caught: [],
+        verdict: 'SUITE DID NOT RUN',
+        measured: false,
+        applied: true,
+        fileFailure,
+      });
+      continue;
+    }
+    // A failure that was ALREADY failing before the mutation is not a
+    // catch: the mutation did not cause it, so it cannot be evidence
+    // that this defect was caught.
+    const caught = failed.filter((name) => !alreadyFailing.has(name));
     const named = caught.includes(mutation.caughtBy);
     // A catch by a test that does not NAME this defect proves nothing
     // about the pin the table names: the table's claim is that THIS test
@@ -329,6 +441,7 @@ for (const mutation of MUTATIONS) {
       caught,
       verdict: caught.length === 0 ? 'SURVIVED' : named ? 'CAUGHT' : 'CAUGHT BY ANOTHER TEST',
       measured: true,
+      applied: true,
       named,
     });
   } finally {
@@ -347,11 +460,20 @@ for (const row of rows) {
     `    caught : ${
       row.caught.length > 0
         ? row.caught.join(', ')
-        : row.measured
-          ? '(nothing — the mutation SURVIVED)'
-          : '(nothing — the row was NOT APPLIED, so no test was measured)'
+        : row.verdict === 'SUITE DID NOT RUN'
+          ? '(nothing — the suite could not run, so no test was measured)'
+          : row.measured
+            ? '(nothing — the mutation SURVIVED)'
+            : '(nothing — the row was NOT APPLIED, so no test was measured)'
     }`,
   );
+  if (row.verdict === 'SUITE DID NOT RUN') {
+    // No test ran, so there is nothing to catch and nothing to survive:
+    // the row is not green, and the summary counts it on its own.
+    console.log(
+      `    the suite could not run under this mutation (node reported: ${row.fileFailure}) — no test was measured, so this pin was NOT exercised`,
+    );
+  }
   if (row.named === false) {
     // Not a warning any more: this row is not green, and the exit code
     // says so. The sentence names the pin that was NOT exercised.
@@ -360,21 +482,32 @@ for (const row of rows) {
     );
   }
 }
-const applied = rows.filter((row) => row.measured).length;
+const applied = rows.filter((row) => row.applied).length;
+const measured = rows.filter((row) => row.measured).length;
 const unattributed = rows.filter((row) => row.measured && row.named === false).map((row) => row.id);
+const unmeasured = rows.filter((row) => row.verdict === 'SUITE DID NOT RUN').map((row) => row.id);
 console.log(
-  `\n${applied} of ${MUTATIONS.length} mutations applied, ${survived} survived${
+  `\n${applied} of ${MUTATIONS.length} mutations applied${
+    measured === applied ? '' : `, ${measured} measured`
+  }, ${survived} survived${
     unattributed.length > 0
       ? `, ${unattributed.length} not attributed (${unattributed.join(', ')}: the test that names the defect did not fail)`
+      : ''
+  }${
+    unmeasured.length > 0
+      ? `, ${unmeasured.length} not measured (${unmeasured.join(', ')}: the suite could not run, so no test was measured)`
       : ''
   }${
     notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
   }`,
 );
-// Three ways this harness is not green, and the summary says which one
+// Four ways this harness is not green, and the summary says which one
 // happened: a mutation SURVIVED, a row was NOT APPLIED (the pin was
-// never exercised), or a catch could not be ATTRIBUTED to the test that
+// never exercised), a catch could not be ATTRIBUTED to the test that
 // names the defect (the pin was not exercised either — some OTHER test
-// caught the mutation). An unmeasured or unattributed pin is not a green
-// harness.
-process.exit(survived === 0 && notAttributed === 0 && notApplied === 0 ? 0 : 1);
+// caught the mutation), or the suite could not RUN under a mutation (so
+// no test was measured at all). An unmeasured or unattributed pin is not a
+// green harness.
+process.exit(
+  survived === 0 && notAttributed === 0 && notApplied === 0 && notMeasured === 0 ? 0 : 1,
+);
