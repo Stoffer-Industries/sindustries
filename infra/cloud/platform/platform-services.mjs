@@ -422,6 +422,53 @@ export function commandWorkspaces(command) {
 }
 
 /**
+ * The prefix npm's COMMAND LINE names, if any.
+ *
+ * npm's `--prefix` is the top tier of npm's config precedence -- above
+ * the environment, the project's `.npmrc` and the user's. Measured on npm
+ * 11.20.0: `npm --prefix <dir> config get prefix` answered `<dir>`, and
+ * `npm config get globalconfig` answered `<dir>/etc/npmrc`; with the
+ * environment, the project's `.npmrc` and the user's `.npmrc` each naming
+ * a prefix of their own, the FLAG's prefix still won, every time.
+ *
+ * The flag has two spellings -- the value as the next element
+ * (`--prefix <dir>`) or inside the flag (`--prefix=<dir>`) -- and both are
+ * read, the same way `commandWorkspaces` reads both spellings of npm's
+ * workspace flag.
+ *
+ * The scan stops at `--`, which ends npm's own flags: everything after it
+ * belongs to the script, not to npm.
+ *
+ * A `--prefix` with no value (the next element is another flag) names no
+ * prefix: npm's own argument parser refuses it, so the derivation falls
+ * through to the next tier rather than reading a flag as a path.
+ *
+ * @param {unknown} command  a child's argv array
+ * @returns {string|null} the prefix the command line names, or null
+ */
+export function commandPrefix(command) {
+  if (!Array.isArray(command)) return null;
+  for (let index = 0; index < command.length; index += 1) {
+    const arg = command[index];
+    if (typeof arg !== 'string') continue;
+    // `--` ends npm's flags; everything after it is the script's argv.
+    if (arg === '--') break;
+    if (arg === '--prefix') {
+      const value = command[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('-')) {
+        return value;
+      }
+      continue;
+    }
+    if (arg.startsWith('--prefix=')) {
+      const value = arg.slice('--prefix='.length);
+      if (value !== '') return value;
+    }
+  }
+  return null;
+}
+
+/**
  * The repository root, derived from this file's own location.
  *
  * The platform image copies the workspace trees it needs -- including
@@ -680,7 +727,7 @@ export function childWorkspaceSelection(child, parentEnv = {}, options = {}) {
   const fromEnv = environmentWorkspaces(childEnv);
   if (fromEnv.length > 0) return { defined: true, selectors: fromEnv };
   const state = npmrcWorkspaceState(
-    options.npmrcPaths ?? defaultNpmrcPaths(childEnv),
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, { command: child?.command }),
   );
   return {
     defined: state.defined,
@@ -823,7 +870,7 @@ export function childSelectsEveryWorkspace(child, parentEnv = {}, options = {}) 
   const fromEnv = environmentEveryWorkspaceValue(childEnv);
   if (fromEnv !== undefined) return fromEnv;
   return npmrcSelectsEveryWorkspace(
-    options.npmrcPaths ?? defaultNpmrcPaths(childEnv),
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, { command: child?.command }),
   );
 }
 
@@ -1100,18 +1147,26 @@ function projectNpmrcPath(options = {}) {
  * npm's prefix, in npm's own order of precedence -- measured on npm
  * 11.20.0, and read out of npm's own config loader:
  *
- *   1. the ENVIRONMENT -- `npm_config_prefix` / `NPM_CONFIG_PREFIX`;
- *   2. the PROJECT `.npmrc` -- npm reads it after the environment and
+ *   1. the COMMAND LINE -- `--prefix <dir>` / `--prefix=<dir>`. npm
+ *      ranks it ABOVE every file tier: measured, with the environment,
+ *      the project's `.npmrc` and the user's `.npmrc` each naming a
+ *      prefix of their own, the flag's prefix won every time. It is not
+ *      a missing branch but a missing INPUT -- the derivation already
+ *      reads the child's argv for the workspace selectors, and the flag
+ *      moves npm's global file the same way a prefix in a file does
+ *      (Quinn review 23, finding 2);
+ *   2. the ENVIRONMENT -- `npm_config_prefix` / `NPM_CONFIG_PREFIX`;
+ *   3. the PROJECT `.npmrc` -- npm reads it after the environment and
  *      BEFORE the user's (measured: with the environment naming one
  *      prefix and the project's `.npmrc` naming another, the
  *      environment's prefix won);
- *   3. the USER `.npmrc` -- `$HOME/.npmrc` (measured: `npm config get
+ *   4. the USER `.npmrc` -- `$HOME/.npmrc` (measured: `npm config get
  *      prefix` answered the prefix this file names, and `npm config get
  *      globalconfig` answered `<that prefix>/etc/npmrc`, so a prefix here
  *      MOVES the global file);
- *   4. npm's BUILTIN config file, which is where a node installation names
+ *   5. npm's BUILTIN config file, which is where a node installation names
  *      its prefix (measured: `prefix = /opt/homebrew` on this host);
- *   5. otherwise the prefix the node installation lives in -- the
+ *   6. otherwise the prefix the node installation lives in -- the
  *      executable's directory's parent, which is what npm falls back to
  *      when nothing names a prefix.
  *
@@ -1123,10 +1178,13 @@ function projectNpmrcPath(options = {}) {
  * @param {object} [env]     the environment npm would see (the CHILD's
  *   effective environment, not the supervisor's)
  * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
- *   path, execPath }`
+ *   path, execPath, command, cliPrefix }` -- `command` is the child's
+ *   argv, read for `--prefix`; `cliPrefix` pins that tier explicitly
  * @returns {string} the prefix
  */
 export function npmGlobalPrefix(env = process.env, options = {}) {
+  const cliPrefix = options.cliPrefix ?? commandPrefix(options.command);
+  if (cliPrefix) return resolve(cliPrefix);
   const named = env?.npm_config_prefix ?? env?.NPM_CONFIG_PREFIX;
   if (named) return resolve(named);
   const projectPrefix = npmrcEntries(projectNpmrcPath(options)).get('prefix');
@@ -1168,6 +1226,12 @@ export function npmGlobalPrefix(env = process.env, options = {}) {
  * `<user prefix>/etc/npmrc` when the user's `.npmrc` named a prefix), so
  * the global file in the chain is the one npm reads (Quinn review 22).
  *
+ * The prefix is resolved from the CHILD's COMMAND LINE as well -- npm
+ * ranks `--prefix` above every file tier (measured: the flag's prefix won
+ * over the environment's, the project's and the user's), and a prefix
+ * there MOVES the global file exactly as a prefix in a file does (Quinn
+ * review 23, finding 2).
+ *
  * The prefix is resolved from the CHILD's effective environment, not the
  * supervisor's: the chain is built from the environment the child is
  * spawned with, so the supervisor's own environment cannot decide it
@@ -1179,7 +1243,7 @@ export function npmGlobalPrefix(env = process.env, options = {}) {
  *
  * @param {object} [env]     the environment npm would see (the CHILD's)
  * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
- *   path, execPath }`
+ *   path, execPath, command, cliPrefix }`
  * @returns {string[]} the chain, nearest first
  */
 export function defaultNpmrcPaths(env = process.env, options = {}) {
