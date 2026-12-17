@@ -199,11 +199,32 @@ export const CHILDREN = [
       REDIS_URL: 'PLATFORM_CONTENT_SCHEDULER_API_REDIS_URL',
       CONTENT_SCHEDULER_REDIS_URL: 'PLATFORM_CONTENT_SCHEDULER_API_CONTENT_SCHEDULER_REDIS_URL',
       CORS_ALLOWED_ORIGINS: 'PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS',
+      // Browser authentication (task 7f3ba2e1). The scheduler reuses the
+      // Clerk material ALREADY provisioned for tasks-api: these are the
+      // SAME app-level secrets, read by a second child. The value is
+      // stored once — there is no new GitHub Environment source, no new
+      // Fly app secret, and no second copy of the key.
+      //
+      // The AUTHORIZED PARTIES are not mapped here: they are this child's
+      // own CORS allow-list (CORS_ALLOWED_ORIGINS above), which the
+      // environment manifest derives from the Mission Control origin. The
+      // browser-origin contract and the token `azp` contract are then the
+      // same list by construction, and this service's boundary stays as
+      // narrow as its own CORS list instead of inheriting the Tasks app's
+      // wider one.
+      CLERK_SECRET_KEY: 'PLATFORM_TASKS_API_CLERK_SECRET_KEY',
+      CLERK_ISSUER: 'PLATFORM_TASKS_API_CLERK_ISSUER',
+      CLERK_AUTHORIZED_USERS: 'PLATFORM_TASKS_API_CLERK_AUTHORIZED_USERS',
     },
     requiredSources: [
       'PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL',
       'PLATFORM_CONTENT_SCHEDULER_API_CORS_ALLOWED_ORIGINS',
       'PLATFORM_CONTENT_SCHEDULER_API_REDIS_URL',
+      // Without these, the browser surface cannot verify a session token
+      // and every browser request 401s instead of the deployment failing.
+      'PLATFORM_TASKS_API_CLERK_SECRET_KEY',
+      'PLATFORM_TASKS_API_CLERK_ISSUER',
+      'PLATFORM_TASKS_API_CLERK_AUTHORIZED_USERS',
     ],
   },
   {

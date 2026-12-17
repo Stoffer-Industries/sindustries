@@ -25,21 +25,20 @@ const BROWSER_ORIGIN = 'https://mission-control.example.test';
 const ORIGINAL_CREDENTIALS =
   process.env.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS;
 const ORIGINAL_JWT_KEY = process.env.CLERK_JWT_KEY;
-const ORIGINAL_ISSUER = process.env.CONTENT_SCHEDULER_API_CLERK_ISSUER;
-const ORIGINAL_PARTIES =
-  process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES;
-const ORIGINAL_USERS = process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS;
+const ORIGINAL_ISSUER = process.env.CLERK_ISSUER;
+const ORIGINAL_USERS = process.env.CLERK_AUTHORIZED_USERS;
 const ORIGINAL_ORIGINS = process.env.CORS_ALLOWED_ORIGINS;
 
 process.env.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS = JSON.stringify([
   { token: SERVICE_TOKEN, actor: 'SchedulerServiceActor', approvalTypes: [] }
 ]);
 process.env.CLERK_JWT_KEY = 'test-public-key';
-process.env.CONTENT_SCHEDULER_API_CLERK_ISSUER = 'https://clerk.example.test';
-process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES = BROWSER_ORIGIN;
-process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS = JSON.stringify([
+process.env.CLERK_ISSUER = 'https://clerk.example.test';
+process.env.CLERK_AUTHORIZED_USERS = JSON.stringify([
   { clerkUserId: 'user_tom', actor: 'Tom' }
 ]);
+// The CORS allow-list IS the authorized-parties list: one value, one
+// browser boundary.
 process.env.CORS_ALLOWED_ORIGINS = BROWSER_ORIGIN;
 
 const prismaMock: any = {
@@ -77,9 +76,8 @@ describe('browser CORS allowed headers', () => {
     };
     restore('CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS', ORIGINAL_CREDENTIALS);
     restore('CLERK_JWT_KEY', ORIGINAL_JWT_KEY);
-    restore('CONTENT_SCHEDULER_API_CLERK_ISSUER', ORIGINAL_ISSUER);
-    restore('CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES', ORIGINAL_PARTIES);
-    restore('CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS', ORIGINAL_USERS);
+    restore('CLERK_ISSUER', ORIGINAL_ISSUER);
+    restore('CLERK_AUTHORIZED_USERS', ORIGINAL_USERS);
     restore('CORS_ALLOWED_ORIGINS', ORIGINAL_ORIGINS);
   });
 

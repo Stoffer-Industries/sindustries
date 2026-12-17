@@ -265,7 +265,7 @@ specimen mount.
 | Content Scheduler background poll cadence | Vitest: `tabs/useContentScheduler.test.jsx` covers the 30s cadence (and the absence of a poll at the old 10s point), no interval work while the tab is hidden, an immediate refresh when the tab becomes visible again, and an immediate refresh on `window.focus` |
 | Content Scheduler authorization states | Vitest: `tabs/useContentScheduler.test.jsx` covers the principal probe running BEFORE the data load, the not-authorized state on a 403 (no data loaded), stale data cleared when a later poll is refused, and the fail-closed error state when the token cannot be obtained; `contentSchedulerApi.test.js` covers the browser manual-publish route, the principal probe request, the preserved 401/403 error envelopes, and the no-fetch-on-token-failure rule |
 | Content Scheduler signed-out / forbidden / authorised flows | Vitest: `tabs/useContentScheduler.test.jsx` and `tabs/ContentSchedulerTab.test.jsx` cover the three flows end to end in the shell — signed-out (no request is made and no calendar mounts), forbidden (`403` → **Not authorized**, no data loaded), and authorised (`200` → the queue and today-status load and the tab renders). API side: `services/content-scheduler-api/test/clerkGate.test.ts` and `test/authPrincipal.test.ts` cover the matching `401`/`403`/`200` answers before Prisma. |
-| Content Scheduler deployed staging cross-origin matrix | **Not yet covered.** AC4 requires evidence against a **deployed staging** API and Mission Control — signed-out, allowed, forbidden, one reversible mutation, one sign-in, and no second prompt — plus the six `*_CONTENT_SCHEDULER_API_CLERK_*` environment sources. Localhost-only evidence cannot satisfy it; the Playwright suite for Pulse is deferred, so this evidence is recorded manually in Chromium and WebKit. Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` |
+| Content Scheduler deployed staging smoke | **Not yet covered.** AC4 requires evidence against a **deployed staging** API and Mission Control — one browser-minted session token answering `200`, one valid-but-not-allow-listed token answering `403`, one sign-in, and no second prompt. Localhost-only evidence cannot satisfy it; the Playwright suite for Pulse is deferred, so this evidence is recorded manually in Chromium and WebKit. Design: `docs/specs/content-scheduler-clerk-auth-tech-design.md` |
 
 ## Data Sources
 
@@ -342,12 +342,13 @@ specimen mount.
 ## Open Items
 
 - E2e Playwright suite (spec-driven, deferred).
-- **Content Scheduler deployed staging matrix** (task `7f3ba2e1`, PR #1241):
-  the cross-origin bearer matrix against a deployed staging API and Mission
-  Control — signed-out, allowed, forbidden, one reversible mutation, one
-  sign-in, and no second prompt — is still outstanding. It is blocked on the
-  six `STAGING_/PRODUCTION_CONTENT_SCHEDULER_API_CLERK_*` environment
-  sources existing. Until that evidence exists no acceptance criterion is
+- **Content Scheduler deployed staging smoke** (task `7f3ba2e1`, PR #1241):
+  the cross-origin bearer smoke against a deployed staging API and Mission
+  Control — one browser-minted session token answering `200`, one
+  valid-but-not-allow-listed token answering `403`, one sign-in, and no
+  second prompt — is still outstanding. It needs no new environment
+  sources: the Clerk material already provisioned for tasks-api is what the
+  scheduler reads. Until that evidence exists no acceptance criterion is
   ticked and the delivery PR stays a draft.
 - Promote the inline tab icons into a Design System `Icon` primitive so
   other shells can stop inlining SVGs.

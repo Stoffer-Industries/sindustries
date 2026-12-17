@@ -28,10 +28,10 @@ const OTHER_ACTOR = 'OtherConfiguredActor';
 const ORIGINAL_CREDENTIALS =
   process.env.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS;
 const ORIGINAL_JWT_KEY = process.env.CLERK_JWT_KEY;
-const ORIGINAL_ISSUER = process.env.CONTENT_SCHEDULER_API_CLERK_ISSUER;
+const ORIGINAL_ISSUER = process.env.CLERK_ISSUER;
 const ORIGINAL_PARTIES =
-  process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES;
-const ORIGINAL_USERS = process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS;
+  process.env.CORS_ALLOWED_ORIGINS;
+const ORIGINAL_USERS = process.env.CLERK_AUTHORIZED_USERS;
 
 // Two credentials are configured so the "no other actor leaks" assertion
 // has something to assert against: the caller is PrincipalProbeActor and
@@ -41,10 +41,10 @@ process.env.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS = JSON.stringify(
   { token: OTHER_TOKEN, actor: OTHER_ACTOR, approvalTypes: ['tech_design'] }
 ]);
 process.env.CLERK_JWT_KEY = 'test-public-key';
-process.env.CONTENT_SCHEDULER_API_CLERK_ISSUER = 'https://clerk.example.test';
-process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES =
+process.env.CLERK_ISSUER = 'https://clerk.example.test';
+process.env.CORS_ALLOWED_ORIGINS =
   'https://mission-control.example.test';
-process.env.CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS = JSON.stringify([
+process.env.CLERK_AUTHORIZED_USERS = JSON.stringify([
   { clerkUserId: 'user_tom', actor: 'Tom' }
 ]);
 
@@ -84,9 +84,9 @@ describe('GET /api/v1/auth/principal', () => {
     };
     restore('CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS', ORIGINAL_CREDENTIALS);
     restore('CLERK_JWT_KEY', ORIGINAL_JWT_KEY);
-    restore('CONTENT_SCHEDULER_API_CLERK_ISSUER', ORIGINAL_ISSUER);
-    restore('CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES', ORIGINAL_PARTIES);
-    restore('CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS', ORIGINAL_USERS);
+    restore('CLERK_ISSUER', ORIGINAL_ISSUER);
+    restore('CORS_ALLOWED_ORIGINS', ORIGINAL_PARTIES);
+    restore('CLERK_AUTHORIZED_USERS', ORIGINAL_USERS);
   });
 
   it('returns 200 with the caller actor and kind for a valid service credential', async () => {
