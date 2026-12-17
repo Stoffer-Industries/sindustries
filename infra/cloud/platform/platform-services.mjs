@@ -469,6 +469,33 @@ export function commandPrefix(command) {
 }
 
 /**
+ * The directory npm would RUN IN for a child of the platform.
+ *
+ * npm resolves a RELATIVE `--prefix` against the directory it runs in
+ * (measured on npm 11.20.0: `npm --prefix sub config get prefix` answered
+ * `<child cwd>/sub`, not the supervisor's own directory), and the children
+ * are spawned with `cwd: env.PLATFORM_APP_DIR ?? process.cwd()` -- the
+ * supervisor's working directory only when the app directory is unset. The
+ * derivation therefore has to resolve the command line's prefix against the
+ * CHILD's directory: the two differ whenever `PLATFORM_APP_DIR` is set,
+ * and a prefix resolved against the wrong directory names files that do
+ * not exist.
+ *
+ * The app directory lives in the APP-level environment, and the child's own
+ * environment does not carry it -- `buildChildEnv` drops every `PLATFORM_*`
+ * variable. So the directory is taken from the environment the child
+ * inherits, not from the child's.
+ *
+ * @param {object} [parentEnv]  the app-level environment the child inherits
+ * @param {object} [options]    `{ cwd }` -- an explicit directory, so the
+ *   rule can be pinned by a test instead of by the machine it runs on
+ * @returns {string} the directory npm would run in
+ */
+export function npmChildCwd(parentEnv = {}, options = {}) {
+  return options.cwd ?? parentEnv?.PLATFORM_APP_DIR ?? process.cwd();
+}
+
+/**
  * The repository root, derived from this file's own location.
  *
  * The platform image copies the workspace trees it needs -- including
@@ -727,7 +754,10 @@ export function childWorkspaceSelection(child, parentEnv = {}, options = {}) {
   const fromEnv = environmentWorkspaces(childEnv);
   if (fromEnv.length > 0) return { defined: true, selectors: fromEnv };
   const state = npmrcWorkspaceState(
-    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, { command: child?.command }),
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, {
+      command: child?.command,
+      cwd: npmChildCwd(parentEnv, options),
+    }),
   );
   return {
     defined: state.defined,
@@ -870,7 +900,10 @@ export function childSelectsEveryWorkspace(child, parentEnv = {}, options = {}) 
   const fromEnv = environmentEveryWorkspaceValue(childEnv);
   if (fromEnv !== undefined) return fromEnv;
   return npmrcSelectsEveryWorkspace(
-    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, { command: child?.command }),
+    options.npmrcPaths ?? defaultNpmrcPaths(childEnv, {
+      command: child?.command,
+      cwd: npmChildCwd(parentEnv, options),
+    }),
   );
 }
 
@@ -1132,6 +1165,22 @@ function userNpmrcPath(env = process.env, options = {}) {
  * @returns {string} the path
  */
 function projectNpmrcPath(options = {}) {
+  // npm reads the PROJECT config file from `<local prefix>/.npmrc`, and the
+  // local prefix is moved by ONE tier only: the COMMAND LINE's `--prefix`.
+  // npm's own loader: `const cliPrefix = this.#get('prefix', 'cli')` --
+  // the CLI tier, and nothing else. The environment's `npm_config_prefix`
+  // names the GLOBAL file's prefix and leaves the project file alone
+  // (measured on npm 11.20.0: with `<dir>/.npmrc` holding `fund=false`,
+  // `npm --prefix <dir> config get fund` answered `false` while
+  // `npm_config_prefix=<dir> npm config get fund` answered `true`).
+  //
+  // So the project's file follows the command line's prefix, the same way
+  // the global file follows it (Quinn review 24, finding 1). A chain that
+  // keeps naming the repository's own project file reads a file npm does
+  // not, and a child the project file runs in every workspace is read as
+  // one that runs nowhere.
+  const cliPrefix = options.cliPrefix ?? commandPrefix(options.command);
+  if (cliPrefix) return resolve(options.cwd ?? process.cwd(), cliPrefix, '.npmrc');
   return options.projectNpmrcPath ?? resolve(REPO_ROOT, '.npmrc');
 }
 
@@ -1178,13 +1227,17 @@ function projectNpmrcPath(options = {}) {
  * @param {object} [env]     the environment npm would see (the CHILD's
  *   effective environment, not the supervisor's)
  * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
- *   path, execPath, command, cliPrefix }` -- `command` is the child's
- *   argv, read for `--prefix`; `cliPrefix` pins that tier explicitly
+ *   path, execPath, command, cliPrefix, cwd }` -- `command` is the child's
+ *   argv, read for `--prefix`; `cliPrefix` pins that tier explicitly;
+ *   `cwd` is the directory npm would run in, which a RELATIVE prefix is
+ *   resolved against
  * @returns {string} the prefix
  */
 export function npmGlobalPrefix(env = process.env, options = {}) {
   const cliPrefix = options.cliPrefix ?? commandPrefix(options.command);
-  if (cliPrefix) return resolve(cliPrefix);
+  // A RELATIVE prefix is resolved against the directory npm would run in
+  // -- the CHILD's, not the supervisor's (Quinn review 24, observation 2).
+  if (cliPrefix) return resolve(options.cwd ?? process.cwd(), cliPrefix);
   const named = env?.npm_config_prefix ?? env?.NPM_CONFIG_PREFIX;
   if (named) return resolve(named);
   const projectPrefix = npmrcEntries(projectNpmrcPath(options)).get('prefix');
@@ -1237,13 +1290,21 @@ export function npmGlobalPrefix(env = process.env, options = {}) {
  * spawned with, so the supervisor's own environment cannot decide it
  * (Quinn review 21).
  *
+ * The PROJECT file follows the prefix the COMMAND LINE names, because npm
+ * reads the project's config file from the LOCAL prefix and the local
+ * prefix is moved by the command line's `--prefix` and by nothing else
+ * (measured: `npm --prefix <dir> config get fund` answered the value in
+ * `<dir>/.npmrc`; the environment's `npm_config_prefix` did not move it).
+ * The prefix is resolved against the directory the CHILD runs in, so a
+ * relative `--prefix` names the same files npm names (Quinn review 24).
+ *
  * npm's own builtin npmrc is not in the chain: it is npm's shipped file,
  * not the project's, and it names no `workspace` (measured: the only key
  * in it is `prefix`). It IS read, for the prefix it names.
  *
  * @param {object} [env]     the environment npm would see (the CHILD's)
  * @param {object} [options] `{ home, projectNpmrcPath, builtinConfigPath,
- *   path, execPath, command, cliPrefix }`
+ *   path, execPath, command, cliPrefix, cwd }`
  * @returns {string[]} the chain, nearest first
  */
 export function defaultNpmrcPaths(env = process.env, options = {}) {

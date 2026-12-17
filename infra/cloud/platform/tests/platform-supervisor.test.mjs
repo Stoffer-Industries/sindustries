@@ -42,6 +42,7 @@ import {
   childWorkspaceSelectors,
   childrenRunningInWorkspace,
   commandPrefix,
+  npmChildCwd,
   commandSelectsEveryWorkspace,
   commandWorkspaces,
   defaultNpmrcPaths,
@@ -2087,6 +2088,131 @@ describe('the prefix the COMMAND LINE names', () => {
       chain.includes(join(prefix, 'etc', 'npmrc')),
       true,
       'the chain names the global file npm reads',
+    );
+
+    // And the child npm runs in every workspace is covered in every
+    // workspace.
+    assert.equal(childRunsInEveryWorkspace(child, {}), true);
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [child],
+    );
+  });
+});
+
+describe('the prefix the COMMAND LINE names moves the PROJECT file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-cli-project-'));
+
+  function homeWith(name, content) {
+    const home = join(dir, name);
+    mkdirSync(home, { recursive: true });
+    if (content !== null) {
+      writeFileSync(join(home, '.npmrc'), content, 'utf8');
+    }
+    return home;
+  }
+
+  it('MOVES the project file to the prefix the command line names', () => {
+    // npm reads the PROJECT config file from `<local prefix>/.npmrc`, and
+    // the local prefix is the one the COMMAND LINE names -- npm's own
+    // loader: `const cliPrefix = this.#get('prefix', 'cli')`. Measured on
+    // npm 11.20.0: with `<dir>/.npmrc` holding `fund=false`,
+    // `npm --prefix <dir> config get fund` answered `false` while the
+    // control answered `true`.
+    const home = homeWith('home-cli-project', null);
+    const prefix = join(dir, 'cli-project');
+    mkdirSync(prefix, { recursive: true });
+    const paths = defaultNpmrcPaths(
+      { HOME: home },
+      { home, command: ['npm', 'run', 'start', '--prefix', prefix] },
+    );
+    assert.equal(paths[0], join(prefix, '.npmrc'));
+  });
+
+  it('moves the project file for the --prefix=VALUE spelling too', () => {
+    const home = homeWith('home-cli-project-equals', null);
+    const prefix = join(dir, 'cli-project-equals');
+    mkdirSync(prefix, { recursive: true });
+    const paths = defaultNpmrcPaths(
+      { HOME: home },
+      { home, command: ['npm', 'run', 'start', `--prefix=${prefix}`] },
+    );
+    assert.equal(paths[0], join(prefix, '.npmrc'));
+  });
+
+  it('does NOT move the project file for the ENVIRONMENT\'s prefix', () => {
+    // npm's local prefix reads the CLI tier ONLY. The environment's
+    // `npm_config_prefix` names the GLOBAL file's prefix and leaves the
+    // project file alone -- measured: with `<dir>/.npmrc` holding
+    // `fund=false`, `npm_config_prefix=<dir> npm config get fund`
+    // answered `true`, the control's answer.
+    const home = homeWith('home-cli-project-env', null);
+    const prefix = join(dir, 'env-project');
+    mkdirSync(prefix, { recursive: true });
+    writeFileSync(join(prefix, '.npmrc'), 'fund=false\n', 'utf8');
+    const paths = defaultNpmrcPaths(
+      { HOME: home, npm_config_prefix: prefix },
+      { home },
+    );
+    assert.equal(
+      paths.includes(join(prefix, '.npmrc')),
+      false,
+      'the environment tier does not move the project file npm reads',
+    );
+  });
+
+  it('resolves a RELATIVE prefix against the CHILD\'s directory', () => {
+    // npm resolves a relative `--prefix` against the directory it runs in
+    // -- measured: `npm --prefix sub config get prefix` answered
+    // `<child cwd>/sub` -- and the children are spawned with
+    // `cwd: env.PLATFORM_APP_DIR ?? process.cwd()`. Resolving against the
+    // supervisor's own directory names files that do not exist.
+    const home = homeWith('home-cli-relative', null);
+    const appDir = join(dir, 'app-dir');
+    mkdirSync(join(appDir, 'sub'), { recursive: true });
+    const paths = defaultNpmrcPaths(
+      { HOME: home },
+      { home, command: ['npm', 'run', 'start', '--prefix', 'sub'], cwd: appDir },
+    );
+    assert.equal(paths[0], join(appDir, 'sub', '.npmrc'));
+    assert.equal(paths[2], join(appDir, 'sub', 'etc', 'npmrc'));
+  });
+
+  it('takes the child\'s directory from the APP environment', () => {
+    assert.equal(npmChildCwd({ PLATFORM_APP_DIR: '/opt/app-dir' }), '/opt/app-dir');
+    assert.equal(npmChildCwd({}, { cwd: '/opt/pinned' }), '/opt/pinned');
+    assert.equal(
+      npmChildCwd({ PLATFORM_APP_DIR: '/opt/app-dir' }, { cwd: '/opt/pinned' }),
+      '/opt/pinned',
+    );
+  });
+
+  it('covers a child the PROJECT file runs in every workspace when the command line names the prefix', () => {
+    // Quinn review 24's counter-example, as a test: a child whose command
+    // carries `--prefix <app root>` makes npm read the PROJECT file at
+    // `<app root>/.npmrc` -- and a chain that keeps naming the
+    // repository's own project file reads a file npm does not, so the
+    // child npm runs in EVERY workspace is read as one that runs nowhere.
+    const home = homeWith('home-cli-project-counter', null);
+    const appRoot = join(dir, 'app-root');
+    mkdirSync(appRoot, { recursive: true });
+    writeFileSync(join(appRoot, '.npmrc'), 'workspaces=true\n', 'utf8');
+
+    const child = {
+      name: 'cli-project-plural',
+      command: ['npm', 'run', 'start', '--prefix', appRoot],
+      defaults: { HOME: home },
+    };
+
+    // The child's chain names the project file npm reads.
+    const chain = defaultNpmrcPaths(
+      { HOME: home },
+      { home, command: child.command },
+    );
+    assert.equal(
+      chain.includes(join(appRoot, '.npmrc')),
+      true,
+      'the chain names the project file npm reads',
     );
 
     // And the child npm runs in every workspace is covered in every
