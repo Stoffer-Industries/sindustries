@@ -69,6 +69,7 @@ const { createApp } = await import('../src/app.ts');
 const {
   extractDeliveryUrls,
   markerClassFor,
+  reportsMissingDelivery,
   taggedValue,
   DELIVERY_TAGS,
   PROGRESS_TAGS,
@@ -108,6 +109,18 @@ const TECH_DESIGN_CASES: Array<[string, string | null]> = [
   ['please see [tech-design] above', null],
   ['[tech-design]', null],
   ['[tech-design-not-required] because it is a chore', null]
+];
+
+// The checklist rule the client's classifier reads out of the progress
+// comment's body today: a case-insensitive substring test. The server ships
+// the same fact (`reportsMissingDelivery`) so the body can go (slice 3b).
+const MISSING_DELIVERY_CASES: Array<[string, boolean]> = [
+  ['[code-task-progress-checklist]\n- missing `[implementer-prs]`\n', true],
+  ['[code-task-progress-checklist]\n- missing `[rowan-prs]`\n', false],
+  ['[code-task-progress-checklist]\n- all steps done\n', false],
+  ['[code-task-progress-checklist]\n- MISSING `[implementer-prs]`\n', true],
+  ['the checklist says Missing `[implementer-prs]` today', true],
+  ['', false]
 ];
 
 function task(overrides: Record<string, unknown> = {}) {
@@ -198,6 +211,14 @@ describe('compact projection facts (slice 3a)', () => {
     }
   });
 
+  it('reports the missing-delivery verdict exactly as the client does', () => {
+    for (const [body, expected] of MISSING_DELIVERY_CASES) {
+      expect(reportsMissingDelivery(body), body).toBe(expected);
+    }
+    expect(reportsMissingDelivery(null)).toBe(false);
+    expect(reportsMissingDelivery(undefined)).toBe(false);
+  });
+
   it('ships the facts the reader needs alongside the still-present body', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     prismaMock.$queryRaw.mockResolvedValue([
@@ -213,7 +234,7 @@ describe('compact projection facts (slice 3a)', () => {
         deliveryCreatedAt: new Date('2026-12-11T00:00:00.000Z'),
         deliveryUpdatedAt: new Date('2026-12-11T00:00:00.000Z'),
         progressId: 'c0000008-0000-0000-0000-000000000008',
-        progressBody: '[code-task-progress-checklist] AC1 done',
+        progressBody: '[code-task-progress-checklist]\n- missing `[implementer-prs]`\n',
         progressAuthor: 'Rowan',
         progressCreatedAt: new Date('2026-12-11T01:00:00.000Z'),
         progressUpdatedAt: new Date('2026-12-11T01:00:00.000Z')
@@ -241,6 +262,10 @@ describe('compact projection facts (slice 3a)', () => {
     expect(data.latestProgressComment.kind).toBe('progress');
     expect(data.latestProgressComment.markerClass).toBe('[code-task-progress-checklist]');
     expect(data.latestProgressComment.deliveryUrls).toEqual([]);
+    // The checklist verdict the classifier reads out of the body today.
+    expect(data.latestProgressComment.reportsMissingDelivery).toBe(true);
+    // A delivery comment never carries the checklist verdict.
+    expect(data.latestDeliveryComment.reportsMissingDelivery).toBe(false);
 
     // Additive: the body is STILL shipped until slice 3c.
     expect(data.latestDeliveryComment.text).toContain('/pull/1202');

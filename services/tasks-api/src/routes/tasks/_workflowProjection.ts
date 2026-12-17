@@ -56,6 +56,18 @@ export const DELIVERY_TAGS = ['[implementer-prs]', '[rowan-prs]'];
 export const PROGRESS_TAGS = ['[feature-task-progress-checklist]', '[code-task-progress-checklist]'];
 
 /**
+ * The needle the CLIENT's checklist rule tests for: the latest progress
+ * comment reports the implementer delivery as missing.
+ *
+ * The client's rule is a substring test on the LOWERCASED comment text
+ * (`agent_task_queue.py`: `"missing `[implementer-prs]`" in latest_progress.lower()`).
+ * The server ships the same FACT rather than the prose it was read from, so
+ * the comment body can be dropped without losing the verdict (task
+ * feb028e2, slice 3b).
+ */
+export const MISSING_DELIVERY_NEEDLE = 'missing `[implementer-prs]`';
+
+/**
  * The CLIENT's whitespace set — the exact characters Python's `str.strip()`
  * removes (CPython's `Py_UNICODE_ISSPACE`): ASCII whitespace, the four ASCII
  * separators U+001C-U+001F, NEL (U+0085), NBSP (U+00A0) and the Unicode space
@@ -197,6 +209,21 @@ export function markerClassFor(
  * empty remainders; `tech_design_url` is the one that skips them, and it is
  * the one a reader prints.)
  */
+/**
+ * Whether the comment reports the implementer delivery as missing.
+ *
+ * The client's rule is a case-insensitive substring test on the comment
+ * text; the server computes the same boolean, so the client reads a fact
+ * instead of the prose (task feb028e2, slice 3b). The expectation table in
+ * `test/workflow-projection-facts.test.ts` and
+ * `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py` pins
+ * the two implementations to each other.
+ */
+export function reportsMissingDelivery(body: string | null | undefined): boolean {
+  if (typeof body !== 'string') return false;
+  return body.toLowerCase().includes(MISSING_DELIVERY_NEEDLE);
+}
+
 export function taggedValue(body: string | null | undefined, tag: string): string | null {
   if (typeof body !== 'string') return null;
   const stripped = stripClientWhitespace(body);
@@ -401,7 +428,12 @@ function projectionComment(
     // The URLs the client finds in the body, in the client's order, with the
     // client's tail trim and de-duplication. Additive: the body is still
     // shipped until slice 3(c).
-    deliveryUrls: kind === 'delivery' ? extractDeliveryUrls(row.body) : []
+    deliveryUrls: kind === 'delivery' ? extractDeliveryUrls(row.body) : [],
+    // Whether the comment reports the implementer delivery as missing — the
+    // fact the queue's checklist rule reads out of the PROGRESS comment's
+    // body today. Additive: the body still ships until slice 3(c).
+    reportsMissingDelivery:
+      kind === 'progress' ? reportsMissingDelivery(row.body) : false
   };
 }
 

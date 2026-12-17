@@ -81,6 +81,18 @@ TECH_DESIGN_CASES = [
     ("[tech-design-not-required] because it is a chore", None),
 ]
 
+# The checklist rule the client's classifier reads out of the progress
+# comment's body today: a case-insensitive substring test. The server ships
+# the same fact (`reportsMissingDelivery`) so the body can go (slice 3b).
+MISSING_DELIVERY_CASES = [
+    ("[code-task-progress-checklist]\n- missing `[implementer-prs]`\n", True),
+    ("[code-task-progress-checklist]\n- missing `[rowan-prs]`\n", False),
+    ("[code-task-progress-checklist]\n- all steps done\n", False),
+    ("[code-task-progress-checklist]\n- MISSING `[implementer-prs]`\n", True),
+    ("the checklist says Missing `[implementer-prs]` today", True),
+    ("", False),
+]
+
 
 class DeliveryUrlRuleParityTest(unittest.TestCase):
     """The URL rule the server now ships must equal the client's."""
@@ -117,6 +129,35 @@ class TaggedValueRuleParityTest(unittest.TestCase):
                     [{"text": body}], "[tech-design]"
                 )
                 self.assertEqual([value for value in values if value], [expected] if expected else [])
+
+
+class MissingDeliveryRuleParityTest(unittest.TestCase):
+    """The checklist rule the server now ships must equal the client's."""
+
+    def test_client_missing_delivery_rule_matches_the_shared_table(self):
+        for body, expected in MISSING_DELIVERY_CASES:
+            with self.subTest(body=body):
+                self.assertEqual(
+                    agent_task_queue.MISSING_DELIVERY_NEEDLE in body.lower(),
+                    expected,
+                )
+
+    def test_the_client_facts_path_reads_the_shipped_fact_not_the_prose(self):
+        """The projection's shipped fact wins over the prose it came from.
+
+        The prose below says the checklist is fine while the shipped fact
+        says the delivery is missing. The client must follow the FACT —
+        that is the whole point of the slice: the body can then go.
+        """
+        projection = {
+            "techDesignRef": None,
+            "latestProgressComment": {
+                "text": "[code-task-progress-checklist]\n- all steps done\n",
+                "reportsMissingDelivery": True,
+            },
+        }
+        facts = agent_task_queue._comment_facts(projection)
+        self.assertTrue(facts["reportsMissingDelivery"])
 
 
 if __name__ == "__main__":
