@@ -5,7 +5,14 @@
  * A suite that passes proves nothing about WHICH rule it pins. A mutation
  * that SURVIVES is evidence about the PINS, not about the mutation, so
  * the harness reports, for every mutation, the test that caught it — and
- * fails when a mutation survives.
+ * fails when a mutation survives, when a row could not be applied, or
+ * when a catch cannot be ATTRIBUTED to the test that names the defect.
+ *
+ * A PIN THAT WAS NOT EXERCISED IS NOT A MEASUREMENT. The table's claim
+ * about a row is that ONE test catches that defect. A mutation caught by
+ * a test that does not name it leaves that claim unproven: the mutation
+ * was caught, but the pin the table names was not exercised — and a green
+ * run over that row is a gate that cannot say WHICH pin it held.
  *
  * It ships WITH the table (retro note, 2026-08-1x: a mutation table
  * published with the edits but not with the harness makes every reader
@@ -277,6 +284,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 let survived = 0;
+let notAttributed = 0;
 let notApplied = 0;
 const rows = [];
 
@@ -308,15 +316,20 @@ for (const mutation of MUTATIONS) {
     writeFileSync(SOURCE_PATH, mutated, 'utf8');
     const { failed } = await runSuite(REPO_ROOT);
     const caught = failed;
-    const verdict = caught.length > 0 ? 'CAUGHT' : 'SURVIVED';
+    const named = caught.includes(mutation.caughtBy);
+    // A catch by a test that does not NAME this defect proves nothing
+    // about the pin the table names: the table's claim is that THIS test
+    // catches this defect. The mutation was caught, but the pin was NOT
+    // exercised, so the row is not green.
     if (caught.length === 0) survived += 1;
+    else if (!named) notAttributed += 1;
     rows.push({
       id: mutation.id,
       defect: mutation.defect,
       caught,
-      verdict,
+      verdict: caught.length === 0 ? 'SURVIVED' : named ? 'CAUGHT' : 'CAUGHT BY ANOTHER TEST',
       measured: true,
-      named: caught.includes(mutation.caughtBy),
+      named,
     });
   } finally {
     writeFileSync(SOURCE_PATH, original, 'utf8');
@@ -340,15 +353,28 @@ for (const row of rows) {
     }`,
   );
   if (row.named === false) {
-    console.log(`    WARNING: the test that names this defect (${MUTATIONS.find((m) => m.id === row.id)?.caughtBy}) did not fail`);
+    // Not a warning any more: this row is not green, and the exit code
+    // says so. The sentence names the pin that was NOT exercised.
+    console.log(
+      `    the test that names this defect (${MUTATIONS.find((m) => m.id === row.id)?.caughtBy}) did not fail — this pin was NOT exercised`,
+    );
   }
 }
+const applied = rows.filter((row) => row.measured).length;
+const unattributed = rows.filter((row) => row.measured && row.named === false).map((row) => row.id);
 console.log(
-  `\n${MUTATIONS.length} mutations, ${survived} survived${
+  `\n${applied} of ${MUTATIONS.length} mutations applied, ${survived} survived${
+    unattributed.length > 0
+      ? `, ${unattributed.length} not attributed (${unattributed.join(', ')}: the test that names the defect did not fail)`
+      : ''
+  }${
     notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
   }`,
 );
-// A row that was not applied is not a surviving mutation, but it is not a
-// measurement either: the pin was never exercised, so the harness is not
-// green. Both cases exit non-zero; the summary says which one happened.
-process.exit(survived === 0 && notApplied === 0 ? 0 : 1);
+// Three ways this harness is not green, and the summary says which one
+// happened: a mutation SURVIVED, a row was NOT APPLIED (the pin was
+// never exercised), or a catch could not be ATTRIBUTED to the test that
+// names the defect (the pin was not exercised either — some OTHER test
+// caught the mutation). An unmeasured or unattributed pin is not a green
+// harness.
+process.exit(survived === 0 && notAttributed === 0 && notApplied === 0 ? 0 : 1);
