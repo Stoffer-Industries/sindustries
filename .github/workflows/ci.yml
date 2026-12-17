@@ -1106,6 +1106,19 @@ jobs:
       - name: Run consolidated platform supervisor unit tests
         run: node --test infra/cloud/platform/tests/platform-supervisor.test.mjs
 
+      # The non-vacuity harness for the npmrc-chain slices (Quinn review
+      # 25): it MUTATES the source and proves each pin is caught by the
+      # test that names that defect. It ships WITH the mutation table
+      # (retro note 2026-08-1x) and exits 1 when a mutation SURVIVES --
+      # so it is a gate, not a report. Without this step it only ran when
+      # a human ran it, and a future slice that breaks one of these pins
+      # stayed green in CI. The file is named explicitly, for the same
+      # reason the supervisor step above names its file: this job does
+      # not set up a Node version, and the runner's default Node treats a
+      # directory argument to `node --test` as a module path.
+      - name: Run the platform non-vacuity mutation harness
+        run: node infra/cloud/platform/tests/mutation-harness.mjs
+
       # Task 219fb673 / fb1240c0 — the platform's fifteen app-level values
       # (including environment-owned CORS origins) are mapped
       # from the staging GitHub environment secrets, and a wrong mapping
