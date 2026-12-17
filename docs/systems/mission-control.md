@@ -144,13 +144,13 @@ be conflated:
   expired, wrong-issuer, or wrong-party credential is `401 AUTH_REQUIRED`,
   answered before any route handler or Prisma query runs.
 - **Exact-origin CORS — and the allow-list is authorization-relevant.** The
-  API answers only the exact Mission Control origins in
-  `CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_PARTIES`. Because the authorised
-  Clerk `azp` set is *derived* from that same list
-  (`corsAllowedOrigins.contentSchedulerApi` in
-  `infra/cloud/platform/platform-environments.mjs`), adding an origin to it
+  API answers only the exact Mission Control origins in its own
+  `CORS_ALLOWED_ORIGINS`. That same list is the authorised Clerk `azp` set
+  (it is derived from `corsAllowedOrigins.contentSchedulerApi` in
+  `infra/cloud/platform/platform-environments.mjs`), so adding an origin to it
   also widens who the scheduler accepts. It is a security change, not only a
-  transport change, and must be reviewed as one.
+  transport change, and must be reviewed as one. The scheduler's list is
+  deliberately its own and not tasks-api's wider one.
 - **Machine callers are untouched.** Agents keep their own route-specific
   secrets and their service-principal path. A Clerk user token is never
   issued to them, and a Clerk token is never accepted on a service-only

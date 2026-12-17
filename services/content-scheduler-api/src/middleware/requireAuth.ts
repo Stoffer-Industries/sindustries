@@ -1,16 +1,22 @@
 // Authentication middleware for the content-scheduler-api user surface.
 //
-// This module is the Express-facing wrapper around the principal resolver in
-// ./authenticate.ts. The resolver owns the credential semantics:
+// This module is the Express-facing wrapper around the SHARED authenticator
+// (@sindustries/service-auth). The authenticator owns the credential
+// semantics, and they are the same ones tasks-api uses:
 //
 //   1. Bearer token matched (constant time) against
 //      CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS -> `kind: 'service'`
 //   2. Bearer token verified as a Clerk session JWT (exact issuer, exact
 //      authorized party, unexpired) and its immutable `sub` resolved
-//      through CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS
-//      -> `kind: 'clerk_session'`
+//      through CLERK_AUTHORIZED_USERS -> `kind: 'clerk_session'`
 //   3. Anything else -> 401 AUTH_REQUIRED; a valid Clerk token for a
 //      subject outside the allowlist -> 403 AUTH_FORBIDDEN.
+//
+// There is no app-local copy of that logic here: this file is the SERVICE'S
+// CONFIG (its own credential store, its own issuer and subject allow-list,
+// its own authorized parties, its own 403 wording) and nothing else. The
+// AUTHORIZED PARTIES are this service's own CORS allow-list, so the browser
+// origin contract and the token `azp` contract are the same list.
 //
 // The legacy `tasks_api_session` cookie path — cookie parsing, token hashing,
 // the cross-schema `tasks_api."ApprovalSession"` read, and the
@@ -26,14 +32,40 @@
 // Task: 7f3ba2e1-9123-4f10-8ba3-90c63645f75d
 
 import type { NextFunction, Request, Response } from 'express';
-import { sendError } from '../lib/http.ts';
-import { config } from '../config/index.ts';
 import {
   AuthenticationFailure,
-  authenticateRequest
-} from './authenticate.ts';
+  createAuthenticator
+} from '@sindustries/service-auth';
+import { sendError } from '../lib/http.ts';
+import { config } from '../config/index.ts';
 
-export type { SchedulerPrincipal } from './authenticate.ts';
+export type { AuthPrincipal as SchedulerPrincipal } from '@sindustries/service-auth';
+
+/**
+ * THIS SERVICE'S CONFIG for the shared authenticator.
+ *
+ * The credential store stays per-service (a leaked content-scheduler token
+ * must not unlock tasks-api), and so do the issuer, the subject allow-list
+ * and the 403 wording. The AUTHORIZED PARTIES are the scheduler's own CORS
+ * allow-list, which the environment manifest derives from the Mission
+ * Control origin: the set of browser origins that may call this API and the
+ * set of token `azp` values this API accepts are then the same list, and the
+ * boundary is exactly as narrow as the service's own CORS contract.
+ */
+const authenticator = createAuthenticator({
+  serviceCredentials: config.CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS ?? '',
+  serviceCredentialsName: 'CONTENT_SCHEDULER_API_APPROVAL_SERVICE_CREDENTIALS',
+  clerk: {
+    issuer: config.CLERK_ISSUER,
+    authorizedUsers: config.CLERK_AUTHORIZED_USERS,
+    authorizedParties: config.CORS_ALLOWED_ORIGINS,
+    jwtKey: config.CLERK_JWT_KEY,
+    secretKey: config.CLERK_SECRET_KEY
+  },
+  forbiddenMessage: 'This account is not authorized for the Content Scheduler'
+});
+
+const { authenticateRequest } = authenticator;
 
 const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{1,64}$/;
