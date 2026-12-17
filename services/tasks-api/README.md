@@ -22,9 +22,10 @@ npm run dev
 
 Health checks (public, database-aware):
 - `GET /health`
-- `GET /api/v1/health`
 
-Both return `200` only when a minimal Postgres query succeeds within two seconds. A database outage returns a sanitized `503` with `dependencies.database = unavailable`; authenticated domain requests return `503 DATABASE_UNAVAILABLE` for the same dependency-failure class. Fly machine liveness remains the separate `/__status` supervisor check, but deploy and rollback smoke checks call `/health` and therefore fail intentionally while Postgres is unavailable.
+It returns `200` only when a minimal Postgres query succeeds within two seconds. A database outage returns a sanitized `503` with `dependencies.database = unavailable`; authenticated domain requests return `503 DATABASE_UNAVAILABLE` for the same dependency-failure class. Fly machine liveness remains the separate `/__status` supervisor check, but deploy and rollback smoke checks call `/health` and therefore fail intentionally while Postgres is unavailable.
+
+`GET /api/v1/health` was removed (task `564fbe70`): it answered `200` with a hardcoded `version: "v1"`, so it could not tell a correct build from a stale one. The remaining route reports the deployed build identity (`version` is the deployed commit SHA, or `null` when no SHA was injected).
 
 REST API (M3 slice):
 - `GET /api/v1/tasks` (status/priority/assignee/tag/q/dueBefore/dueAfter filters + cursor pagination)

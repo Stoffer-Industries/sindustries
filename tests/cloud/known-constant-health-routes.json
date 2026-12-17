@@ -1,15 +1,5 @@
 {
   "version": 1,
-  "note": "Known constant-version health routes in the tasks-api service. Each entry is an exemption from tests/cloud/scripts/check-health-route-build-identity.mjs and carries a real remove_by date: once that date has passed the check fails, so an exemption cannot silently become permanent.",
-  "entries": [
-    {
-      "file": "services/tasks-api/src/routes/health.ts",
-      "symbol": "createHealthRouter",
-      "constant": "v1",
-      "route": "/api/v1/health",
-      "taskId": "564fbe70-ede4-4523-bff8-65873b93277e",
-      "remove_by": "2026-12-17T08:00:00Z",
-      "reason": "The duplicate /api/v1/health route reports a hardcoded version 'v1' and carries no build identity. The fix (task 564fbe70 Slice B) deletes it; the AC1 measurement window holds that merge until 2026-12-16T08:00:00Z, so the exemption runs to 24h after the window closes. Nothing in this repository consumes the route."
-    }
-  ]
+  "note": "Known constant-version health routes in the tasks-api service. Each entry is an exemption from tests/cloud/scripts/check-health-route-build-identity.mjs and carries a real remove_by date: once that date has passed the check fails, so an exemption cannot silently become permanent. There are no exemptions left: task 564fbe70 Slice B deleted the duplicate /api/v1/health route (the one that answered a hardcoded version 'v1'), so the only health route the service exposes now reports the deployed build identity. An entry that no longer matches any finding is a FAILURE (kind: stale-allow-list-entry), so a route cannot be deleted while its exemption lingers.",
+  "entries": []
 }

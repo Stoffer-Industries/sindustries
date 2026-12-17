@@ -40,12 +40,18 @@
 // THE ALLOW-LIST
 //
 // `tests/cloud/known-constant-health-routes.json` keeps the check GREEN for
-// the one known constant route until the fix (Slice B) deletes it. An entry
-// carries a `remove_by` date: once that date has passed the entry EXPIRES and
-// the check fails, so the allow-list cannot silently become a permanent
-// exemption. An entry that no longer matches any finding is reported as a
-// note (delete it), not a failure — the route it names is gone, which is the
-// outcome we wanted.
+// a constant route that has not been fixed yet. An entry carries a
+// `remove_by` date: once that date has passed the entry EXPIRES and the check
+// fails, so the allow-list cannot silently become a permanent exemption. An
+// entry that no longer matches any finding is ALSO a failure (kind:
+// `stale-allow-list-entry`): the route it names is gone, so the exemption has
+// to be deleted with it — an exemption that outlives its route is the same
+// silent permanence the `remove_by` date exists to prevent.
+//
+// The list is EMPTY as of task 564fbe70 Slice B: the duplicate
+// `/api/v1/health` route that answered a hardcoded `version: 'v1'` was
+// deleted, so the service now exposes exactly one health route and it
+// reports the deployed build identity.
 //
 // Pure Node, no deps. Exit 0 when clean, 1 on a violation, 2 on a usage error.
 //
