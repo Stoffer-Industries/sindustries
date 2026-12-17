@@ -27,11 +27,13 @@ WORKDIR /app
 
 COPY package-lock.json package.json ./
 COPY packages/otel-node/package.json ./packages/otel-node/
+COPY packages/service-auth/package.json ./packages/service-auth/
 COPY services/content-scheduler-api/package.json ./services/content-scheduler-api/
 
-RUN npm ci --workspace services/content-scheduler-api --workspace packages/otel-node --include-workspace-root
+RUN npm ci --workspace services/content-scheduler-api --workspace packages/otel-node --workspace packages/service-auth --include-workspace-root
 
 COPY packages/otel-node ./packages/otel-node
+COPY packages/service-auth ./packages/service-auth
 COPY services/content-scheduler-api ./services/content-scheduler-api
 
 ENV NODE_ENV=production

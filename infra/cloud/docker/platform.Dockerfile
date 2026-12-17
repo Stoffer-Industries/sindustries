@@ -50,6 +50,7 @@ WORKDIR /app
 # them deterministically from package-lock.json.
 COPY package-lock.json package.json ./
 COPY packages/otel-node/package.json ./packages/otel-node/
+COPY packages/service-auth/package.json ./packages/service-auth/
 COPY packages/budget-domain/package.json ./packages/budget-domain/
 COPY services/tasks-api/package.json ./services/tasks-api/
 COPY services/budget-api/package.json ./services/budget-api/
@@ -61,11 +62,13 @@ RUN npm ci \
       --workspace services/budget-api \
       --workspace services/content-scheduler-api \
       --workspace packages/otel-node \
+      --workspace packages/service-auth \
       --workspace packages/budget-domain \
       --include-workspace-root
 
 # Runtime source — workspace packages + the three service trees.
 COPY packages/otel-node ./packages/otel-node
+COPY packages/service-auth ./packages/service-auth
 COPY packages/budget-domain ./packages/budget-domain
 COPY services/tasks-api ./services/tasks-api
 COPY services/budget-api ./services/budget-api

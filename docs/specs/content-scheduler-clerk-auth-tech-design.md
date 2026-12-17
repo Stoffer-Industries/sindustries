@@ -199,6 +199,8 @@ Emit sanitized structured auth-failure events or counters with route template, m
 - `services/content-scheduler-api/src/middleware/requireAuth.ts`: this service's configuration, bound to the package. There is **no** app-local authenticator module in the scheduler.
 - `services/content-scheduler-api/src/config/env.ts`: `CLERK_ISSUER` and `CLERK_AUTHORIZED_USERS` replace the four `CONTENT_SCHEDULER_API_CLERK_*` names; the CORS list is validated as exact origins (it is now also the authorized-parties list); the production verification-material requirement moves to the API entrypoint.
 - `services/content-scheduler-api/src/server.ts`: the API entrypoint refuses to start in production without verification material, an issuer, an exact HTTPS authorized-party list and a subject mapping.
+- **The image contract.** A workspace package is not copied into the platform image by the workspace glob: the images name every workspace package EXPLICITLY. `infra/cloud/docker/platform.Dockerfile` copies `packages/<name>/package.json` before `npm ci` and the package directory after it, and names the package in its `npm ci --workspace` list; the three retired per-service images (`tasks-api`, `content-scheduler-api`, `auto-post-worker`) do the same. A new package that is not in those lists makes `npm ci` fail inside the image on the `file:` dependency — a staging deploy break, not a build warning. So `packages/service-auth` is added to all four: manifest copy before `npm ci`, the `--workspace` entry, and the directory copy after it.
+- The package is plain TypeScript source with `main`/`exports` pointing at `./src/index.ts` and no build step, exactly like `packages/otel-node`: the services run through `tsx`, so no compiled artefact is needed and no image step has to produce one.
 - Tests in both services: verifier adapter, allow-list, wrong-party/issuer, no-Prisma-on-failure, route ordering, CORS, principal probe, manual-versus-worker publish, service-credential compatibility, and sanitized observability.
 
 ### 2. Mission Control bearer client and UX
@@ -213,6 +215,7 @@ Mission Control already owns `@clerk/react`, its provider, publishable key, and 
 ### 3. Deployment contract
 
 - `infra/cloud/platform/platform-services.mjs`: the scheduler child maps `CLERK_SECRET_KEY`, `CLERK_ISSUER` and `CLERK_AUTHORIZED_USERS` onto the EXISTING `PLATFORM_TASKS_API_CLERK_*` app-level secrets, and requires them for that child. **No other platform file changes.**
+- `infra/cloud/docker/platform.Dockerfile` (and the three retired per-service images): `packages/service-auth` joins the explicit workspace-package copies and the `npm ci --workspace` list — see the image contract in §1.
 - The manifest, the provisioner, the bootstrap, the env examples and the deploy workflows are **unchanged**: there is no new source, no new secret and no new provisioning path. The Clerk material was already being provisioned for tasks-api, and it is now read by a second child.
 
 ### 4. Shipped documentation
