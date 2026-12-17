@@ -115,9 +115,6 @@ export const PLATFORM_ENVIRONMENTS = {
       tasksClerkSecretKey: 'STAGING_TASKS_API_CLERK_SECRET_KEY',
       tasksClerkIssuer: 'STAGING_TASKS_API_CLERK_ISSUER',
       tasksClerkAuthorizedUsers: 'STAGING_TASKS_API_CLERK_AUTHORIZED_USERS',
-      contentSchedulerClerkSecretKey: 'STAGING_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
-      contentSchedulerClerkIssuer: 'STAGING_CONTENT_SCHEDULER_API_CLERK_ISSUER',
-      contentSchedulerClerkAuthorizedUsers: 'STAGING_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
     },
     /** The public API base URLs of this environment. */
     apiBaseUrls: {
@@ -126,17 +123,7 @@ export const PLATFORM_ENVIRONMENTS = {
       contentSchedulerApi: 'https://content-scheduler-api.staging.sindustries.co.nz/api/v1',
     },
     // No healthProbeBaseUrl for staging — see the note above `platformApp`.
-      /**
-       * The CORS allow-lists of this environment's frontends.
-       *
-       * SECURITY: `contentSchedulerApi` is no longer only a transport
-       * list. The Content Scheduler's Clerk authorized-parties list is
-       * DERIVED from this list (see
-       * `platform-provision-secrets.mjs`), so adding an origin here also
-       * widens the set of `azp` values the scheduler will accept — it
-       * widens AUTHORIZATION, not just access. An edit to this list is a
-       * security change and must be reviewed as one.
-       */
+    /** The CORS allow-lists of this environment's frontends. */
     corsAllowedOrigins: {
       tasksApi: [
         'https://tasks.staging.sindustries.co.nz',
@@ -238,9 +225,6 @@ export const PLATFORM_ENVIRONMENTS = {
       'tasksClerkSecretKey',
       'tasksClerkIssuer',
       'tasksClerkAuthorizedUsers',
-      'contentSchedulerClerkSecretKey',
-      'contentSchedulerClerkIssuer',
-      'contentSchedulerClerkAuthorizedUsers',
     ],
   },
 
@@ -343,9 +327,6 @@ export const PLATFORM_ENVIRONMENTS = {
       tasksClerkSecretKey: 'PRODUCTION_TASKS_API_CLERK_SECRET_KEY',
       tasksClerkIssuer: 'PRODUCTION_TASKS_API_CLERK_ISSUER',
       tasksClerkAuthorizedUsers: 'PRODUCTION_TASKS_API_CLERK_AUTHORIZED_USERS',
-      contentSchedulerClerkSecretKey: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_SECRET_KEY',
-      contentSchedulerClerkIssuer: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_ISSUER',
-      contentSchedulerClerkAuthorizedUsers: 'PRODUCTION_CONTENT_SCHEDULER_API_CLERK_AUTHORIZED_USERS',
     },
     apiBaseUrls: {
       tasksApi: 'https://tasks-api.sindustries.co.nz/api/v1',
@@ -534,9 +515,6 @@ export const PLATFORM_ENVIRONMENTS = {
       'tasksClerkSecretKey',
       'tasksClerkIssuer',
       'tasksClerkAuthorizedUsers',
-      'contentSchedulerClerkSecretKey',
-      'contentSchedulerClerkIssuer',
-      'contentSchedulerClerkAuthorizedUsers',
     ],
   },
 };
