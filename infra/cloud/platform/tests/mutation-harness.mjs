@@ -61,6 +61,14 @@
  * failing before the mutation cannot be evidence that the mutation was
  * caught, so it is excluded from every row's catch list.
  *
+ * A SUITE THAT FAILED ON ITS OWN MEASURED NOTHING (Quinn review 30).
+ * node reports a container's failure at the SUITE level, so it appears in
+ * no test's result and in no test's name: a `describe()` block that
+ * throws is a failure that NO test accounts for. "A suite is a container"
+ * is true of the EVIDENCE and false of the VERDICT — so the container's
+ * failure is kept, and the process's own exit status is read, so a run
+ * that failed where no test failed cannot reach a green gate.
+ *
  * The suite runs ASYNCHRONOUSLY on purpose: a harness that blocks the
  * event loop cannot answer a signal until it has finished, so a Ctrl-C
  * would be swallowed and the process would exit 0 — a cancelled CI step
@@ -170,6 +178,32 @@ function resultType(lines, index) {
 }
 
 /**
+ * WHY did the result on this line fail?
+ *
+ * node's TAP report puts the reason in the same YAML block as `type:`. A
+ * container that failed because one of its CHILDREN failed says
+ * `failureType: 'subtestsFailed'`; a container that failed ON ITS OWN says
+ * something else (`testCodeFailure` for a `describe()` that threw).
+ *
+ * `null` when the report does not say — the failure is then UNEXPLAINED,
+ * because a container whose failure cannot be attributed is a failure no
+ * test accounts for.
+ *
+ * @param {string[]} lines  the report's lines
+ * @param {number} index  the line the result is on
+ * @returns {string|null}
+ */
+function resultFailureType(lines, index) {
+  for (let i = index + 1; i < lines.length && i < index + 12; i += 1) {
+    const line = lines[i].trim();
+    if (/^(ok|not ok) \d+ - /.test(line)) return null;
+    const type = /^failureType: '(.*)'$/.exec(line);
+    if (type) return type[1];
+  }
+  return null;
+}
+
+/**
  * Run the suite and the names of the tests that failed.
  *
  * Asynchronous on purpose: a blocked event loop cannot answer a signal.
@@ -182,7 +216,8 @@ function resultType(lines, index) {
  * the failed list (Quinn review 29).
  *
  * @param {string} cwd  the repository root
- * @returns {Promise<{failed: string[], okCount: number, fileFailure: string|null, status: number}>}
+ * @returns {Promise<{failed: string[], okCount: number, fileFailure: string|null,
+ *   status: number, suiteFailures: {name: string, explained: boolean}[]}>}
  */
 function runSuite(cwd) {
   return new Promise((settle) => {
@@ -198,6 +233,7 @@ function runSuite(cwd) {
     child.stderr.on('data', (chunk) => { output += chunk; });
     child.on('close', (code) => {
       const failed = [];
+      const suiteFailures = [];
       let fileFailure = null;
       let okCount = 0;
       const lines = output.split('\n');
@@ -213,15 +249,28 @@ function runSuite(cwd) {
           continue;
         }
         // A SUITE is a container: its name in a catch list reads like a
-        // test title and is not one, so it is not evidence.
-        if (resultType(lines, index) === 'suite') continue;
+        // test title and is not one, so it is not EVIDENCE. Its FAILURE is
+        // another matter: node reports a container as failed when one of
+        // its children failed, and it reports a container that failed ON
+        // ITS OWN the same way. The report tells the two apart — a
+        // container whose child failed says so — and a failure that no
+        // child accounts for is a failure the run must not swallow.
+        if (resultType(lines, index) === 'suite') {
+          if (notOk) {
+            suiteFailures.push({
+              name,
+              explained: resultFailureType(lines, index) === 'subtestsFailed',
+            });
+          }
+          continue;
+        }
         if (ok) {
           okCount += 1;
           continue;
         }
         failed.push(name);
       }
-      settle({ failed, okCount, fileFailure, status: code ?? 1 });
+      settle({ failed, okCount, fileFailure, status: code ?? 1, suiteFailures });
     });
     running = child;
   });
@@ -367,6 +416,17 @@ if (control.fileFailure !== null || control.okCount + control.failed.length === 
   );
   process.exit(1);
 }
+// A container that failed ON ITS OWN is a failure that NO test accounts
+// for: the run says nothing about the tree, so nothing can be measured
+// against it. A container that failed because one of its CHILDREN failed
+// IS accounted for, and that child's failure is the control's evidence.
+const controlUnexplained = control.suiteFailures.filter((failure) => !failure.explained);
+if (controlUnexplained.length > 0 || (control.status !== 0 && control.failed.length === 0)) {
+  console.error(
+    `the suite ${SUITE} failed on this tree before any mutation (node reported: ${controlUnexplained.map((failure) => failure.name).join(', ') || 'a failure no test reported'}), and no test accounts for it, so this run cannot tell a mutation's failure from the tree's own. THIS RUN STOPPED BEFORE THE FIRST MUTATION: no verdict is reported. The source was NOT touched.`,
+  );
+  process.exit(1);
+}
 const alreadyFailing = new Set(control.failed);
 if (alreadyFailing.size > 0) {
   console.log(
@@ -407,7 +467,7 @@ for (const mutation of MUTATIONS) {
   writeBackup(original);
   try {
     writeFileSync(SOURCE_PATH, mutated, 'utf8');
-    const { failed, okCount, fileFailure } = await runSuite(REPO_ROOT);
+    const { failed, okCount, fileFailure, status, suiteFailures } = await runSuite(REPO_ROOT);
     if (fileFailure !== null || okCount + failed.length === 0) {
       // NO TEST RAN. The suite could not load the module under mutation,
       // so this run measured nothing about the pin: it is not a catch, not
@@ -421,6 +481,25 @@ for (const mutation of MUTATIONS) {
         measured: false,
         applied: true,
         fileFailure,
+      });
+      continue;
+    }
+    // The suite RAN and it FAILED, and no test accounts for the failure:
+    // a container threw, so the failure is in no test's result and in no
+    // test's name. That is not a catch (no test caught it) and not a
+    // survival (nothing was measured against it): the row is not green,
+    // exactly like a suite that could not run.
+    const unexplained = suiteFailures.filter((failure) => !failure.explained);
+    if (unexplained.length > 0 || (status !== 0 && failed.length === 0)) {
+      notMeasured += 1;
+      rows.push({
+        id: mutation.id,
+        defect: mutation.defect,
+        caught: [],
+        verdict: 'SUITE FAILED',
+        measured: false,
+        applied: true,
+        suiteFailures: unexplained.map((failure) => failure.name),
       });
       continue;
     }
@@ -462,9 +541,11 @@ for (const row of rows) {
         ? row.caught.join(', ')
         : row.verdict === 'SUITE DID NOT RUN'
           ? '(nothing — the suite could not run, so no test was measured)'
-          : row.measured
-            ? '(nothing — the mutation SURVIVED)'
-            : '(nothing — the row was NOT APPLIED, so no test was measured)'
+          : row.verdict === 'SUITE FAILED'
+            ? '(nothing — the suite failed at the suite level, so no test was measured)'
+            : row.measured
+              ? '(nothing — the mutation SURVIVED)'
+              : '(nothing — the row was NOT APPLIED, so no test was measured)'
     }`,
   );
   if (row.verdict === 'SUITE DID NOT RUN') {
@@ -472,6 +553,14 @@ for (const row of rows) {
     // the row is not green, and the summary counts it on its own.
     console.log(
       `    the suite could not run under this mutation (node reported: ${row.fileFailure}) — no test was measured, so this pin was NOT exercised`,
+    );
+  }
+  if (row.verdict === 'SUITE FAILED') {
+    // The suite ran and it failed where no test failed: the failure is in
+    // no test's result, so it caught nothing and measured nothing. The row
+    // is not green, and the summary counts it on its own.
+    console.log(
+      `    the suite failed under this mutation at the suite level (node reported: ${row.suiteFailures.join(', ') || 'a failure no test reported'}) — no test was measured, so this pin was NOT exercised`,
     );
   }
   if (row.named === false) {
@@ -486,6 +575,7 @@ const applied = rows.filter((row) => row.applied).length;
 const measured = rows.filter((row) => row.measured).length;
 const unattributed = rows.filter((row) => row.measured && row.named === false).map((row) => row.id);
 const unmeasured = rows.filter((row) => row.verdict === 'SUITE DID NOT RUN').map((row) => row.id);
+const suiteFailed = rows.filter((row) => row.verdict === 'SUITE FAILED').map((row) => row.id);
 console.log(
   `\n${applied} of ${MUTATIONS.length} mutations applied${
     measured === applied ? '' : `, ${measured} measured`
@@ -498,16 +588,21 @@ console.log(
       ? `, ${unmeasured.length} not measured (${unmeasured.join(', ')}: the suite could not run, so no test was measured)`
       : ''
   }${
+    suiteFailed.length > 0
+      ? `, ${suiteFailed.length} not measured (${suiteFailed.join(', ')}: the suite failed at the suite level, so no test was measured)`
+      : ''
+  }${
     notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
   }`,
 );
-// Four ways this harness is not green, and the summary says which one
+// Five ways this harness is not green, and the summary says which one
 // happened: a mutation SURVIVED, a row was NOT APPLIED (the pin was
 // never exercised), a catch could not be ATTRIBUTED to the test that
 // names the defect (the pin was not exercised either — some OTHER test
-// caught the mutation), or the suite could not RUN under a mutation (so
-// no test was measured at all). An unmeasured or unattributed pin is not a
-// green harness.
+// caught the mutation), the suite could not RUN under a mutation (so
+// no test was measured at all), or the suite FAILED at the suite level
+// (no test reported the failure, so the run measured nothing). An
+// unmeasured or unattributed pin is not a green harness.
 process.exit(
   survived === 0 && notAttributed === 0 && notApplied === 0 && notMeasured === 0 ? 0 : 1,
 );
