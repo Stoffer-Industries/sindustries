@@ -1,0 +1,322 @@
+---
+status: draft
+task_id: feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c
+product_spec: brain/tasks/specs/open/agent-read-projection-and-derived-comment-facts-2026-12-16.md
+shipped_pr: null
+shipped_date: null
+---
+
+# Compact task reads for automation clients — Tech Design
+
+## Links and delivery coordinates
+
+- **Repo:** `Stoffer-Industries/sindustries` (the workspace repo 404s on PR and
+  check-run calls for this repo — every GitHub call in this task targets the
+  canonical repo).
+- **Task:** `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c` — "💻 Compact task reads for
+  automation clients (agent-driven Neon egress)". Status `open`, assignee Rowan,
+  priority `urgent`, `blocked=false`, `dependencyBlocked=false`.
+- **Product spec (brain):**
+  `brain/tasks/specs/open/agent-read-projection-and-derived-comment-facts-2026-12-16.md`
+  (status: Draft). The spec is in the **workspace** repo, not in this one; the
+  intent is quoted below so this design stands on its own.
+- **Branch:** `task-feb028e2-compact-task-reads`
+- **Worktree:** `/Volumes/WD1/worktrees/rowan/task-feb028e2-compact-task-reads`
+  (created from `origin/main`; the design lands on the implementation branch —
+  no separate design PR).
+- **Service owner:** `services/tasks-api` (the Tasks API owns the task domain
+  and the compact-read contract).
+- **Automation readers (consumers, same repo):**
+  `agents/skills/ops/tasks-api/scripts/agent_task_queue.py`,
+  `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py`,
+  `agents/skills/ops/tasks-api/tasks_api_client.py`.
+- **Prior art already in the tree:**
+  `GET /tasks/:id/workflow-projection`
+  (`services/tasks-api/src/routes/tasks.ts:676`, task `f597a4a3` slice 2) and
+  the list-route conditional reads
+  (`services/tasks-api/src/routes/tasks/_etag.ts`).
+- **Measurement record:** `docs/ops/tasks-neon-egress-measurement.md`
+  (task `f597a4a3`) — the closed-24-hour Neon egress method AC7 must reuse.
+- **PR:** pending.
+
+## Product intent summary
+
+Quoted from the brain spec:
+
+> Automation clients (the feature-task lobster, the per-agent queue scanners,
+> the analytics scripts) can pick and advance tasks from a compact task response
+> that carries the derived facts they act on and none of the comment prose they
+> never read, so production Neon egress measured over a closed 24-hour window
+> falls from ~30 GB/month to at or below 10 GB/month while every automation gate
+> keeps its current verdict.
+
+The spec's ACs are the seven in the task description. The spec also states the
+sequencing rule this design keeps: **shrink payload before adding caching** —
+payload size is fully under our control; cache hit rate in a write-heavy fleet
+is not.
+
+## Current-state gap
+
+1. **The detail route ships the whole thread.**
+   `GET /tasks/:id` (`services/tasks-api/src/routes/tasks.ts:640-651`) includes
+   `comments: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }` — every comment
+   on the task, in order, plus `approvals`, `attentionOwners` and the dependency
+   include. The busiest production task measured 2026-12-16 is **85 186 B** of
+   detail for **3 136 B** of compact projection: a 27x ratio, and the automation
+   fleet pulls the 85 KB side.
+2. **The readers still fetch full detail.** `agent_task_queue.py` reads the
+   detail route for every task it inspects and then derives seven comment facts
+   from the thread it just downloaded (`_projection_texts`,
+   `agent_task_queue.py:234-264`).
+3. **The compact route exists but still ships prose.**
+   `loadWorkflowProjection` (`services/tasks-api/src/routes/tasks/_workflowProjection.ts:283-345`)
+   loads only the delivery-evidence-filtered comments — good — but
+   `projectionComment` (`:262-277`) maps each of the two comments **with its
+   body**, so the projection ships two comment bodies today. AC1 requires that
+   an automation client learn the facts **without receiving any comment text**.
+4. **The compact route carries no spec fields.** The projection returns `id`,
+   `title`, `status`, `taskType`, `priority`, `assignee`, `blocked`,
+   `dependencyBlocked`, `tags`, `updatedAt`, the five derived facts,
+   `approvals`, `attentionOwners` and `workflowGates` — but **not `description`
+   and not `specChecksum`**. The spec-reading gates read the description, so
+   migrating a reader onto the projection alone would blind it.
+5. **Only the list route is conditional, and its validator is global.**
+   `_etag.ts` builds `W/"<contract>-<revision>-<policy-hash>-<query-hash>"`
+   over `TaskListRevision` — a **singleton** row bumped by database triggers on
+   any summary-visible task or tag change
+   (`services/tasks-api/prisma/schema.prisma:305-320`). A global revision is
+   correct for a board that polls the whole collection, but for per-task
+   compact reads it means **every fleet write invalidates every reader** — the
+   near-zero hit rate the spec calls out, and AC4 is unsatisfiable against it.
+
+## Ownership boundary check
+
+**Natural source of truth: the API-owned contract.** The task domain, the
+comment thread, the approval rows, the attention stack and the delivery-evidence
+vocabulary all live in `services/tasks-api` + Neon. The automation readers are
+consumers of that contract; they must not re-derive task state locally, and
+there is no UI-local state, no second source of truth, and no new cache tier
+introduced by this design.
+
+**Durable boundary, not an interim shim.** The spec's notes describe the
+building blocks as already existing. This design finishes them at their durable
+boundary rather than adding a parallel one:
+
+| Decision | Durable call | Shim rejected | Why |
+|---|---|---|---|
+| How a reader gets the spec fields | Extend the projection with `description` + `specChecksum` (two columns on the task row) | A second scoped read route per reader | Two round trips per task doubles request count and re-creates the per-read cost this task exists to remove |
+| How comment prose leaves the payload | Server returns structured facts; client consumes facts | Client truncates / slices the body it already downloaded | Truncating keeps the bytes on the wire and keeps a text-shaped contract that a future reader will parse again |
+| How the conditional read is scoped | Per-task durable revision rows (`TaskProjectionRevision`), mirroring the existing trigger-bumped `TaskListRevision` | One global revision bump | A global bump makes the hit rate ≈ 0 in a write-heavy fleet and cannot satisfy AC4 at all |
+| Where the gate verdicts live | Unchanged: the existing delivery-evidence tag vocabulary and the same helpers the detail route uses | A second tag vocabulary for the compact path | The spec's non-goals forbid redesigning the marker set; two vocabularies would make AC5 unverifiable |
+
+**Nothing here changes the visible board.** The list route, its summary payload
+and its global validator are untouched (AC6).
+
+## Implementation plan and file/module scope
+
+Four slices, each mergeable on its own, sequenced so that **every intermediate
+state is a working system** (no slice leaves a reader blind):
+
+### Slice 1 — server: give the compact route the spec fields (additive)
+
+**Files**
+
+- `services/tasks-api/src/routes/tasks/_workflowProjection.ts` — add
+  `description` and `specChecksum` to the projection payload, taken from the
+  same `mapTask` result the route already computes (no extra query).
+- `services/tasks-api/test/workflow-projection.integration.test.ts` — assert
+  both fields are present and equal to the detail route's values for the same
+  task.
+
+**Why first:** the client migration in slice 2 is blocked until a reader can
+get the description from the compact route. The fields are additive, so the
+older readers are unaffected.
+
+### Slice 2 — client: move the automation readers onto the compact route
+
+**Files**
+
+- `agents/skills/ops/tasks-api/scripts/agent_task_queue.py` — hydrate each
+  task from `GET /tasks/:id/workflow-projection` instead of the detail route;
+  keep the existing projection-hydration fallback and the
+  `taskProjectionOmissionCount` ledger semantics unchanged (omission must stay
+  0 for a pass to be admissible).
+- `agents/skills/ops/tasks-api/tasks_api_client.py` — the compact fetch helper
+  already exists (`get_workflow_projection`, `tasks_api_client.py:594`); it
+  gains the spec fields it needs and no new route call.
+- `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` — read
+  the design fact from the projection rather than from comment text.
+
+**Verification:** a differential run of the readers over the production task
+set, before and after, must produce **identical** verdicts (AC5) and identical
+classification output (the queue's JSON is the comparison artefact).
+
+**Boundary note:** the running scanners execute from the **workspace** checkout
+of this repo (`~/.openclaw/workspace/codebases/sindustries/…`), so a client
+change is live only after the workspace repo syncs this commit. The server
+change is live on deploy. The design keeps the client compatible with the
+pre-slice-3 server, so the two can land in either order.
+
+### Slice 3 — server: drop comment bodies from the compact route (AC1's "no comment text")
+
+**Files**
+
+- `services/tasks-api/src/routes/tasks/_workflowProjection.ts` —
+  `projectionComment` stops emitting `body` and instead emits the **derived
+  facts** a reader acts on: `kind` (`progress` | `delivery`), `id`, `author`,
+  `createdAt`, `updatedAt`, and the marker class the delivery-evidence rule
+  already computes (`hasDeliveryMarker`, `hasTechDesign`,
+  `hasTechDesignWaiver` stay as they are).
+- `agents/skills/ops/tasks-api/scripts/agent_task_queue.py` — `_projection_texts`
+  (`:234-264`) currently **synthesises comment strings** from the projection's
+  booleans to feed the gate logic. It is replaced by consuming the structured
+  facts directly, so the client no longer needs text it never reads.
+- `services/tasks-api/test/workflow-projection.test.ts` — assert no comment
+  body is present in the response.
+
+**Ordering constraint (important):** the server must not remove `body` before
+the client reads facts. Land in this order: **(a)** server adds the structured
+facts while keeping `body`; **(b)** client switches to the facts; **(c)** server
+removes `body`. Each step is independently deployable and each intermediate
+state is correct. Steps (a) and (b) are one PR; step (c) is the next.
+
+### Slice 4 — server: conditional reads on the compact route, scoped per task (AC3, AC4)
+
+**Files**
+
+- `services/tasks-api/prisma/schema.prisma` — new model
+  `TaskProjectionRevision` (`taskId String @id`, `revision BigInt @default(0)`,
+  `updatedAt DateTime @updatedAt`), bumped by **database triggers** on the same
+  writes the list trigger watches (task fields, comments, approvals, attention
+  owners, gates) but keyed **per task**.
+- `services/tasks-api/src/routes/tasks/_etag.ts` — add a per-task validator
+  builder alongside the list one: `W/"tasks-projection-v1-<revision>"`, weak
+  comparison per RFC 9110, unknown/malformed tags are cache misses and never
+  false matches. The existing list contract is unchanged.
+- `services/tasks-api/src/routes/tasks.ts` — the projection route reads its own
+  revision row, sets `ETag`, and answers `304 Not Modified` (no body) when the
+  request's `If-None-Match` matches. A missing revision row is a **deploy
+  defect**, not a cache miss — the same rule the list route already applies
+  (`tasks.ts:310-316`): answering without a validator would let a client hold
+  a stale read forever.
+- `services/tasks-api/src/routes/tasks/_etag.ts` + the write paths — bump the
+  per-task revision inside the same transaction as the mutation (trigger-based,
+  so it covers API writes, repair scripts and every deployed instance).
+
+**Why per task and not global:** AC4 ("a write to one task does not invalidate
+a cached compact read of a different task") is unsatisfiable against a global
+revision, and the global revision also makes the fleet's own writes
+over-invalidate the readers, which is the hit rate the spec warns about.
+
+### Slice 5 — measurement and documentation
+
+- `docs/ops/tasks-neon-egress-measurement.md` — record the **after** window:
+  a closed 24-hour UTC window read from the same route, the same metric and
+  the same 24-bucket length as the baseline, with the per-bucket series
+  retained (the series expires seven days after its window starts), read
+  against the documented band (**−25.6 % / +29.5 %** across comparable
+  24-hour totals) and never as a point estimate.
+- `docs/systems/tasks.md` — the compact route's contract, the per-task
+  validator and the client migration are durable system facts and belong in
+  the system doc, not only here.
+
+## Data model and API contract changes
+
+### `GET /tasks/:id/workflow-projection` — response shape
+
+| Field | Today | After |
+|---|---|---|
+| `id`, `title`, `status`, `taskType`, `priority`, `assignee`, `blocked`, `dependencyBlocked`, `tags`, `updatedAt` | present | unchanged |
+| `description`, `specChecksum` | **absent** | **added** (slice 1) |
+| `hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker` | present | unchanged |
+| `latestProgressComment` / `latestDeliveryComment` | `{id, author, body, createdAt, updatedAt}` | `{id, author, createdAt, updatedAt, kind, markerClass}` — **no `body`** (slice 3) |
+| `approvals`, `attentionOwners`, `workflowGates` | present | unchanged (same helpers, same rows as the detail route) |
+| `ETag` header | absent | `W/"tasks-projection-v1-<revision>"` (slice 4) |
+| `If-None-Match` request header | ignored | honoured, weak comparison; matching tag → `304` with no body (slice 4) |
+
+The detail route `GET /tasks/:id` is **not** changed by this task. Its contract
+stays exactly as it is, so the visible board and any human-facing consumer are
+unaffected.
+
+### Durable revision table
+
+`TaskProjectionRevision` (per task) sits next to the existing
+`TaskListRevision` (global, list path). The list row keeps its singleton
+semantics; the new row is keyed by task id and is bumped by triggers inside
+the same transaction as the mutation.
+
+## Rollout and rollback
+
+- **Server slices 1, 3(a), 3(c), 4** deploy independently of the client change;
+  each is additive or removal-after-adoption, and each has a trigger-based
+  rollback (revert the migration and the route change).
+- **Slice 2 (client)** is reversible by pointing the readers back at the detail
+  route — one flag in the reader, no server rollback needed. The client keeps
+  working against the pre-slice-3 server (it does not require the new fields),
+  so the deploy order of server and client is free.
+- **The board is never in the blast radius:** the list route, its payload and
+  its global validator are untouched, and the new table is additive.
+- **Measurement before the claim:** AC7 is only claimed after the closed
+  24-hour window has been read and recorded in
+  `docs/ops/tasks-neon-egress-measurement.md`. No partial-window read is
+  reported as an after-window.
+
+## Acceptance-criterion verification matrix
+
+| AC | Verification | Layer | Artefact |
+|---|---|---|---|
+| **AC1** — facts available without comment text | Integration: assert the projection response carries stage, owner, gates, dependency state and the design/delivery/waiver facts and contains **no comment body**; a reader-side unit test asserts the same facts are derivable client-side | integration (`services/tasks-api/test/workflow-projection.integration.test.ts`, `workflow-projection.test.ts`) + unit (`agents/skills/ops/tasks-api/tests/`) | test output; the projection payload itself |
+| **AC2** — compact ≥ 10x smaller | Byte measurement of `GET /tasks/:id` vs `GET /tasks/:id/workflow-projection` for the busiest production tasks, comparing against the recorded 85 186 B / 3 136 B baseline | script + integration | a repeatable measurement script in `agents/skills/ops/tasks-api/scripts/` and its recorded output |
+| **AC3** — repeat read transfers no body; changed task returns fresh content | Integration: read a task, re-read with `If-None-Match` → `304` and **zero** body bytes; mutate the task, re-read with the same validator → `200` with the fresh content | integration | test output |
+| **AC4** — a write to one task does not invalidate another's cached read | Integration: read task A (etag A), write task B, re-read A with etag A → `304`; re-read B → `200` with fresh content | integration | test output |
+| **AC5** — gate verdicts unchanged | Differential: run the readers (`agent_task_queue.py` classification, `pending_tech_design_approvals.py`) over the **production task set** before and after the change and compare the verdict sets element-wise; they must be identical | script (differential over production fixtures) | before/after JSON verdict sets |
+| **AC6** — the visible board is unaffected | The board's own list route is byte-for-byte unchanged (no diff in the list handler, payload keys or validator format) **and** the board's monthly egress stays within **20 % of 108.8 MB** in the same measurement window | integration (board list contract test) + egress measurement | test output + the egress record |
+| **AC7** — production Neon egress ≤ 10 GB/month over a closed 24-hour window | Reuse the method in `docs/ops/tasks-neon-egress-measurement.md`: a closed 24-hour UTC window read from the same Neon route/metric/length, per-bucket series retained, compared against the baseline band (−25.6 % / +29.5 %) and against the 10 GB/month ceiling, with the method recorded | manual measurement (documented, repeatable) | the recorded before/after windows in `docs/ops/tasks-neon-egress-measurement.md` |
+
+**E2E note:** AC1–AC5 and AC7 are API/automation surfaces with no user-visible
+app flow, so E2E is not the right layer; the matrix names the integration,
+unit and script layers explicitly instead, and AC6's user-visible half (the
+board) is covered by the board's own contract test plus the egress record.
+
+## Risks and resolved decisions
+
+1. **The client reads comment prose today because the facts are shaped like
+   strings.** `_projection_texts` reconstructs comment text from booleans
+   because that is what the projection shipped. Resolved: the server returns
+   structured facts (slice 3) and the client consumes them. The intermediate
+   step (facts added, bodies still present) exists so no deploy breaks a
+   reader.
+2. **A per-task revision table is more schema than a hash.** Resolved: the
+   house already owns this pattern (`TaskListRevision` + triggers), and a
+   payload-hash validator would still pay the full read to compute the hash —
+   it saves bytes but not work, and it silently invalidates on every payload
+   shape change. The explicit revision plus a contract version is the durable
+   form.
+3. **The readers run from the workspace checkout, not the deployed repo.**
+   The client migration is live only after the workspace repo syncs. Resolved:
+   the client keeps working against the old server, so deploy order is free;
+   AC5's differential run is executed from the workspace checkout, which is
+   the copy that actually runs.
+4. **Removing comment bodies could break a reader nobody enumerated.** The
+   reader set in this repo is finite and named above, but a reader outside
+   this repo could exist. Resolved: bodies are removed **last**, in its own
+   commit, after the in-repo readers are migrated — and the removal is
+   grep-verified across the repo for `latestProgressComment` /
+   `latestDeliveryComment` consumers before that commit lands.
+5. **Egress measurement is noisy.** Resolved by the existing method: closed
+   24-hour windows, the same route and metric, the retained per-bucket series,
+   and the ±band — never a point estimate, and never a window chosen at read
+   time.
+6. **The gate vocabulary is untouched.** Resolved: the same helpers
+   (`_deliveryEvidence.ts`, `_workflowProjection.ts`) back both routes, so
+   the verdict definition has one implementation. AC5 is a differential test
+   over that single implementation, not a re-specification of the gates.
+
+## Open questions
+
+- Does the description carried by the compact route need truncation for very
+  long descriptions? (Decision deferred to slice 1's measurement: the compact
+  payload must stay ≥ 10x smaller, and a 10 KB description is not a thread.)
+- Should the detail route also gain a per-task conditional read for human
+  consumers? Out of scope for this task — the board path is unchanged by
+  design (AC6).
