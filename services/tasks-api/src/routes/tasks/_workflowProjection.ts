@@ -309,8 +309,16 @@ export async function loadWorkflowProjection(taskId: string) {
   return {
     id: mapped.id,
     title: mapped.title,
+    // The spec fields, taken from the SAME `mapTask` result the route
+    // already computes — no extra query, no second round trip.
+    //
+    // A reader that reads the description (the spec-reading gates do) cannot
+    // migrate onto the compact route alone without them: the projection would
+    // blind it. Task feb028e2, slice 1.
+    description: mapped.description,
     status: mapped.status,
     taskType: mapped.taskType,
+    specChecksum: mapped.specChecksum,
     priority: mapped.priority,
     assignee: mapped.assignee,
     blocked: mapped.blocked,
