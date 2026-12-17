@@ -41,6 +41,7 @@ import {
   childSelectsEveryWorkspace,
   childWorkspaceSelectors,
   childrenRunningInWorkspace,
+  commandPrefix,
   commandSelectsEveryWorkspace,
   commandWorkspaces,
   defaultNpmrcPaths,
@@ -1920,6 +1921,166 @@ describe('the prefix the npmrc files name', () => {
     const chain = defaultNpmrcPaths(
       { HOME: home },
       { home, projectNpmrcPath: noProject },
+    );
+    assert.equal(chain[2], join(prefix, 'etc', 'npmrc'));
+    assert.equal(
+      chain.includes(join(prefix, 'etc', 'npmrc')),
+      true,
+      'the chain names the global file npm reads',
+    );
+
+    // And the child npm runs in every workspace is covered in every
+    // workspace.
+    assert.equal(childRunsInEveryWorkspace(child, {}), true);
+    assert.deepEqual(
+      childrenRunningInWorkspace([child], CONTENT_SCHEDULER_WORKSPACE),
+      [child],
+    );
+  });
+});
+
+describe('commandPrefix', () => {
+  it('reads both spellings and stops at the -- that ends npm\'s flags', () => {
+    assert.equal(
+      commandPrefix(['npm', 'run', 'start', '--prefix', '/opt/cli']),
+      '/opt/cli',
+    );
+    assert.equal(
+      commandPrefix(['npm', 'run', 'start', '--prefix=/opt/cli']),
+      '/opt/cli',
+    );
+    // Everything after `--` belongs to the script, not to npm.
+    assert.equal(
+      commandPrefix(['npm', 'run', 'start', '--', '--prefix', '/opt/cli']),
+      null,
+    );
+    assert.equal(commandPrefix(['npm', 'run', 'start']), null);
+    assert.equal(commandPrefix(undefined), null);
+    assert.equal(commandPrefix('npm run start'), null);
+  });
+});
+
+describe('the prefix the COMMAND LINE names', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-cli-prefix-'));
+  const noProject = join(dir, 'no-project.npmrc');
+
+  function npmrcFile(name, content) {
+    const path = join(dir, name);
+    writeFileSync(path, content, 'utf8');
+    return path;
+  }
+
+  function homeWith(name, content) {
+    const home = join(dir, name);
+    mkdirSync(home, { recursive: true });
+    if (content !== null) {
+      writeFileSync(join(home, '.npmrc'), content, 'utf8');
+    }
+    return home;
+  }
+
+  it('reads the prefix the command line names', () => {
+    // npm ranks `--prefix` ABOVE every file tier. Measured on npm
+    // 11.20.0: `npm --prefix <dir> config get prefix` answered `<dir>`
+    // and `npm config get globalconfig` answered `<dir>/etc/npmrc`.
+    assert.equal(
+      npmGlobalPrefix(
+        {},
+        {
+          projectNpmrcPath: noProject,
+          command: ['npm', 'run', 'start', '--prefix', '/opt/cli-prefix'],
+        },
+      ),
+      '/opt/cli-prefix',
+    );
+  });
+
+  it('reads the --prefix=VALUE spelling', () => {
+    assert.equal(
+      npmGlobalPrefix(
+        {},
+        {
+          projectNpmrcPath: noProject,
+          command: ['npm', 'run', 'start', '--prefix=/opt/cli-equals'],
+        },
+      ),
+      '/opt/cli-equals',
+    );
+  });
+
+  it('MOVES the global file to the prefix the command line names', () => {
+    // npm's global config file IS `<prefix>/etc/npmrc`, so a prefix on
+    // the command line moves it exactly as a prefix in a file does.
+    const home = homeWith('home-cli', 'prefix = /opt/user-prefix\n');
+    const paths = defaultNpmrcPaths(
+      { HOME: home },
+      {
+        home,
+        projectNpmrcPath: noProject,
+        command: ['npm', 'run', 'start', '--prefix', '/opt/cli-prefix'],
+      },
+    );
+    assert.equal(paths[1], join(home, '.npmrc'));
+    assert.equal(paths[2], '/opt/cli-prefix/etc/npmrc');
+  });
+
+  it('prefers the COMMAND LINE over the environment, the project .npmrc and the user .npmrc', () => {
+    // Measured: with the environment, the project's `.npmrc` and the
+    // user's `.npmrc` each naming a prefix of their own, the flag's
+    // prefix won every time.
+    const project = npmrcFile('project-cli.npmrc', 'prefix = /opt/project-prefix\n');
+    const home = homeWith('home-cli-tier', 'prefix = /opt/user-prefix\n');
+    const builtin = npmrcFile('builtin-cli.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        { npm_config_prefix: '/opt/from-env' },
+        {
+          home,
+          projectNpmrcPath: project,
+          builtinConfigPath: builtin,
+          command: ['npm', 'run', 'start', '--prefix', '/opt/cli-prefix'],
+        },
+      ),
+      '/opt/cli-prefix',
+    );
+  });
+
+  it('ignores a --prefix after the -- that ends npm\'s flags', () => {
+    const builtin = npmrcFile('builtin-cli-after.npmrc', 'prefix = /opt/builtin\n');
+    assert.equal(
+      npmGlobalPrefix(
+        {},
+        {
+          projectNpmrcPath: noProject,
+          builtinConfigPath: builtin,
+          command: ['npm', 'run', 'start', '--', '--prefix', '/opt/script-arg'],
+        },
+      ),
+      '/opt/builtin',
+    );
+  });
+
+  it('covers a child the global file runs in every workspace when the COMMAND LINE names the prefix', () => {
+    // Quinn review 23's counter-example, as a test: a child whose
+    // command carries `--prefix <dir>` moves npm's global file to
+    // `<dir>/etc/npmrc`, and a chain that keeps naming the builtin
+    // prefix's file reads a file npm does not -- so the child npm runs
+    // in EVERY workspace is read as one that runs nowhere.
+    const prefix = join(dir, 'cli-prefix');
+    mkdirSync(join(prefix, 'etc'), { recursive: true });
+    writeFileSync(join(prefix, 'etc', 'npmrc'), 'workspaces=true\n', 'utf8');
+    const home = homeWith('home-cli-counter', null);
+
+    const child = {
+      name: 'cli-prefix-plural',
+      command: ['npm', 'run', 'start', '--prefix', prefix],
+      defaults: { HOME: home },
+    };
+
+    // The child's chain names the global file npm reads.
+    const chain = defaultNpmrcPaths(
+      { HOME: home },
+      { home, projectNpmrcPath: noProject, command: child.command },
     );
     assert.equal(chain[2], join(prefix, 'etc', 'npmrc'));
     assert.equal(
