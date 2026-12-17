@@ -217,7 +217,8 @@ function resultFailureType(lines, index) {
  *
  * @param {string} cwd  the repository root
  * @returns {Promise<{failed: string[], okCount: number, fileFailure: string|null,
- *   status: number, suiteFailures: {name: string, explained: boolean}[]}>}
+ *   status: number, exitSignal: string|null,
+ *   suiteFailures: {name: string, explained: boolean}[]}>}
  */
 function runSuite(cwd) {
   return new Promise((settle) => {
@@ -231,7 +232,7 @@ function runSuite(cwd) {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       const failed = [];
       const suiteFailures = [];
       let fileFailure = null;
@@ -270,7 +271,10 @@ function runSuite(cwd) {
         }
         failed.push(name);
       }
-      settle({ failed, okCount, fileFailure, status: code ?? 1, suiteFailures });
+      // The SIGNAL is carried next to the status: a process killed by a
+      // signal has no exit code, and `code ?? 1` would report an exit
+      // code the run never had (Quinn review 32).
+      settle({ failed, okCount, fileFailure, status: code ?? 1, exitSignal: signal ?? null, suiteFailures });
     });
     running = child;
   });
@@ -467,7 +471,7 @@ for (const mutation of MUTATIONS) {
   writeBackup(original);
   try {
     writeFileSync(SOURCE_PATH, mutated, 'utf8');
-    const { failed, okCount, fileFailure, status, suiteFailures } = await runSuite(REPO_ROOT);
+    const { failed, okCount, fileFailure, status, exitSignal, suiteFailures } = await runSuite(REPO_ROOT);
     if (fileFailure !== null || okCount + failed.length === 0) {
       // NO TEST RAN. The suite could not load the module under mutation,
       // so this run measured nothing about the pin: it is not a catch, not
@@ -508,6 +512,8 @@ for (const mutation of MUTATIONS) {
         applied: true,
         suiteFailures: unexplained.map((failure) => failure.name),
         failedTests: newFailures,
+        exitStatus: status,
+        exitSignal,
       });
       continue;
     }
@@ -543,6 +549,13 @@ console.log('\nnon-vacuity: every mutation must be caught, and by the test that 
 for (const row of rows) {
   console.log(`${row.id}  ${row.verdict}`);
   console.log(`    defect : ${row.defect}`);
+  // A suite-level failure the harness OBSERVED and a suite that merely
+  // exited non-zero are two different mechanisms, and the line says which
+  // one this row is (Quinn review 32).
+  const suiteFailedPhrase =
+    row.verdict === 'SUITE FAILED' && row.suiteFailures.length === 0
+      ? '(nothing — no catch is attributed: the suite exited non-zero and no test reported a failure)'
+      : '(nothing — no catch is attributed: the suite failed at the suite level)';
   console.log(
     `    caught : ${
       row.caught.length > 0
@@ -550,7 +563,7 @@ for (const row of rows) {
         : row.verdict === 'SUITE DID NOT RUN'
           ? '(nothing — the suite could not run, so no test was measured)'
           : row.verdict === 'SUITE FAILED'
-            ? '(nothing — no catch is attributed: the suite failed at the suite level)'
+            ? suiteFailedPhrase
             : row.measured
               ? '(nothing — the mutation SURVIVED)'
               : '(nothing — the row was NOT APPLIED, so no test was measured)'
@@ -574,7 +587,19 @@ for (const row of rows) {
     // catch list stays empty — the run is not a clean measurement — and
     // the report says what the run DID measure.
     const failedTests = row.failedTests ?? [];
-    if (failedTests.length === 0) {
+    if (row.suiteFailures.length === 0) {
+      // The suite exited non-zero, NO test reported a failure, and the
+      // harness observed NO suite-level failure: the failure is outside
+      // the report, so the row must not name a suite-level failure it
+      // never saw (Quinn review 32). The row is still not green — the
+      // suite did not pass — and the exit code is still 1.
+      const how = row.exitSignal
+        ? `the suite process was KILLED by ${row.exitSignal}`
+        : `the suite exited with code ${row.exitStatus}`;
+      console.log(
+        `    ${how} under this mutation — no test reported a failure and NO suite-level failure was observed, so the failure is in no test's result and no catch is attributed`,
+      );
+    } else if (failedTests.length === 0) {
       console.log(
         `    the suite failed under this mutation at the suite level (node reported: ${row.suiteFailures.join(', ') || 'a failure no test reported'}) — no test was measured, so this pin was NOT exercised`,
       );
@@ -601,7 +626,15 @@ const applied = rows.filter((row) => row.applied).length;
 const measured = rows.filter((row) => row.measured).length;
 const unattributed = rows.filter((row) => row.measured && row.named === false).map((row) => row.id);
 const unmeasured = rows.filter((row) => row.verdict === 'SUITE DID NOT RUN').map((row) => row.id);
-const suiteFailed = rows.filter((row) => row.verdict === 'SUITE FAILED').map((row) => row.id);
+// The two SUITE FAILED mechanisms are counted on their own: a suite-level
+// failure the harness OBSERVED, and a suite that exited non-zero with no
+// failing test and no suite-level failure observed (Quinn review 32).
+const suiteFailed = rows
+  .filter((row) => row.verdict === 'SUITE FAILED' && row.suiteFailures.length > 0)
+  .map((row) => row.id);
+const suiteExited = rows
+  .filter((row) => row.verdict === 'SUITE FAILED' && row.suiteFailures.length === 0)
+  .map((row) => row.id);
 console.log(
   `\n${applied} of ${MUTATIONS.length} mutations applied${
     measured === applied ? '' : `, ${measured} measured`
@@ -616,6 +649,10 @@ console.log(
   }${
     suiteFailed.length > 0
       ? `, ${suiteFailed.length} not measured (${suiteFailed.join(', ')}: the suite failed at the suite level, so no catch is attributed)`
+      : ''
+  }${
+    suiteExited.length > 0
+      ? `, ${suiteExited.length} not measured (${suiteExited.join(', ')}: the suite exited non-zero with no failing test and no suite-level failure, so no catch is attributed)`
       : ''
   }${
     notApplied > 0 ? `, ${notApplied} not applied (nothing was measured for those rows)` : ''
