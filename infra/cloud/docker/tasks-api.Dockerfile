@@ -55,15 +55,17 @@ WORKDIR /app
 # them deterministically from package-lock.json.
 COPY package-lock.json package.json ./
 COPY packages/otel-node/package.json ./packages/otel-node/
+COPY packages/service-auth/package.json ./packages/service-auth/
 COPY services/tasks-api/package.json ./services/tasks-api/
 
 # Install tasks-api + its workspace deps with a frozen lockfile.
 # `--include-workspace-root` is required so npm also installs the root
 # devDependencies (jsdom).
-RUN npm ci --workspace services/tasks-api --workspace packages/otel-node --include-workspace-root
+RUN npm ci --workspace services/tasks-api --workspace packages/otel-node --workspace packages/service-auth --include-workspace-root
 
 # Runtime source — workspace package + service.
 COPY packages/otel-node ./packages/otel-node
+COPY packages/service-auth ./packages/service-auth
 COPY services/tasks-api ./services/tasks-api
 
 # Production runtime config.

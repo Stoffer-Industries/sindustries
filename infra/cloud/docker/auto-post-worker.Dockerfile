@@ -44,14 +44,16 @@ WORKDIR /app
 # them deterministically from package-lock.json.
 COPY package-lock.json package.json ./
 COPY packages/otel-node/package.json ./packages/otel-node/
+COPY packages/service-auth/package.json ./packages/service-auth/
 COPY services/content-scheduler-api/package.json ./services/content-scheduler-api/
 
 # Install content-scheduler-api + its workspace deps with a frozen lockfile.
-RUN npm ci --workspace services/content-scheduler-api --workspace packages/otel-node --include-workspace-root
+RUN npm ci --workspace services/content-scheduler-api --workspace packages/otel-node --workspace packages/service-auth --include-workspace-root
 
 # Runtime source — service source tree (worker entrypoint + reconciliation
 # + BullMQ adapter + Prisma schema).
 COPY packages/otel-node ./packages/otel-node
+COPY packages/service-auth ./packages/service-auth
 COPY services/content-scheduler-api ./services/content-scheduler-api
 
 # Prisma client must be generated before the worker boots — both the

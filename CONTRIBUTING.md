@@ -121,6 +121,7 @@ CI currently covers:
 - Rust workflow tests + clippy (`feature-task-workflow-tests`, `feature-task-clippy`; `agents/workflows/feature-task`)
 - Ash verifier tests (`ash-tests`)
 - OpenTelemetry Node package unit tests (`otel-node-tests`)
+- Shared service authenticator package unit tests (`service-auth-tests`; `packages/service-auth`)
 - Design system sync (`design-system-sync`)
 - `frontend-design-system-lint` (the frontend `@shadcn/lint` design-system lint wiring and its unit tests)
 - `no-absolute-paths-lint` (the repo lint that fails on hard-coded absolute paths such as `~/` or `/Users/<name>/`; its scanned roots and opt-outs are documented under *Path-lint scope* below)
@@ -196,6 +197,7 @@ behind.
 
 Cross-package / domain checks (now invoked by `budget-api-unit`):
 - `packages/budget-domain` test + typecheck scripts (`packages/budget-domain/package.json`)
+- `packages/service-auth` test script (`packages/service-auth/package.json`), run by the `service-auth-tests` job
 - `apps/budget-mobile` typecheck (`apps/budget-mobile/package.json`)
 
 Closed: see `docs/repo-audits/2026-W38.md` F4 and PR #673.
