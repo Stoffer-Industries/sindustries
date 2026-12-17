@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -2487,6 +2488,113 @@ def golden_projection_comment(entry):
     }
 
 
+# --- the structured projection (task feb028e2, slices 3a and 3b) -----------
+#
+# The projection that ships the structured facts carries no prose for the
+# facts a reader acts on: the marker class, the delivery URLs, the
+# tech-design value and the "the checklist says the delivery is missing"
+# verdict. The builder below re-derives those facts from the same thread,
+# with its OWN implementations of the rules, so the differential compares
+# two derivations rather than one derivation with itself.
+
+GOLDEN_MISSING_DELIVERY = "missing `[implementer-prs]`"
+GOLDEN_URL_PATTERN = re.compile(r"https?://[^\s)>]+")
+
+
+def golden_marker_class(text, prefixes):
+    stripped = str(text or "").lstrip()
+    for prefix in prefixes:
+        if stripped.startswith(prefix):
+            return prefix
+    return None
+
+
+def golden_urls(text):
+    urls = []
+    seen = set()
+    for match in GOLDEN_URL_PATTERN.finditer(str(text or "")):
+        url = match.group(0).rstrip(".,)")
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def golden_tech_design_ref(comments):
+    """The FIRST NON-EMPTY tagged value — the rule `tech_design_url` uses."""
+    for entry in comments:
+        text = str(entry.get("text") or entry.get("body") or "").strip()
+        if not text.startswith(agent_task_queue.TECH_DESIGN_TAG):
+            continue
+        value = text[len(agent_task_queue.TECH_DESIGN_TAG):].strip()
+        if value:
+            return value
+    return None
+
+
+def golden_structured_comment(entry, kind):
+    if entry is None:
+        return None
+    prefixes = (
+        agent_task_queue.DELIVERY_TAGS
+        if kind == "delivery"
+        else agent_task_queue.PROGRESS_TAGS
+    )
+    text = str(entry.get("text") or entry.get("body") or "")
+    return {
+        "id": entry.get("id"),
+        "author": entry.get("author"),
+        "text": text,
+        "createdAt": entry.get("createdAt"),
+        "updatedAt": entry.get("updatedAt"),
+        "kind": kind,
+        "markerClass": golden_marker_class(text, prefixes),
+        "deliveryUrls": golden_urls(text) if kind == "delivery" else [],
+        "reportsMissingDelivery": (
+            GOLDEN_MISSING_DELIVERY in text.lower() if kind == "progress" else False
+        ),
+    }
+
+
+def golden_structured_projection(detail_task):
+    """The projection the API returns once it ships the structured facts.
+
+    Mirrors the server's slice-3a/3b facts: the marker booleans are
+    ``EXISTS`` over the trimmed body with ``startsWith``, the two comments
+    carry ``kind``/``markerClass``/``deliveryUrls``, the progress comment
+    carries ``reportsMissingDelivery``, and ``techDesignRef`` is the FIRST
+    NON-EMPTY tagged value.
+    """
+    comments = detail_task.get("comments") or []
+
+    def body(entry):
+        return str(entry.get("text") or entry.get("body") or "").lstrip()
+
+    def last_with(prefixes):
+        for entry in reversed(comments):
+            if any(body(entry).startswith(prefix) for prefix in prefixes):
+                return entry
+        return None
+
+    delivery = last_with(agent_task_queue.DELIVERY_TAGS)
+    progress = last_with(agent_task_queue.PROGRESS_TAGS)
+    projection = {
+        key: value for key, value in detail_task.items() if key != "comments"
+    }
+    projection["hasTechDesign"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_TAG) for entry in comments
+    )
+    projection["hasTechDesignWaiver"] = any(
+        body(entry).startswith(agent_task_queue.TECH_DESIGN_WAIVER_TAG)
+        for entry in comments
+    )
+    projection["hasDeliveryMarker"] = delivery is not None
+    projection["techDesignRef"] = golden_tech_design_ref(comments)
+    projection["latestDeliveryComment"] = golden_structured_comment(delivery, "delivery")
+    projection["latestProgressComment"] = golden_structured_comment(progress, "progress")
+    return projection
+
+
 def golden_corpus():
     """The seeded board: every branch the classifier can take."""
     design = golden_comment(GOLDEN_DESIGN, id="c-design")
@@ -2625,29 +2733,66 @@ class GoldenClassificationTest(unittest.TestCase):
     def test_projection_classifies_the_seeded_board_like_the_detail_route(self):
         corpus = golden_corpus()
         self.assertGreaterEqual(len(corpus), 20)
-        for detail_task in corpus:
-            projection_task = golden_projection(detail_task)
+        for builder in (golden_projection, golden_structured_projection):
+            for detail_task in corpus:
+                projection_task = builder(detail_task)
+                expected = agent_task_queue.classify_task(detail_task, self.delivery_prs)
+                actual = agent_task_queue.classify_task(projection_task, self.delivery_prs)
+                self.assertEqual(
+                    actual,
+                    expected,
+                    f"task {detail_task.get('id')} classifies differently "
+                    f"when hydrated through {builder.__name__}",
+                )
+
+    def test_the_structured_projection_classifies_with_no_comment_body(self):
+        """Slice 3(c) drops the body; the verdict must not move without it.
+
+        The client reads the structured facts, so the projection with every
+        comment body removed has to classify the seeded board exactly like
+        the detail route. This is the rehearsal for the slice that removes
+        the body: if a reader still reads prose, this test fails here
+        instead of in production.
+        """
+        for detail_task in golden_corpus():
+            projection_task = golden_structured_projection(detail_task)
+            for slot in ("latestDeliveryComment", "latestProgressComment"):
+                comment = projection_task.get(slot)
+                if isinstance(comment, dict):
+                    comment.pop("text", None)
+                    comment.pop("body", None)
             expected = agent_task_queue.classify_task(detail_task, self.delivery_prs)
             actual = agent_task_queue.classify_task(projection_task, self.delivery_prs)
             self.assertEqual(
                 actual,
                 expected,
                 f"task {detail_task.get('id')} classifies differently "
-                "when hydrated through the projection",
+                "when the projection carries no comment body",
+            )
+
+    def test_the_structured_projection_reads_the_facts_and_not_the_texts(self):
+        """The facts path must be the one the structured projection takes."""
+        for detail_task in golden_corpus():
+            projection_task = golden_structured_projection(detail_task)
+            self.assertTrue(
+                agent_task_queue._projection_carries_facts(projection_task)
+            )
+            facts = agent_task_queue._comment_facts(projection_task)
+            self.assertEqual(
+                facts,
+                agent_task_queue._comment_facts(detail_task),
+                f"task {detail_task.get('id')} yields different facts",
             )
 
     def test_projection_extracts_the_same_delivery_urls(self):
         for detail_task in golden_corpus():
-            projection_task = golden_projection(detail_task)
-            self.assertEqual(
-                agent_task_queue._delivery_urls(
-                    agent_task_queue._comment_texts(projection_task)
-                ),
-                agent_task_queue._delivery_urls(
-                    agent_task_queue._comment_texts(detail_task)
-                ),
-                f"task {detail_task.get('id')} yields different delivery URLs",
-            )
+            for builder in (golden_projection, golden_structured_projection):
+                projection_task = builder(detail_task)
+                self.assertEqual(
+                    agent_task_queue._comment_facts(projection_task)["deliveryUrls"],
+                    agent_task_queue._comment_facts(detail_task)["deliveryUrls"],
+                    f"task {detail_task.get('id')} yields different delivery URLs",
+                )
 
     def test_projection_keeps_the_same_top_attention_owner(self):
         for detail_task in golden_corpus():

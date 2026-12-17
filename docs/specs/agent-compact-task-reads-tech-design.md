@@ -226,6 +226,52 @@ remainder is non-empty. The parity test caught this: the first draft of the
 expectation table asserted `tagged_values` semantics, which is a different
 rule from the one the reader uses.
 
+#### Slice 3(b) as implemented — the client reads the facts
+
+Slice 3(a) shipped the facts; this slice moved the READERS onto them. The
+client no longer reads prose: every comment-derived fact a reader acts on
+now arrives as a field.
+
+**One entry point.** `_comment_facts(task)`
+(`agents/skills/ops/tasks-api/scripts/agent_task_queue.py`) is the only way
+the classifier learns anything about the comment thread. It resolves three
+shapes:
+
+1. a **detail-hydrated** task — the facts are derived from the thread;
+2. a **structured projection** — the facts are the fields the server
+   shipped (slice 3a);
+3. a **legacy projection** (a server that predates slice 3a) — the facts are
+   rebuilt from the older booleans, exactly as before.
+
+The third path is what keeps the client and the server deploy-order
+independent: the client can land before the server ships the facts, and the
+verdict does not move either way. The discriminator is the PRESENCE of
+`techDesignRef` — slice 3a added it, so its presence says the server is new
+enough.
+
+**One more fact was needed, and the design did not list it.** The
+classifier's checklist rule reads the LATEST PROGRESS COMMENT's body for the
+string `missing `[implementer-prs]``. That is a fact, not a piece of prose,
+so slice 3(a) was not enough: the server now ships
+`latestProgressComment.reportsMissingDelivery` — the same case-insensitive
+substring test, computed from the same body. This is the third rule to move
+across the boundary, so it is pinned the same way: the expectation table in
+`services/tasks-api/test/workflow-projection-facts.test.ts` and
+`agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`.
+
+**The tech-design reader moved too.**
+`pending_tech_design_approvals.py` reads `techDesignRef` and hydrates from
+the compact projection, so it stops pulling whole comment threads for one
+tagged value. It falls back to the detail route when the projection does not
+carry the fact, so a server that predates it cannot turn into an EMPTY
+pending queue.
+
+**The slice 3(c) rehearsal.** The golden corpus now builds the structured
+projection with EVERY comment body removed, and the classification must be
+identical to the detail route's. That test is the proof that no reader still
+reads prose — and it is the guard that makes slice 3(c) a deletion rather
+than a migration.
+
 ### Slice 4 — server: conditional reads on the compact route, scoped per task (AC3, AC4)
 
 **Files**
@@ -276,6 +322,7 @@ over-invalidate the readers, which is the hit rate the spec warns about.
 | `description`, `specChecksum` | **absent** | **added** (slice 1) |
 | `hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker` | present | unchanged |
 | `latestProgressComment` / `latestDeliveryComment` | `{id, author, body, createdAt, updatedAt}` | `{id, author, createdAt, updatedAt, kind, markerClass, deliveryUrls}` — **no `body`** (slice 3) |
+| `reportsMissingDelivery` (on the progress comment) | **absent** | **added** — the checklist verdict the classifier read out of the body (slice 3b) |
 | `techDesignRef` | **absent** | **added** — the tagged value of the `[tech-design]` comment (slice 3a) |
 | `approvals`, `attentionOwners`, `workflowGates` | present | unchanged (same helpers, same rows as the detail route) |
 | `ETag` header | absent | `W/"tasks-projection-v1-<revision>"` (slice 4) |

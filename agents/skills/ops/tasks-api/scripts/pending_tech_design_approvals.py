@@ -120,6 +120,20 @@ def tagged_values(comments: list[dict], tag: str) -> list[str]:
 
 
 def tech_design_url(task: dict) -> str | None:
+    """The tech-design document the task points at.
+
+    The compact projection ships the tagged VALUE as `techDesignRef` (task
+    feb028e2, slice 3a), so a projection-hydrated task is read from the
+    field. The projection's value is the SAME rule this function applies to
+    a thread — the FIRST NON-EMPTY tagged value — so both paths agree.
+
+    A task that carries neither the fact nor a thread yields None; the
+    reader falls back to the detail route in that case, so a missing field
+    alone never turns into an empty queue.
+    """
+    if "techDesignRef" in task:
+        value = task.get("techDesignRef")
+        return str(value) if value else None
     for value in tagged_values(task.get("comments") or [], "[tech-design]"):
         if value:
             return value
@@ -178,6 +192,44 @@ def fetch_task_detail(base_url: str, task_id: str) -> dict:
     return response.get("data") or {}
 
 
+def fetch_workflow_projection(base_url: str, task_id: str) -> dict:
+    """Fetch the compact workflow projection for one task.
+
+    The projection carries the tech-design VALUE (`techDesignRef`) and the
+    structured approvals, so it replaces the detail route's thread: one
+    small payload instead of every comment on the task.
+
+    This script's own `api_request` is used rather than the shared
+    client's, so the credential path stays the one this script already
+    authenticates with.
+    """
+    response = api_request("GET", base_url, f"/tasks/{task_id}/workflow-projection")
+    return response.get("data") or {}
+
+
+def fetch_task_for_approvals(base_url: str, task_id: str) -> dict:
+    """Hydrate one task for the pending-approvals reader.
+
+    The compact projection replaces the detail route's thread. A server that
+    predates the fact does not ship it, so the reader falls back to the
+    detail route rather than reporting an EMPTY queue (task feb028e2,
+    slice 3b). The projection is a strict subset of the detail payload, so
+    the fallback changes nothing but the bytes on the wire.
+    """
+    try:
+        projection = fetch_workflow_projection(base_url, task_id)
+    except Exception as error:  # noqa: BLE001
+        print(
+            f"projection read failed for task {task_id}: "
+            f"{type(error).__name__}: {error}",
+            file=sys.stderr,
+        )
+        projection = {}
+    if "techDesignRef" in projection:
+        return projection
+    return fetch_task_detail(base_url, task_id)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -203,7 +255,7 @@ def main() -> int:
     statuses = args.status or list(ACTIVE_STATUSES)
 
     candidates = [t for t in list_tasks(base, statuses) if needs_tech_design_review(t)]
-    tasks = [fetch_task_detail(base, t["id"]) for t in candidates]
+    tasks = [fetch_task_for_approvals(base, t["id"]) for t in candidates]
     pending = []
     for task in tasks:
         url = tech_design_url(task)

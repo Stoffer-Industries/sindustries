@@ -102,6 +102,62 @@ class TechDesignUrlTest(unittest.TestCase):
     def test_no_url(self):
         self.assertIsNone(p.tech_design_url({"comments": []}))
 
+    def test_reads_the_projection_fact(self):
+        """A projection-hydrated task carries the VALUE, not the thread."""
+        self.assertEqual(
+            p.tech_design_url({"techDesignRef": "https://example.com/design.md"}),
+            "https://example.com/design.md",
+        )
+
+    def test_the_projection_fact_wins_over_the_thread(self):
+        self.assertEqual(
+            p.tech_design_url(
+                {
+                    "techDesignRef": "https://example.com/from-projection.md",
+                    "comments": [
+                        {"text": "[tech-design] https://example.com/from-thread.md"}
+                    ],
+                }
+            ),
+            "https://example.com/from-projection.md",
+        )
+
+    def test_a_null_projection_fact_is_no_url(self):
+        self.assertIsNone(p.tech_design_url({"techDesignRef": None}))
+
+
+class FetchTaskForApprovalsTest(unittest.TestCase):
+    """The reader prefers the compact projection and falls back to detail.
+
+    A server that predates the fact does not ship `techDesignRef`, and a
+    reader that trusts the absence would report an EMPTY queue. The
+    fallback keeps the reader correct against either server.
+    """
+
+    def test_uses_the_projection_when_it_carries_the_fact(self):
+        with patch.object(
+            p, "fetch_workflow_projection", return_value={"techDesignRef": "u"}
+        ), patch.object(p, "fetch_task_detail", return_value={"comments": []}) as detail:
+            result = p.fetch_task_for_approvals("http://tasks.test", "task-1")
+        self.assertEqual(result, {"techDesignRef": "u"})
+        detail.assert_not_called()
+
+    def test_falls_back_to_detail_when_the_projection_has_no_fact(self):
+        with patch.object(
+            p, "fetch_workflow_projection", return_value={}
+        ), patch.object(p, "fetch_task_detail", return_value={"comments": []}) as detail:
+            result = p.fetch_task_for_approvals("http://tasks.test", "task-1")
+        self.assertEqual(result, {"comments": []})
+        detail.assert_called_once()
+
+    def test_falls_back_to_detail_when_the_projection_read_fails(self):
+        with patch.object(
+            p, "fetch_workflow_projection", side_effect=RuntimeError("boom")
+        ), patch.object(p, "fetch_task_detail", return_value={"comments": []}) as detail:
+            result = p.fetch_task_for_approvals("http://tasks.test", "task-1")
+        self.assertEqual(result, {"comments": []})
+        detail.assert_called_once()
+
 
 class NeedsTechDesignReviewTest(unittest.TestCase):
     def test_task_type_feature(self):

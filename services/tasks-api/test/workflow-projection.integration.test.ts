@@ -53,7 +53,7 @@ beforeAll(async () => {
           // Leading whitespace + the client prefix: the trimmed-startsWith rule.
           { author: 'Rowan', body: '   [tech-design] fixture plan' },
           { author: 'Rowan', body: '[implementer-prs] https://example.test/pr/1' },
-          { author: 'Rowan', body: '[feature-task-progress-checklist] step 1' }
+          { author: 'Rowan', body: '[feature-task-progress-checklist]\n- missing `[implementer-prs]`\n' }
         ]
       }
     }
@@ -128,6 +128,9 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
       '[feature-task-progress-checklist]'
     );
     expect(projection?.latestProgressComment?.deliveryUrls).toEqual([]);
+    // The checklist verdict, computed on the REAL row (slice 3b): the
+    // classifier reads this fact instead of the body it was read from.
+    expect(projection?.latestProgressComment?.reportsMissingDelivery).toBe(true);
 
     // Additive for now: the body still ships until slice 3c.
     expect(projection?.latestDeliveryComment?.text).toContain('[implementer-prs]');

@@ -214,25 +214,92 @@ GITHUB_PR_URL_RE = re.compile(
 )
 
 
-def _comment_texts(task: dict[str, Any]) -> list[str]:
-    """The comment texts the classifier reads.
+# The needle the checklist rule tests for: the progress comment reports the
+# implementer delivery as missing. The server ships the same fact
+# (`reportsMissingDelivery`), so the rule can be read from a field instead
+# of the prose (task feb028e2, slice 3b).
+MISSING_DELIVERY_NEEDLE = "missing `[implementer-prs]`"
 
-    A detail-hydrated task carries the whole thread. A projection-hydrated
-    task carries the thread's derived facts instead, so the texts are
-    rebuilt from them. The server computes those facts from the same rows,
-    with the same prefixes and the same ordering, that the detail route
-    uses, so both paths select the same markers and the same comments.
+
+def _comment_texts(task: dict[str, Any]) -> list[str]:
+    """The comment texts a DETAIL-hydrated task carries.
+
+    A projection-hydrated task carries no thread — it carries the derived
+    facts instead — so this reads the thread of a detail-hydrated task and
+    nothing else. Every reader goes through `_comment_facts`, which knows
+    both shapes.
+    """
+    return [
+        str(comment.get("text") or comment.get("body") or "").strip()
+        for comment in task.get("comments") or []
+    ]
+
+
+def _comment_facts(task: dict[str, Any]) -> dict[str, Any]:
+    """The comment-derived facts the classifier acts on.
+
+    A detail-hydrated task carries the thread; a projection-hydrated task
+    carries the SAME facts as fields. Both shapes must produce the same
+    verdict, so every reader goes through this function and no reader reads
+    prose itself.
+
+    The projection's structured facts (task feb028e2, slices 3a and 3b) are
+    ADDITIVE: a server that predates them ships neither `techDesignRef` nor
+    the per-comment facts, so the legacy projection path — which rebuilds
+    the texts from the older booleans — stays until the client and the
+    server are deployed together.
     """
     if "comments" in task:
-        return [
-            str(comment.get("text") or comment.get("body") or "").strip()
-            for comment in task.get("comments") or []
-        ]
-    return _projection_texts(task)
+        return _facts_from_texts(_comment_texts(task))
+    if _projection_carries_facts(task):
+        return _facts_from_projection(task)
+    return _facts_from_texts(_legacy_projection_texts(task))
 
 
-def _projection_texts(projection: dict[str, Any]) -> list[str]:
-    """Rebuild the comment texts the queue reads from a workflow projection.
+def _projection_carries_facts(projection: dict[str, Any]) -> bool:
+    """Whether the projection ships the structured facts (slice 3a).
+
+    `techDesignRef` is the marker: slice 3a added it, and it is present on
+    every projection the new server produces (null when the task has no
+    tech design). Its PRESENCE says the server is new enough.
+    """
+    return "techDesignRef" in projection
+
+
+def _facts_from_projection(projection: dict[str, Any]) -> dict[str, Any]:
+    """The facts a structured projection ships.
+
+    Each one is the server's own rule, computed from the same rows, with
+    the same prefixes and the same ordering, that the detail route uses.
+    """
+    delivery = projection.get("latestDeliveryComment")
+    progress = projection.get("latestProgressComment")
+    delivery = delivery if isinstance(delivery, dict) else {}
+    progress = progress if isinstance(progress, dict) else {}
+    urls = delivery.get("deliveryUrls")
+    return {
+        "hasTechDesign": bool(projection.get("hasTechDesign")),
+        "hasTechDesignWaiver": bool(projection.get("hasTechDesignWaiver")),
+        "hasDeliveryMarker": bool(projection.get("hasDeliveryMarker")),
+        "deliveryUrls": [str(url) for url in urls] if isinstance(urls, list) else [],
+        "reportsMissingDelivery": bool(progress.get("reportsMissingDelivery")),
+    }
+
+
+def _facts_from_texts(texts: list[str]) -> dict[str, Any]:
+    """The facts a thread of comment texts yields."""
+    progress = _latest_progress_comment(texts)
+    return {
+        "hasTechDesign": _has_prefix(texts, (TECH_DESIGN_TAG,)),
+        "hasTechDesignWaiver": _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,)),
+        "hasDeliveryMarker": _has_prefix(texts, DELIVERY_TAGS),
+        "deliveryUrls": _delivery_urls(texts),
+        "reportsMissingDelivery": MISSING_DELIVERY_NEEDLE in progress.lower(),
+    }
+
+
+def _legacy_projection_texts(projection: dict[str, Any]) -> list[str]:
+    """Rebuild the comment texts from a projection that predates the facts.
 
     The projection replaces the thread with five facts: a boolean for the
     tech design marker, one for its waiver, one for the delivery evidence,
@@ -520,8 +587,7 @@ def classify_task(
 
     status = str(task.get("status") or "").lower()
     task_type = str(task.get("taskType") or "").lower()
-    texts = _comment_texts(task)
-    latest_progress = _latest_progress_comment(texts)
+    facts = _comment_facts(task)
 
     if status == "open" and task_type in IMPLEMENTATION_TYPES:
         # Since task 3ba96b5e split the bundled ready gate, a task can only
@@ -530,9 +596,9 @@ def classify_task(
         # task condition, not a `ready` one — see the mirrored check below,
         # which is now unreachable in practice but left in place as a
         # harmless no-op in case pipeline behavior changes again.
-        has_design = _has_prefix(texts, (TECH_DESIGN_TAG,))
+        has_design = facts["hasTechDesign"]
         has_approval = _tech_design_approved(task)
-        has_waiver = _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,))
+        has_waiver = facts["hasTechDesignWaiver"]
         if not has_design and not has_waiver:
             return "ACTIONABLE", "tech design or explicit waiver is missing"
         if has_approval or has_waiver:
@@ -540,9 +606,9 @@ def classify_task(
         return "WAITING_EXTERNAL", "tech design is waiting for approval"
 
     if status == "ready" and task_type in IMPLEMENTATION_TYPES:
-        has_design = _has_prefix(texts, (TECH_DESIGN_TAG,))
+        has_design = facts["hasTechDesign"]
         has_approval = _tech_design_approved(task)
-        has_waiver = _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,))
+        has_waiver = facts["hasTechDesignWaiver"]
         if not has_design and not has_waiver:
             return "ACTIONABLE", "tech design or explicit waiver is missing"
         if has_approval or has_waiver:
@@ -550,20 +616,20 @@ def classify_task(
         return "WAITING_EXTERNAL", "tech design is waiting for approval"
 
     if status == "doing" and task_type in IMPLEMENTATION_TYPES:
-        has_design = _has_prefix(texts, (TECH_DESIGN_TAG,))
+        has_design = facts["hasTechDesign"]
         has_approval = _tech_design_approved(task)
-        has_waiver = _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,))
+        has_waiver = facts["hasTechDesignWaiver"]
         if not has_design and not has_waiver:
             return "ACTIONABLE", "tech design or explicit waiver is missing"
         if not has_approval and not has_waiver:
             return "WAITING_EXTERNAL", "tech design is waiting for approval"
-        delivery_urls = _delivery_urls(texts)
+        delivery_urls = facts["deliveryUrls"]
         # A Lobster checklist is a snapshot taken when it ran. If the implementer
         # posted `[implementer-prs]` afterwards, the checklist's "missing delivery"
         # text is stale and must not outrank the live delivery evidence — otherwise
         # a delivered task is re-surfaced as ACTIONABLE forever. Mirrors the
         # acceptance branch, which already guards its checklist check with DELIVERY_TAGS.
-        if not delivery_urls and "missing `[implementer-prs]`" in latest_progress.lower():
+        if not delivery_urls and facts["reportsMissingDelivery"]:
             return "ACTIONABLE", "progress checklist says implementer delivery is missing"
         if delivery_urls:
             actionable_reasons: list[str] = []
@@ -587,9 +653,9 @@ def classify_task(
         return "ACTIONABLE", "implementation PR delivery has not been posted"
 
     if status == "acceptance":
-        if task_type in IMPLEMENTATION_TYPES and _has_prefix(texts, DELIVERY_TAGS):
+        if task_type in IMPLEMENTATION_TYPES and facts["hasDeliveryMarker"]:
             return "WAITING_EXTERNAL", "implementer delivery posted; verify review, QA, and post-merge state"
-        if "missing `[implementer-prs]`" in latest_progress.lower():
+        if facts["reportsMissingDelivery"]:
             return "ACTIONABLE", "progress checklist says implementer delivery is missing"
         return "WAITING_EXTERNAL", "task is in acceptance; verify review, QA, and post-merge state"
 
@@ -1432,7 +1498,7 @@ def fetch_linked_delivery_prs(
     linked_urls = {
         url
         for task in tasks
-        for url in _delivery_urls(_comment_texts(task))
+        for url in _comment_facts(task)["deliveryUrls"]
     }
 
     configured = _normalize_scanned_repos(repos) if repos is not None else None
