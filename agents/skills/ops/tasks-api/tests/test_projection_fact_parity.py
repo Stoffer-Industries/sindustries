@@ -1,0 +1,123 @@
+"""Client/server parity for the compact projection's new facts.
+
+Task feb028e2, slice 3a: the server now ships `deliveryUrls`, `markerClass`
+and `techDesignRef` so the queue can stop reading those facts out of the
+comment BODY (slice 3c removes the body).
+
+Moving a rule from the client to the server creates a rule that can DRIFT:
+two implementations, one expectation. The server's copies live in
+`services/tasks-api/src/routes/tasks/_workflowProjection.ts`
+(`extractDeliveryUrls`, `markerClassFor`, `taggedValue`).
+
+This file pins the CLIENT's copies to the SAME expectation table the server's
+`workflow-projection-facts.test.ts` uses. A change to one implementation that
+the other does not follow breaks the test on the side that moved — which is
+the point: the drift is caught, not documented.
+
+The client's own behaviour (the gate verdict) is unchanged by this slice; the
+client keeps reading the body until slice 3b moves it onto the facts.
+"""
+
+import importlib.util
+import pathlib
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).parents[1] / "scripts"
+
+
+def _load(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+agent_task_queue = _load("agent_task_queue", SCRIPTS / "agent_task_queue.py")
+pending_tech_design_approvals = _load(
+    "pending_tech_design_approvals", SCRIPTS / "pending_tech_design_approvals.py"
+)
+
+# The expectation table. The SAME cases, with the SAME expectations, are in
+# `services/tasks-api/test/workflow-projection-facts.test.ts`.
+URL_CASES = [
+    (
+        "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1202",
+        ["https://github.com/Stoffer-Industries/sindustries/pull/1202"],
+    ),
+    (
+        "[implementer-prs] https://example.test/pull/1 and https://example.test/pull/2",
+        ["https://example.test/pull/1", "https://example.test/pull/2"],
+    ),
+    # The tail trim: a sentence-final period or a closing paren is not part
+    # of the URL.
+    ("[implementer-prs] https://example.test/pull/1.", ["https://example.test/pull/1"]),
+    ("[implementer-prs] (https://example.test/pull/1)", ["https://example.test/pull/1"]),
+    # De-duplication: the same URL twice is one URL.
+    (
+        "[implementer-prs] https://example.test/pull/1 https://example.test/pull/1",
+        ["https://example.test/pull/1"],
+    ),
+    # Not a URL at all.
+    ("[implementer-prs] no link here", []),
+    # Only http/https.
+    ("[implementer-prs] ftp://example.test/pull/1", []),
+    # A `)` inside the path is excluded by the rule, so the URL stops there.
+    ("[implementer-prs] https://example.test/pull/1)", ["https://example.test/pull/1"]),
+]
+
+TECH_DESIGN_CASES = [
+    (
+        "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md",
+        "https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md",
+    ),
+    # Whitespace around the tag and the value is trimmed.
+    ("   [tech-design]   https://example.test/design.md   ", "https://example.test/design.md"),
+    # A comment that MERELY MENTIONS the tag carries no value.
+    ("please see [tech-design] above", None),
+    # The tag with no value carries none.
+    ("[tech-design]", None),
+    # A different tag is a different tag.
+    ("[tech-design-not-required] because it is a chore", None),
+]
+
+
+class DeliveryUrlRuleParityTest(unittest.TestCase):
+    """The URL rule the server now ships must equal the client's."""
+
+    def test_client_url_extraction_matches_the_shared_table(self):
+        for body, expected in URL_CASES:
+            with self.subTest(body=body):
+                self.assertEqual(agent_task_queue._delivery_urls([body]), expected)
+
+    def test_client_url_extraction_is_stable_across_calls(self):
+        # A module-level regex with `lastIndex` state would make the second
+        # call return a different answer. The rule is called once per task.
+        for body, expected in URL_CASES:
+            with self.subTest(body=body):
+                agent_task_queue._delivery_urls([body])
+                self.assertEqual(agent_task_queue._delivery_urls([body]), expected)
+
+
+class TaggedValueRuleParityTest(unittest.TestCase):
+    """The tagged-value rule the server now ships must equal the client's."""
+
+    def test_client_tagged_value_matches_the_shared_table(self):
+        for body, expected in TECH_DESIGN_CASES:
+            with self.subTest(body=body):
+                # `tech_design_url` is the reader's rule: the FIRST NON-EMPTY
+                # tagged value. The server's `techDesignRef` is this rule.
+                self.assertEqual(pending_tech_design_approvals.tech_design_url(
+                    {"comments": [{"text": body}]}
+                ), expected)
+                # `tagged_values` is the raw rule: it keeps an EMPTY remainder
+                # (the tag with nothing after it) and skips a body that does
+                # not START with the tag.
+                values = pending_tech_design_approvals.tagged_values(
+                    [{"text": body}], "[tech-design]"
+                )
+                self.assertEqual([value for value in values if value], [expected] if expected else [])
+
+
+if __name__ == "__main__":
+    unittest.main()

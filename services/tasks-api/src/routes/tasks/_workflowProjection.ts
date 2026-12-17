@@ -118,6 +118,94 @@ export function commentStartsWithPrefix(text: unknown, prefix: string): boolean 
 }
 
 /**
+ * The CLIENT's URL rule — `URL_RE = re.compile(r"https?://[^\s)>]+")` plus its
+ * `rstrip(".,)")` tail trim, in `agent_task_queue.py`.
+ *
+ * WHY THE SERVER OWNS IT (task feb028e2, slice 3a):
+ *
+ * The queue's delivery gate does not read a marker class — it reads the
+ * URLS. `_delivery_urls` (`agent_task_queue.py:286`) finds them in the
+ * delivery comment's BODY, and `fetch_linked_delivery_prs` (`:1435`) turns
+ * them into the linked-PR set the queue hydrates. Slice 3 removes the body
+ * from the projection, so the URL has to become a fact the server ships. A
+ * marker class is not a URL: `[implementer-prs]` names a vocabulary, the
+ * queue acts on `https://github.com/.../pull/N`.
+ *
+ * This is the same "one rule, two consumers" pattern as
+ * `CLIENT_STRIP_CODEPOINTS` above: the rule is spelled once here, and the
+ * Python copy in the client is pinned to the SAME expectations by the
+ * client-parity test, so the two cannot drift silently.
+ */
+export const CLIENT_URL_PATTERN = /https?:\/\/[^\s)>]+/g;
+
+/** The characters Python's `rstrip(".,)")` removes from a URL's tail. */
+export const CLIENT_URL_TRAILING_CHARS = '.,)';
+
+/**
+ * The URLs in a comment body, in the client's order, with the client's tail
+ * trim and the client's de-duplication.
+ */
+export function extractDeliveryUrls(body: string | null | undefined): string[] {
+  if (typeof body !== 'string' || body.length === 0) return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const match of body.matchAll(CLIENT_URL_PATTERN)) {
+    let url = match[0];
+    while (url.length > 0 && CLIENT_URL_TRAILING_CHARS.includes(url[url.length - 1])) {
+      url = url.slice(0, -1);
+    }
+    if (url.length > 0 && !seen.has(url)) {
+      seen.add(url);
+      urls.push(url);
+    }
+  }
+  return urls;
+}
+
+/**
+ * The marker a comment carries — the FIRST prefix the comment starts with,
+ * after the client's whitespace trim.
+ *
+ * The marker class is what the delivery-evidence rule matches; the URLs are
+ * what the queue acts on. The projection ships both, so neither has to be
+ * read out of prose.
+ */
+export function markerClassFor(
+  body: string | null | undefined,
+  prefixes: readonly string[]
+): string | null {
+  if (typeof body !== 'string') return null;
+  const stripped = stripClientWhitespace(body);
+  for (const prefix of prefixes) {
+    if (stripped.startsWith(prefix)) return prefix;
+  }
+  return null;
+}
+
+/**
+ * The value a tagged comment carries — the text AFTER the tag, trimmed with
+ * the client's whitespace set.
+ *
+ * This mirrors the client's `tagged_values`
+ * (`pending_tech_design_approvals.py:104`): trim, and only a comment that
+ * STARTS WITH the tag counts, so a comment that merely mentions
+ * `[tech-design]` is ignored.
+ *
+ * The projection's `techDesignRef` is the client's `tech_design_url` rule —
+ * the FIRST NON-EMPTY tagged value — so the SQL that picks the comment
+ * skips the ones whose remainder is empty. (`tagged_values` itself keeps
+ * empty remainders; `tech_design_url` is the one that skips them, and it is
+ * the one a reader prints.)
+ */
+export function taggedValue(body: string | null | undefined, tag: string): string | null {
+  if (typeof body !== 'string') return null;
+  const stripped = stripClientWhitespace(body);
+  if (!stripped.startsWith(tag)) return null;
+  const value = stripClientWhitespace(stripped.slice(tag.length));
+  return value.length > 0 ? value : null;
+}
+
+/**
  * `btrim(body, characters)` strips the CLIENT's whitespace set — the same
  * characters Python's `str.strip()` removes — so
  * `starts_with(btrim(body, <set>), prefix)` is the SQL spelling of
@@ -163,9 +251,19 @@ const TRIMMED_BODY_SQL = Prisma.raw(
   `btrim(c."body", ${CLIENT_STRIP_CODEPOINTS.map((codePoint) => `chr(${codePoint})`).join(' || ')})`
 );
 
+/**
+ * The CLIENT's whitespace set as `btrim`'s character-set argument, for a
+ * string other than `c."body"` — the tagged remainder, for example.
+ */
+const CLIENT_STRIP_CHARS_SQL = Prisma.raw(
+  CLIENT_STRIP_CODEPOINTS.map((codePoint) => `chr(${codePoint})`).join(' || ')
+);
+
 type WorkflowFactsRow = {
   hasTechDesign: boolean;
   hasTechDesignWaiver: boolean;
+  techDesignId: string | null;
+  techDesignBody: string | null;
   deliveryId: string | null;
   deliveryBody: string | null;
   deliveryAuthor: string | null;
@@ -205,6 +303,8 @@ export async function loadWorkflowFacts(
         WHERE c."taskId" = CAST(${taskId} AS uuid)
           AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
       ) AS "hasTechDesignWaiver",
+      t."id" AS "techDesignId",
+      t."body" AS "techDesignBody",
       d."id" AS "deliveryId",
       d."body" AS "deliveryBody",
       d."author" AS "deliveryAuthor",
@@ -238,12 +338,25 @@ export async function loadWorkflowFacts(
       ORDER BY c."createdAt" DESC, c."id" DESC
       LIMIT 1
     ) p ON true
+    LEFT JOIN LATERAL (
+      SELECT c."id", c."body"
+      FROM ${taskCommentRelation()} c
+      WHERE c."taskId" = CAST(${taskId} AS uuid)
+        AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_TAG})
+        AND length(
+          btrim(substr(c."body", CAST(${TECH_DESIGN_TAG.length + 1} AS integer)), ${CLIENT_STRIP_CHARS_SQL})
+        ) > 0
+      ORDER BY c."createdAt" ASC, c."id" ASC
+      LIMIT 1
+    ) t ON true
   `);
   const row = rows?.[0];
   if (!row) {
     return {
       hasTechDesign: false,
       hasTechDesignWaiver: false,
+      techDesignId: null,
+      techDesignBody: null,
       deliveryId: null,
       deliveryBody: null,
       deliveryAuthor: null,
@@ -259,21 +372,37 @@ export async function loadWorkflowFacts(
   return row;
 }
 
-function projectionComment(row: {
-  id?: string | null;
-  body?: string | null;
-  author?: string | null;
-  createdAt?: Date | null;
-  updatedAt?: Date | null;
-}) {
+function projectionComment(
+  row: {
+    id?: string | null;
+    body?: string | null;
+    author?: string | null;
+    createdAt?: Date | null;
+    updatedAt?: Date | null;
+  },
+  kind: 'progress' | 'delivery'
+) {
   if (!row?.id) return null;
-  return mapTaskComment({
+  const base = mapTaskComment({
     id: row.id,
     author: row.author ?? null,
     body: row.body ?? '',
     createdAt: row.createdAt,
     updatedAt: row.updatedAt ?? row.createdAt
   });
+  return {
+    ...base,
+    // Which of the two derived comments this is. Once the body is gone
+    // (slice 3c) the kind is the only thing that tells the two slots apart.
+    kind,
+    // The marker the comment carries. This is the vocabulary; it is NOT the
+    // URL — the queue acts on the URL, so `deliveryUrls` carries that too.
+    markerClass: markerClassFor(row.body, kind === 'delivery' ? DELIVERY_TAGS : PROGRESS_TAGS),
+    // The URLs the client finds in the body, in the client's order, with the
+    // client's tail trim and de-duplication. Additive: the body is still
+    // shipped until slice 3(c).
+    deliveryUrls: kind === 'delivery' ? extractDeliveryUrls(row.body) : []
+  };
 }
 
 /**
@@ -330,20 +459,26 @@ export async function loadWorkflowProjection(taskId: string) {
     hasTechDesign: facts.hasTechDesign === true,
     hasTechDesignWaiver: facts.hasTechDesignWaiver === true,
     hasDeliveryMarker: Boolean(facts.deliveryId),
+    // The tech-design document the task points at — the value the
+    // `[tech-design]` comment carries. The projection carried only the
+    // BOOLEAN before, which is not enough for a reader that has to print the
+    // link (`pending_tech_design_approvals.py`). Additive; the body still
+    // ships until slice 3(c).
+    techDesignRef: taggedValue(facts.techDesignBody, TECH_DESIGN_TAG),
     latestProgressComment: projectionComment({
       id: facts.progressId,
       body: facts.progressBody,
       author: facts.progressAuthor,
       createdAt: facts.progressCreatedAt,
       updatedAt: facts.progressUpdatedAt
-    }),
+    }, 'progress'),
     latestDeliveryComment: projectionComment({
       id: facts.deliveryId,
       body: facts.deliveryBody,
       author: facts.deliveryAuthor,
       createdAt: facts.deliveryCreatedAt,
       updatedAt: facts.deliveryUpdatedAt
-    }),
+    }, 'delivery'),
 
     // Unchanged from the detail contract, verbatim.
     approvals: mapped.approvals,
