@@ -77,8 +77,40 @@ TECH_DESIGN_CASES = [
     ("please see [tech-design] above", None),
     # The tag with no value carries none.
     ("[tech-design]", None),
+    # Whitespace BEFORE the tag, and nothing after it. The remainder must
+    # be sliced from the TRIMMED body: the server's filter that picks the
+    # tagged comment (the oldest one whose remainder is non-empty) used to
+    # slice the RAW body, so this comment's remainder read as "n]" —
+    # non-empty — and it shadowed a later, valid `[tech-design]` comment.
+    ("   [tech-design]", None),
     # A different tag is a different tag.
     ("[tech-design-not-required] because it is a chore", None),
+]
+
+# Which comment WINS when a task carries several. The client's rule is the
+# FIRST NON-EMPTY tagged value (`tech_design_url`); the server's rule is the
+# oldest tagged comment whose remainder is non-empty. The two must agree, or
+# the projection reports `hasTechDesign: true` with `techDesignRef: null`
+# and the task drops out of the pending-approvals list.
+#
+# The SAME cases are exercised against the real SQL in
+# `services/tasks-api/test/workflow-projection.integration.test.ts`.
+TECH_DESIGN_SELECTION_CASES = [
+    # One comment: the only value.
+    (["[tech-design] https://example.test/design.md"], "https://example.test/design.md"),
+    # The first comment's remainder is empty, so the second one wins. This
+    # is the case the raw-body filter got wrong.
+    (
+        ["   [tech-design]", "[tech-design] https://example.test/design.md"],
+        "https://example.test/design.md",
+    ),
+    # The first comment does not START with the tag, so it is not a match.
+    (
+        ["please see [tech-design] above", "[tech-design] https://example.test/design.md"],
+        "https://example.test/design.md",
+    ),
+    # No comment carries a value at all.
+    (["   [tech-design]"], None),
 ]
 
 # The checklist rule the client's classifier reads out of the progress
@@ -129,6 +161,19 @@ class TaggedValueRuleParityTest(unittest.TestCase):
                     [{"text": body}], "[tech-design]"
                 )
                 self.assertEqual([value for value in values if value], [expected] if expected else [])
+
+    def test_client_picks_the_first_non_empty_tagged_value(self):
+        # The rule the server's SQL filter implements: the oldest tagged
+        # comment whose remainder is non-empty. A comment whose remainder is
+        # empty does not shadow a later, valid one.
+        for bodies, expected in TECH_DESIGN_SELECTION_CASES:
+            with self.subTest(bodies=bodies):
+                self.assertEqual(
+                    pending_tech_design_approvals.tech_design_url(
+                        {"comments": [{"text": body} for body in bodies]}
+                    ),
+                    expected,
+                )
 
 
 class MissingDeliveryRuleParityTest(unittest.TestCase):

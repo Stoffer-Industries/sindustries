@@ -211,10 +211,14 @@ def fetch_task_for_approvals(base_url: str, task_id: str) -> dict:
     """Hydrate one task for the pending-approvals reader.
 
     The compact projection replaces the detail route's thread. A server that
-    predates the fact does not ship it, so the reader falls back to the
+    predates the fact does not ship the KEY, so the reader falls back to the
     detail route rather than reporting an EMPTY queue (task feb028e2,
-    slice 3b). The projection is a strict subset of the detail payload, so
-    the fallback changes nothing but the bytes on the wire.
+    slice 3b). "Does not ship it" is the KEY, not the value: a server that
+    knows the fact always ships `techDesignRef`, and a task with no design
+    ships it as null — that is the ANSWER, not a fallback case, and this
+    reader must not re-derive it from the thread. The projection is a strict
+    subset of the detail payload, so the fallback changes nothing but the
+    bytes on the wire.
     """
     try:
         projection = fetch_workflow_projection(base_url, task_id)
