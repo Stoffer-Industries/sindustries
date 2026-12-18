@@ -899,6 +899,57 @@ Computed from §5.4's rule, over the series retained in §5.4's block. Every num
 - **R2 — band.** Confirm that the governing band is the post-`2026-12-14T00:34:42Z` set (−19.9 % / +95.2 % around 1 029 336 441 B/day) and that the old band is retired for this task; and rule on the trend: raw comparison against the band, a trend-adjusted baseline against the measured slope (−198.8 MB/day, and the Friday/Saturday points once they close), or AC7's A/B recorded as **inconclusive by design** with the band, the trend and the shape ratio as its evidence.
 - **R3 — separability.** With the matched-hour shape ratio at 9.31× (median) and a −9 %/day trend in the same regime, is any pre/post reduction attributable to the client migration at all? If not, AC7's deliverable is the ceiling check and the measured band, and the A/B is recorded as a method that cannot answer the question it was written to answer.
 
-**The next read is bounded and before the merge.** Friday's and Saturday's daily windows close at `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` — before the merge can plausibly happen (it is still waiting on §5.6's approval), and the `2026-12-18T12:00:00Z` expiry takes the oldest buckets of this series with it, so the series is retained verbatim in §5.4's block rather than left to be re-read. Reading those two windows adds the week's second Saturday and separates the weekly cycle from the trend, which is the measurement R2's trend-adjusted option would need.
+**The next read is bounded and before the merge.** Friday's and Saturday's daily windows close at `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` — before the merge can plausibly happen (it waits on Quinn's approval of this PR; AC7's after-window is necessarily post-merge and does **not** gate the merge — §5.6, condition 2), and the `2026-12-18T12:00:00Z` expiry takes the oldest buckets of this series with it, so the series is retained verbatim in §5.4's block rather than left to be re-read. Reading those two windows adds the week's second Saturday and separates the weekly cycle from the trend, which is the measurement R2's trend-adjusted option would need.
 
 **What this section does not do.** It does not fill the after-row, does not touch the `Task writes` cell, does not claim AC7's checkbox (Tom's and QA's gate at acceptance), and does not alter §3, §3.3 or §5.1–§5.3. It states one more thing that the record now holds and that no earlier section could: **the before-window cannot be compared against a band measured before the conditional-read work reached production.** That band is retired here, on measurement, not on opinion.
+
+### 5.6 The three rulings on the record — R1 (scope), R2 (band and trend), R3 (separability)
+
+**Ruling source.** Quinn's review on [#1246](https://github.com/Stoffer-Industries/sindustries/pull/1246#pullrequestreview-6406336255), submitted **`2026-12-18T07:22:45Z`** against head `66143df0`. This section lands the three rulings in the record so the doc is self-contained; the review is the governing text, and where this section paraphrases it, the review governs.
+
+The ruling fixes the **method**, before the after-window is read. It does **not** tick AC7 (Tom's and QA's gate at acceptance), and it is **not** an approval of this PR — #1246 remains a draft with 7/7 ACs unchecked; per the merge contract the approval lands when the ACs are implemented and verified and the PR is out of draft.
+
+#### R1 — the ceiling is the project-wide transfer
+
+AC7 fixes its own comparison basis: "at or below 10 GB per month (from 30 GB/month measured 2026-12-16)". The 30 GB/month baseline is a **project-wide** number read from the project counter; there is no client-attributed baseline in existence, before or after, so a client-scoped ceiling has nothing to be compared against. Re-scoping the ceiling now — after the pre-change window has been read — is the move §5.3 rules out in the other direction: a scope settled after the after-window's number is visible is a scope chosen to fit the number. The brain spec's own intent (quoted in the tech design) is project-wide arithmetic too: "production Neon egress … falls from ~30 GB/month to at or below 10 GB/month".
+
+**Ruled:** the ceiling is checked against the **project-wide 24-hour window number** — §5.2's before-window, `943 272 665 B / 24 h ⇒ 28 298 179 950 B/month` = **28.298 GB/month**.
+
+Two consequences, stated now so they are not a surprise later:
+
+1. On the project's own arithmetic the before-window is already **2.83×** the ceiling, and AC6 requires the board's route to be byte-for-byte unchanged — so a project-wide pass at ≤ 10 GB/month needs this change alone to cut project-wide egress by **≥ 64.6 %**. If the after-window lands above 10 GB/month, **AC7 fails the ceiling check**, and the numbers say why. The change gets no credit for the traffic's own decline (§5.5 finding 2), and no credit for the board's traffic it never touched.
+2. **A client-scoped claim is out of scope for this task.** "The automation clients' reads fall below 10 GB/month" needs its own pre-change, client-attributed baseline. The counter has no per-client attribution, so that baseline cannot be reconstructed after the merge — it would have to be captured before the change lands, in a separate measurement with its own before-window. Recorded here as a **gap**, not as an AC7 rewrite.
+
+#### R2 — the re-anchored band governs; the reading is raw; the trend is a confound check
+
+- **Confirmed:** the governing band for this task is the post-`2026-12-14T00:34:42Z` set — **−19.9 % / +95.2 % around 1 029 336 441 B/day** (78 adjacent 24-hour windows). The old **−25.6 % / +29.5 %** band is **retired for this task**: it was measured in a regime that no longer exists (the conditional-read work reached production `2026-12-11` and `2026-12-14`), and §5.3's fact 2 is the evidence for retiring it on measurement, not on opinion. §3, §3.3 and §5.1–§5.3 are untouched by this ruling.
+- **Ruled: raw comparison against that band.** No trend-adjusted baseline. A trend-adjusted baseline fits a second model (a slope over four governing days) to the same series that reports the trend, while the weekly cycle is still unresolved — one Saturday (`2026-12-12`, `606 050 559 B`) is in the span and the second closes `2026-12-20T06:00:00Z`. §3.2 stands unchanged: the raw comparison is the one reported, the write-mix-normalised ratio is reported beside it and never replaces it on its own.
+- **The trend is a confound check on attribution, not an adjustment to the baseline.** The baseline stays the before-window (`943 272 665 B`). The measured slope (−198.8 MB/day, plus Friday's and Saturday's points when they close) is used for exactly one question: *would the after-window have fallen this far anyway?* The verdict language is therefore fixed **before** the number exists:
+  - after-window **inside** the band → **"no reduction attributable"** (not "no change");
+  - after-window **outside** the band but **inside** the trend's projection → **"no reduction attributable"** — the fall is the traffic's own;
+  - after-window **outside** the band **and** outside the trend's projection → **"reduction attributable to the change"**, subject to R3's shape condition.
+- **"Inconclusive by design" is ruled out as a verdict and in as a possible record.** If Friday/Saturday do not separate the weekly cycle from the trend, the A/B is recorded as **not attributable by design**, with the band, the trend and the shape ratio as its evidence. That recording *is* a legitimate AC7 outcome ("with the method recorded"); it is not a failure to deliver, and it must not be re-labelled once the number is visible.
+
+#### R3 — separability: no. In the current regime this A/B is not an attribution instrument
+
+The matched-hour shape ratio is **9.31× median / 122.85× max** against the old regime's 2.0737×, and the regime carries a **−9 %/day** level trend. §3.0's own rule — "a level difference partly cancels between two full 24-hour windows; a shape difference does not" — bites far harder here than in the regime the band was measured in, and the trend means the expected level falls by ~18 %/day with no change at all.
+
+**Ruled:** a pre/post reduction is **not attributable** to the client migration on this data, unless the after-window satisfies **all three**:
+
+1. outside the re-anchored band;
+2. outside the trend's projection extended to the after-window's date;
+3. **matched-hour shape ratio within the old regime's 2.0737×** — a shape change is never attributable to this change.
+
+**Consequence for AC7's deliverable:** AC7's evidence is the **ceiling check (R1) + the recorded method and its limits (this ruling)**, with the A/B recorded as not attributable unless all three conditions hold. The ceiling check is a level check and is independent of the A/B's attribution question.
+
+#### Three conditions on the record itself
+
+1. **§5.6 does not exist yet** — it does now: this section. §5.5 said the merge was "still waiting on §5.6's approval", which was a dangling cross-reference, because the doc had no §5.6. It exists now and carries the three rulings, so the record is self-contained. §5.5's forward reference is corrected in the same commit to point at what actually gates the merge (Quinn's approval of this PR), not at a section that did not exist.
+2. **AC7's after-window is necessarily post-merge, so AC7 cannot gate #1246's merge.** AC7 measures "a closed 24-hour window **after the change**", and the change cannot be in production before it merges. The merge order (#1246 → verify `_comment_facts` on the canonical checkout → retarget #1247/#1248/#1249 to `main` → merge each) is therefore **not** blocked by AC7's after-window. **AC7's checkbox stays open through the merge and is verified at acceptance** — that gate is Tom's and QA's per §5.3, not this review's. This section does not tick AC7.
+3. **The design artefact is unchanged, so the approval binding still holds.** Verified at head `66143df0`: the tech-design doc `docs/specs/agent-compact-task-reads-tech-design.md` is blob `e43d5fb6` — the same blob the `tech_design` approval was re-bound to at `2026-12-18T06:20:15Z` (bound to #1246 head `a35f9460` / doc `e43d5fb6`, and #1247 head `3f80e8fb` / doc `8fee21a1`). #1247's doc blob `8fee21a1` is unchanged at head `3f80e8fb`; #1248 and #1249 carry `e43d5fb6`. The two commits since the binding (`0214c335`, `66143df0`) touched only `docs/ops/tasks-neon-egress-measurement.md`.
+
+#### The deadline this ruling inherits
+
+The re-anchored band is computed from a series whose oldest buckets expire at `2026-12-18T12:00:00Z`. The series is retained verbatim in §5.4's block, so the band's basis survives; but the **after-window** must still be read from the live history before it rolls, and the two daily windows that close `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` are what separate the weekly cycle from the trend. **If the merge slips past `2026-12-20T06:00:00Z`, the trend-vs-cycle separation R2's attribution branch needs is gone and the A/B is "not attributable by design" by default** — so the order matters, not just the verdicts.
+
+**What this section does not do.** It does not fill the after-row, does not tick AC7's checkbox, does not change §3, §3.3, §5.1–§5.3, and does not alter the band §5.4's rule produced — it confirms that band and retires the old one by ruling. It changes nothing that has already been measured.
