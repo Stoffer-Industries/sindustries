@@ -58,6 +58,7 @@ const prismaMock = {
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   taskListRevision: { findUnique: vi.fn() },
+  taskProjectionRevision: { findUnique: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn()
 };
@@ -185,6 +186,13 @@ describe('compact projection facts (slice 3a)', () => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+    // Task feb028e2, slice 4: the compact read is conditional on the durable
+    // PER-TASK revision. A task that exists has a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
+      taskId: '11111111-1111-1111-1111-111111111111',
+      revision: 1n,
+      updatedAt: new Date('2026-12-18T00:00:00.000Z')
+    });
   });
 
   it('extracts delivery URLs exactly as the client does', () => {
