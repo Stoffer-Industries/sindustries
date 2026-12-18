@@ -3,7 +3,7 @@
  "reader": "node scripts/read-neon-egress-window.mjs",
  "build": "74867519",
  "phase": "pre-change (before the trim's production deploy 8670880503 at 2026-12-18T19:08:12Z)",
- "note": "Twelve closed 24-hour windows on the same pre-change build, read with the shipped script; each exit 0, 24 buckets, exact boundaries, no dropped tail. The series is the surviving witness: the v2 history's lower bound rolls.",
+ "note": "Six closed 24-hour windows on the same pre-change build, each read at two clock slices (13:00Z and 19:00Z) - twelve reads, every one exit 0, 24 buckets, exact boundaries, no dropped tail. The series is the surviving witness: the v2 history's lower bound rolls.",
  "band": {
   "13z": {
    "min_gb": 22.966,
