@@ -521,8 +521,9 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
 - **AC6 (egress half) and AC7 (production Neon egress).** The measurement
   window must start at the change, not at the plan. Anchored on the deploy
-  completion `2026-12-18T13:09:16Z`, the window runs to `2026-12-20T13:09:16Z`
-  (24 hourly buckets) and cannot be closed before then. **That window is the
+  completion `2026-12-18T13:09:16Z`, the window is the **next** 24 hours —
+  `2026-12-19T13:09:16Z` to `2026-12-20T13:09:16Z` (24 hourly buckets) — and
+  cannot be closed before then. **That window is the
   *second* day after the deploy**, so it samples steady-state traffic and
   deliberately excludes the first 24 h post-deploy — it is not "the window
   after the change". The deploy anchor is authoritative for AC6/AC7 and
