@@ -16,6 +16,7 @@ export default defineConfig({
       'test/schemaPreflight.integration.test.ts',
       'test/startupPreflight.integration.test.ts',
       'test/task-list-revision.integration.test.ts',
+      'test/task-projection-revision.integration.test.ts',
       'test/taskSearch.integration.test.ts',
       'test/qaAgentOverride.integration.test.ts',
       'test/triggerSearchPath.integration.test.ts',

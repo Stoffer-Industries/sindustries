@@ -17,6 +17,7 @@ const prismaMock = {
   task: {
     findMany: vi.fn(),
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     create: vi.fn(),
     update: vi.fn()
   },
@@ -47,6 +48,7 @@ const prismaMock = {
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   taskListRevision: { findUnique: vi.fn() },
+  taskProjectionRevision: { findUnique: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn()
 };
@@ -167,6 +169,13 @@ describe('workflow projection', () => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+    // Task feb028e2, slice 4: the compact read is conditional on the durable
+    // PER-TASK revision. A task that exists has a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
+      taskId: TASK_ID,
+      revision: 1n,
+      updatedAt: new Date('2026-12-18T00:00:00.000Z')
+    });
   });
 
   it('404s for a task that does not exist', async () => {
@@ -464,5 +473,76 @@ describe('workflow projection', () => {
     );
     expect(response.status).toBe(200);
     expect(JSON.stringify(response.body.data).length).toBeLessThan(16 * 1024);
+  });
+
+  // Task feb028e2, slice 4 — conditional reads on the compact route (AC3/AC4).
+  //
+  // The route reads the durable PER-TASK revision first: a matching
+  // `If-None-Match` answers `304` without running the projection query at
+  // all. The real trigger behaviour (which writes advance which task's
+  // revision) is covered by `task-projection-revision.integration.test.ts`
+  // against a real database; this block pins the route's own contract.
+  it('answers 304 without running the projection query when the validator matches', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    const first = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${TASK_ID}/workflow-projection`
+    );
+    expect(first.status).toBe(200);
+    const etag = first.headers.etag;
+    expect(etag).toBe('W/"tasks-projection-v1-1"');
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+    expect(first.headers.vary).toContain('Authorization');
+
+    prismaMock.task.findFirst.mockClear();
+    prismaMock.$queryRaw.mockClear();
+
+    const second = await authedRequest(createApp())
+      .get(`/api/v1/tasks/${TASK_ID}/workflow-projection`)
+      .set('If-None-Match', etag);
+    expect(second.status).toBe(304);
+    expect(second.headers.etag).toBe(etag);
+    expect(second.body).toEqual({});
+    // The projection query never ran — only the revision row was read.
+    expect(prismaMock.task.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('treats an unknown or malformed validator as a cache miss', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(task());
+    const unknown = await authedRequest(createApp())
+      .get(`/api/v1/tasks/${TASK_ID}/workflow-projection`)
+      .set('If-None-Match', 'W/"tasks-projection-v1-999"');
+    expect(unknown.status).toBe(200);
+
+    const malformed = await authedRequest(createApp())
+      .get(`/api/v1/tasks/${TASK_ID}/workflow-projection`)
+      .set('If-None-Match', 'not-a-tag');
+    expect(malformed.status).toBe(200);
+  });
+
+  it('fails loudly when the task exists but its revision row does not', async () => {
+    // A missing revision row for a task that IS there is a deploy defect —
+    // the migration was not applied — not a cache miss. Answering without a
+    // validator would let a client hold a stale read forever.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      prismaMock.taskProjectionRevision.findUnique.mockResolvedValue(null);
+      prismaMock.task.findUnique.mockResolvedValue({ id: TASK_ID });
+      const response = await authedRequest(createApp()).get(
+        `/api/v1/tasks/${TASK_ID}/workflow-projection`
+      );
+      expect(response.status).toBe(500);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('404s when neither the task nor a revision row exists', async () => {
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue(null);
+    prismaMock.task.findUnique.mockResolvedValue(null);
+    const response = await authedRequest(createApp()).get(
+      `/api/v1/tasks/${OTHER_ID}/workflow-projection`
+    );
+    expect(response.status).toBe(404);
   });
 });

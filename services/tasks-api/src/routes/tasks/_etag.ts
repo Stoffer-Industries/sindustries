@@ -37,6 +37,14 @@ export const LIST_ETAG_CONTRACT_VERSION = 'tasks-summary-v2';
 export const LIST_REVISION_KEY = 'summary';
 
 /**
+ * The compact projection contract version (task `feb028e2`, slice 4).
+ *
+ * Bumping it invalidates every outstanding projection validator, which is
+ * what we want when the compact payload shape changes.
+ */
+export const PROJECTION_ETAG_CONTRACT_VERSION = 'tasks-projection-v1';
+
+/**
  * The query parameters that can change a list response. Every one of them
  * has to be part of the query key: two requests that differ in any of these
  * produce different representations and therefore different validators.
@@ -116,6 +124,29 @@ export function buildListEtag(
   representationHash = ''
 ): string {
   return `W/"${LIST_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(representationHash)}-${listQueryKeyHash(queryKey)}"`;
+}
+
+/**
+ * Build the weak entity tag for ONE task's compact projection.
+ *
+ * Format: `W/"<contract-version>-<revision>"`.
+ *
+ * The revision is PER TASK — the durable `TaskProjectionRevision` row — not
+ * the board's global list revision. Two reasons, and the second is the one
+ * that matters:
+ *
+ *  1. A write to one task must not invalidate another task's cached read
+ *     (AC4). A global revision cannot satisfy that.
+ *  2. The automation fleet writes to the board constantly. Against a global
+ *     revision every write invalidates every reader, so the hit rate is
+ *     close to zero and the conditional read costs a revision read for
+ *     nothing.
+ *
+ * The validator carries no task data: a contract version and a counter, never
+ * a title, a body, a user id or a credential.
+ */
+export function buildProjectionEtag(revision: bigint | number | string): string {
+  return `W/"${PROJECTION_ETAG_CONTRACT_VERSION}-${String(revision)}"`;
 }
 
 /**

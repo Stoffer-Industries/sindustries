@@ -35,6 +35,7 @@ import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
 import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
   buildListEtag,
+  buildProjectionEtag,
   ifNoneMatchMatches,
   LIST_REVISION_KEY,
   normalizeListQueryKey
@@ -677,6 +678,41 @@ tasksRouter.get('/tasks/:id/workflow-projection', async (req, res, next) => {
   try {
     const id = parseTaskId(req.params.id);
     if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
+
+    // The durable PER-TASK revision (task feb028e2, slice 4 — AC3/AC4).
+    // Reading this one small row is what makes an unchanged task cheap: a
+    // matching `If-None-Match` answers `304` without running the projection
+    // query at all.
+    //
+    // The revision is per task, not the board's global list revision: a write
+    // to one task must not invalidate another task's cached read, and the
+    // fleet's own writes must not over-invalidate the readers.
+    const revisionRow = await prisma.taskProjectionRevision.findUnique({
+      where: { taskId: id }
+    });
+    if (!revisionRow) {
+      // A missing revision row means either the task does not exist, or the
+      // migration has not been applied. The first is a 404 — the route has
+      // always answered that for an unknown id. The second is a deploy
+      // defect, not a cache miss: answering without a validator would let a
+      // client hold a stale read forever.
+      const exists = await prisma.task.findUnique({
+        where: { id },
+        select: { id: true }
+      });
+      if (!exists) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+      console.error('[tasks] TaskProjectionRevision row is missing — run the projection revision migration');
+      return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
+    }
+    const projectionEtag = buildProjectionEtag(revisionRow.revision);
+    res.set('ETag', projectionEtag);
+    // Task data is per-user: a shared cache must never reuse it, and the
+    // representation depends on the authorization scope.
+    res.set('Cache-Control', 'private, no-cache');
+    res.set('Vary', 'Authorization');
+    if (ifNoneMatchMatches(req.get('if-none-match'), projectionEtag)) {
+      return res.status(304).end();
+    }
 
     const projection = await loadWorkflowProjection(id);
     if (!projection) {
