@@ -616,10 +616,46 @@ NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
 <!-- series-block: feb028e2-before-window-series -->
 
 ```json
-{"status": "PENDING"}
+[
+  {"timeframe_start": "2026-12-17T06:00:00Z", "timeframe_end": "2026-12-17T07:00:00Z", "public_network_transfer_bytes": 40054644, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T07:00:00Z", "timeframe_end": "2026-12-17T08:00:00Z", "public_network_transfer_bytes": 73447782, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T08:00:00Z", "timeframe_end": "2026-12-17T09:00:00Z", "public_network_transfer_bytes": 25383677, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T09:00:00Z", "timeframe_end": "2026-12-17T10:00:00Z", "public_network_transfer_bytes": 63930395, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T10:00:00Z", "timeframe_end": "2026-12-17T11:00:00Z", "public_network_transfer_bytes": 38009353, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T11:00:00Z", "timeframe_end": "2026-12-17T12:00:00Z", "public_network_transfer_bytes": 1272083, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T12:00:00Z", "timeframe_end": "2026-12-17T13:00:00Z", "public_network_transfer_bytes": 1320187, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T13:00:00Z", "timeframe_end": "2026-12-17T14:00:00Z", "public_network_transfer_bytes": 1297518, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T14:00:00Z", "timeframe_end": "2026-12-17T15:00:00Z", "public_network_transfer_bytes": 1275699, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T15:00:00Z", "timeframe_end": "2026-12-17T16:00:00Z", "public_network_transfer_bytes": 37266280, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T16:00:00Z", "timeframe_end": "2026-12-17T17:00:00Z", "public_network_transfer_bytes": 47949008, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T17:00:00Z", "timeframe_end": "2026-12-17T18:00:00Z", "public_network_transfer_bytes": 100986304, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T18:00:00Z", "timeframe_end": "2026-12-17T19:00:00Z", "public_network_transfer_bytes": 21488708, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T19:00:00Z", "timeframe_end": "2026-12-17T20:00:00Z", "public_network_transfer_bytes": 1311851, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T20:00:00Z", "timeframe_end": "2026-12-17T21:00:00Z", "public_network_transfer_bytes": 28600931, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T21:00:00Z", "timeframe_end": "2026-12-17T22:00:00Z", "public_network_transfer_bytes": 43435290, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T22:00:00Z", "timeframe_end": "2026-12-17T23:00:00Z", "public_network_transfer_bytes": 51567374, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T23:00:00Z", "timeframe_end": "2026-12-18T00:00:00Z", "public_network_transfer_bytes": 41814913, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T00:00:00Z", "timeframe_end": "2026-12-18T01:00:00Z", "public_network_transfer_bytes": 29555148, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T01:00:00Z", "timeframe_end": "2026-12-18T02:00:00Z", "public_network_transfer_bytes": 81435076, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T02:00:00Z", "timeframe_end": "2026-12-18T03:00:00Z", "public_network_transfer_bytes": 67590463, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T03:00:00Z", "timeframe_end": "2026-12-18T04:00:00Z", "public_network_transfer_bytes": 60217808, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T04:00:00Z", "timeframe_end": "2026-12-18T05:00:00Z", "public_network_transfer_bytes": 34967656, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T05:00:00Z", "timeframe_end": "2026-12-18T06:00:00Z", "public_network_transfer_bytes": 49094517, "private_network_transfer_bytes": 0}
+]
 ```
 
 | Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
 | --- | --- | --- | --- | --- | --- |
-| Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | _pending_ | _pending_ | _pending_ | _pending_ |
+| Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | **943 272 665 B** | 24 | **6 tasks touched (lower bound)** — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted (as-of `2026-12-18T06:34:09Z`, **+34 min 9 s** after close; 601 rows listed, `includeArchived=true`); measured by `scripts/count_task_writes.py`, whose count file carries the instant and the lag | **28 298 179 950 B** (28.298 GB/month; 39 303 028 B/h) |
 | After (production, post-change) | _pending — derived from the recorded deploy instant, never chosen at read time_ | _pending_ | _pending_ | _pending_ | _pending_ |
+
+**The read's own provenance.** `read_at` **`2026-12-18T06:33:30Z`**; 24 buckets; `dropped_partial_tail` **0**; first bucket `timeframe_start` = the window start (`2026-12-17T06:00:00Z`); last bucket `timeframe_end` = the window end (`2026-12-18T06:00:00Z`); `private_network_transfer_bytes` **0** in every bucket; the series sum equals the reported total (`943 272 665 B`) — the number and the witness come from one response by construction. The named sanity band, the cumulative counter, is **`UNAVAILABLE`**: the counter route answered **HTTP 429** ("rate limit is exceeded") at the read. A 429 on the band never touches the window number (§3.1), so the window stands and the band cell keeps its evidence.
+
+### 5.3 Two facts this read settles, both of which must be settled BEFORE the after-window
+
+**1. The project-wide window is 2.83× AC7's 10 GB/month ceiling — before any change lands.** The measured window projects to **28.298 GB/month** against a ceiling of **10 GB/month**. So AC7's ceiling cannot be a claim about the project's whole transfer: the visible board's list traffic dominates the counters (§1), and the compact projection only shrinks the **automation clients'** reads — it does not touch the board's read at all (AC6 requires the board's route to be byte-for-byte unchanged). The project-wide window therefore cannot measure the agent-driven subset on its own. **AC7's scope needs a ruling before the after-window is read**, exactly as §3.0 requires the window to be ruled before the number is known: a scope settled after the after-window's number is visible is a scope chosen to fit the number. This is the same shape as the earlier task's AC1, which was re-scoped to a board-only measurement on 2026-12-14 (`f597a4a3`, ruling `b3807791`).
+
+**2. The −25.6 % / +29.5 % band was measured in a traffic regime that no longer exists.** The band was computed across 24-hour totals of **1 724 440 000 B … 2 960 322 631 B** (the `2026-12-08` → `2026-12-10` series). This window is **943 272 665 B** — **54.7 %** of the lowest of them, and **34.1 %** of §1's 2.766 GB/day baseline run rate. The traffic fell because the conditional-read work reached production on `2026-12-11` (`27b6fe83`, release `v47`) and `2026-12-14` (`18e363c6`, the card-projection triggers): the board's list poll answers `304` instead of resending ~192 KB. Read against the old band, the after-window would show a **step change in the traffic mix** and could be scored as a reduction that the compact projection did not cause. **The band must be re-anchored against comparable post-conditional-read windows** — measured before the change, from the same route, in the same way.
+
+**What this read does not do.** It does not measure the agent-driven subset (it measures the whole project — see 1). It does not fill the `Task writes` cell, which is `scripts/count_task_writes.py`'s and is filled from the count file, never by hand. And it claims no AC: AC7's own checkbox is Tom's and QA's gate.
+
