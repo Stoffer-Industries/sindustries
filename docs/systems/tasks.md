@@ -585,6 +585,19 @@ Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`.
 
 **Cursor pagination:** `GET /tasks` returns a `nextCursor` token. Pass as `cursor=` to page. Default limit: 50. The board's ordering relation and the cursor contract — including why **a short page is not exhaustion** — are in [Board read ordering and cursor contract](#board-read-ordering-and-cursor-contract).
 
+### Compact per-task projection (automation clients)
+
+`GET /api/v1/tasks/:id/workflow-projection` returns the compact **per-task** read the automation fleet migrates onto (task `feb028e2`): the task's spec fields, the derived comment facts, its approvals, its attention owners and its workflow gates — without the comment thread. The detail route `GET /tasks/:id` is unchanged, and the visible board is **not** in the blast radius: no file under the board's list route (`services/tasks-api/src/routes/tasks/tasks.ts`, `_summary.ts`, `index.ts`) is touched, and the board never reads this route.
+
+**What it carries beyond the detail projection.**
+
+- `description` and `specChecksum` — the spec fields the projection was missing. Both come from the **same `mapTask` result the route already computes**: additive, no extra query, no new route. A reader that needs the description gets it from the compact read instead of paying a second round trip per task, which is the per-read cost this route exists to remove.
+- The **derived comment facts** — `latestDeliveryComment.kind` (`delivery` | `progress`), `markerClass` (the marker the comment carries), `deliveryUrls` (the URLs the client's own regex finds in the body, in the client's order, with the client's tail trim and de-duplication), `techDesignRef` (the tagged value of a `[tech-design]` comment) and `latestProgressComment.reportsMissingDelivery` (the checklist verdict for a missing `[implementer-prs]` marker).
+
+**One source of truth for the extraction rules.** The **server** owns the extraction (`extractDeliveryUrls`, `taggedValue`) and the **client** keeps its copy only as the detail-path fallback (a detail-hydrated task still carries the body). Both sides are pinned to the **same expectation table** (`services/tasks-api/test/workflow-projection-facts.test.ts` and `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`), so a change to one that the other does not follow fails a test on the side that moved. The earlier decision — that the client keeps its own URL regex — held while the body was still shipped; slice 3(c) removes the body, so the URL becomes a fact the server ships and the rule moves with it.
+
+**The comment bodies are still shipped in this slice.** Removing them is slice 3(c) (`#1247`), and it is the only step in the task that can break a reader that has not migrated yet: the migration and the deletion must not ride the same merge, because a server that drops the body while the pre-3(b) client is live degrades silently — lost delivery URLs, lost checklist verdict. The per-task conditional read (durable per-task revision, `304` with no body) lands with slice 4 (`#1248` / `#1249`).
+
 ### List summary and conditional read
 
 `GET /api/v1/tasks` returns a **bounded summary**, not the full task contract (task `f597a4a3`). The list projection is an explicit `select` (`services/tasks-api/src/routes/tasks/_summary.ts`) that carries exactly the fields a board row renders:
