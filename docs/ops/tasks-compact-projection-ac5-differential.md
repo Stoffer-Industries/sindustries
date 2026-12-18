@@ -113,14 +113,38 @@ defaulted value, not an empty field.
 There is a **third** comment-derived field, and it is not prose-free:
 `techDesignRef`. Its value is the tech-design **URL followed by the body of
 the `[tech-design]` comment** — not the design document, the comment. Measured
-over the whole 61-task set on production at `2026-12-18T14:33:33Z`:
+over the whole 61-task set on production at `2026-12-18T18:29:33Z`:
 
 | measure | value |
 |---|---|
-| tasks whose `techDesignRef` carries comment prose | **19 of 61** |
-| tasks whose `techDesignRef` is a URL only | 42 of 61 |
-| comment-prose bytes inside `techDesignRef`, all tasks | 80,435 B |
-| share of all projection bytes that is comment prose | **17.5%** |
+| tasks whose `techDesignRef` carries comment prose | **20 of 61** |
+| tasks whose `techDesignRef` is a URL only | 41 of 61 |
+| tasks whose `techDesignRef` is a repo path and no URL | 1 of 61 (`5279b310`) |
+| comment-prose bytes inside `techDesignRef`, all tasks | 81,081 B |
+| share of all projection bytes that is comment prose | **17.6%** |
+
+**How the field is split — and the split this document used to use.** The
+reference and the prose are separated by the **first HTTP(S) URL token** in
+the value (trailing sentence punctuation `.,);` stripped); the prose is
+everything left in the field after that token, stripped. Where the value
+holds no URL at all, the leading single-token line is a repo path — a
+pointer, not prose — and the prose is the remainder. An earlier revision of
+this document split the field at the **first newline**, which is the modal
+shape and mis-filed three rows:
+
+| task | first-line split | corrected split |
+|---|---|---|
+| `89df92c8` | prose **0 B** — line 1 starts with a URL and carries 49 tokens, so the whole line was read as the reference | URL 32 B + prose **332 B** |
+| `95545741` | "URL" column 371 B — line 1 is prose; the real URL sits at offset 2,216 | URL 59 B + prose **2,963 B** |
+| `5279b310` | "URL" column 71 B — that 71 B is a **repo path**, not a URL | path 71 B + prose **371 B** |
+
+On the same population the correction moves prose-carrying tasks **19 → 20**,
+prose bytes **80,435 → 81,081 B** and the share **17.5% → 17.6%** of the
+460,871 projection bytes. Every conclusion in this document survives it — the
+prose is still the AC2 root cause, the trim is still necessary for AC1 and
+still not sufficient for AC2 — but the counts and byte figures quoted below
+are re-stated on the corrected split: of the 56 below-bar tasks, **37 carry
+no prose and 19 do**; **14 sit in the 25–53% band and 5 outside it**.
 
 Worked examples: `0d017d05` → URL 159 B + prose 7,290 B (41% of that task's
 17,882 B projection); `e1fb80f5` → 148 B + 8,191 B (41% of 20,038 B);
@@ -134,13 +158,23 @@ commit (`ba890d5e`, 16,780 B) than the current one on the branch (`953aa371`,
 production as shipped.** The client *can* learn stage, owner, workflow gates,
 dependency state, delivery-evidence presence, tech-design and
 tech-design-waiver presence from the compact route without reading any
-comment thread — but on 19 of 61 tasks it also receives the tech-design
+comment thread — but on 20 of 61 tasks it also receives the tech-design
 comment body, embedded in a field whose name suggests a bare reference.
 
 Closing it is a **server-side trim of `techDesignRef` to the URL**, which
 changes the payload this document measures. The size numbers below are
 therefore stated for the payload **as shipped**, and the trimmed shape is
 carried as an arithmetic counterfactual, not as a measurement.
+
+**Status of that trim.** It shipped in PR #1251 (`1b7b737d`), merged
+`2026-12-18T18:04:25Z`, but production still serves `74867519` — so the trim
+is **merged and not yet deployed**, and the measurement above still shows the
+prose. The shipped rule is the first half of the corrected split:
+`techDesignRef` becomes the first HTTP(S) URL with trailing punctuation
+stripped, or `null` when the value holds no URL, and `hasTechDesign` is
+unchanged — so the path-only row (`5279b310`) projects `null`. After the
+deploy the exception is gone from the payload and this measurement has to be
+re-run; until then it stands as the record of the pre-trim payload.
 
 ### Sizes (production, Run 2) — the whole distribution, sorted by detail bytes
 
@@ -154,13 +188,13 @@ carried as an arithmetic counterfactual, not as a measurement.
 | smallest ratio (`dd239173`, a near-empty 7 kB task) | 7,163 B → 6,206 B (1.15x) |
 
 The 12 busiest tasks, sorted by detail bytes, with the `techDesignRef` split
-measured live at `2026-12-18T14:33:33Z`:
+measured live at `2026-12-18T18:29:33Z`:
 
 | task | detail B | projection B | ratio | `techDesignRef` (url + prose) | prose share | ratio if the field were URL-only |
 |---|---|---|---|---|---|---|
 | `7f3ba2e1` | 551,323 | 6,115 | **90.2x** | 152 + 0 | 0% | 90.2x |
 | `536e04fc` | 248,298 | 8,912 | **27.9x** | 174 + 0 | 0% | 27.9x |
-| `5279b310` | 139,264 | 8,761 | **15.9x** | 71 + 371 | 4% | 16.6x |
+| `5279b310` | 139,264 | 8,761 | **15.9x** | 71 (path, no URL) + 371 | 4% | 16.6x |
 | `e1fb80f5` | 118,657 | 20,038 | **5.9x** | 148 + 8,191 | 41% | 10.0x |
 | `feb028e2` (this task) | 110,462 | 9,857 | **11.2x** | 146 + 0 | 0% | 11.2x |
 | `564fbe70` | 85,038 | 21,594 | **3.9x** | 154 + 5,308 | 25% | 5.2x |
@@ -178,7 +212,9 @@ is reproducible from the artefact rather than from the rounded cells.
 The URL/prose split leaves a 2-byte separator between the URL and the comment
 body, so the two parts sum to 2 B short of the field's measured length
 (`0d017d05`: 159 + 7,290 + 2 = 7,451 B — what a direct read of
-`techDesignRef` returns).
+`techDesignRef` returns). `5279b310` holds no URL, so the shipped rule
+projects `null` for it and drops the whole 444 B field, taking that task to
+16.7x.
 
 **AC2's bar is not met by production as shipped.** AC2 reads "for the busiest
 tasks on the production board, the compact task response is at least 10x
@@ -201,15 +237,16 @@ set.** Among the twelve tasks tabulated above, the ratio tracks the
 outside the band — `564fbe70` at 24.58% and `bd3fafe0` at 53.03% — even
 though the table's rounded cells read 25% and 53%. Across
 the **whole set** the picture is different: of the 56 tasks below the bar,
-**38 carry no `techDesignRef` prose at all** and 18 do. Those 38 are low for
+**37 carry no `techDesignRef` prose at all** and 19 do. Those 37 are low for
 a different reason — small detail payloads (4,346 B–34,705 B) against the
 compact route's own floor (848 B–13,765 B), with ratios of **1.15x–6.54x,
-median 1.48x**. Of the 18 that carry prose, **14 sit in the 25–53% band and
-4 sit outside it** — `37f4d7d2` 2.27%, `c78f62d6` 16.31%, `564fbe70` 24.58%
-and `bd3fafe0` 53.03%. The two edge cases are the ones the table rounds into
-the band; on the exact shares they sit outside it, and a live re-read
+median 1.47x**. Of the 19 that carry prose, **14 sit in the 25–53% band and
+5 sit outside it** — `37f4d7d2` 2.27%, `89df92c8` 4.70%, `c78f62d6` 16.31%,
+`564fbe70` 24.58% and `bd3fafe0` 53.03%. `564fbe70` and `bd3fafe0` are the
+two edge cases the table rounds into the band; on the exact shares they sit
+outside it, and a live re-read
 (`564fbe70`: 21,594 B of projection and 5,308 B of prose; `bd3fafe0`: 9,625 B
-and 5,104 B — both unchanged from the `14:33:33Z` measurement this section
+and 5,104 B — both unchanged from the `18:29:33Z` measurement this section
 cites) puts them outside on every reading. Individual shares drift as
 payloads grow, the population does not.
 
@@ -219,9 +256,9 @@ trimmed to the URL — **arithmetic on the measured bytes of
 byte accounting: `e1fb80f5`'s trimmed ratio is 10.02x under that count (so it
 crosses, and the count is 6 of 61) and 9.97x under a re-serialised-JSON byte
 count (so it does not, and the count is 5 of 61). Either way the conclusion
-holds: trimming moves the aggregate from 5.0x to 6.06x and lifts **at most
+holds: trimming moves the aggregate from 5.0x to 6.07x and lifts **at most
 one** more task over the bar. The trim is necessary for AC1's letter but
-**not sufficient** for AC2's 10x bar — 38 tasks are low for reasons the trim
+**not sufficient** for AC2's 10x bar — 37 tasks are low for reasons the trim
 does not touch. AC2's wording has to change to match what the shipped payload
 does (for example, scoping it to tasks whose comment-derived fact payload
 stays under N bytes), or the compact route has to shed more than the
@@ -356,19 +393,22 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   shipped.** The projection ships no comment-thread key, and the two
   `latest*Comment` fields are fact objects with no `text` key at all — but
   `techDesignRef`, a third comment-derived field, carries the **tech-design
-  comment body** on **19 of 61** tasks (17.5% of all projection bytes). AC1
+  comment body** on **20 of 61** tasks (17.6% of all projection bytes). AC1
   asks for those facts *without receiving any comment text*; the exception is
-  named, bounded and measured, and closing it needs a server-side trim.
+  named, bounded and measured, and closing it needs a server-side trim —
+  which shipped in PR #1251 (`1b7b737d`, merged `2026-12-18T18:04:25Z`) and is
+  **not yet deployed**, so the exception still holds in the payload measured
+  here.
 - **AC2's size bar does not hold as shipped, and the distribution is
   published rather than summarised.** 5 of 61 tasks clear 10x, 56 do not, the
   aggregate is 5.0x, and the 4th busiest task is at 5.9x. The `techDesignRef`
   prose explains part of it — 0–4% of the projection on the tasks that clear
   the bar, 25–53% on five of the seven below-bar tasks in the table (exact
   shares; the other two sit just outside the band) — but not all of
-  it: **38 of the 56 below-bar tasks carry no prose at all**, and they are low
+  it: **37 of the 56 below-bar tasks carry no prose at all**, and they are low
   because the compact route's own floor dominates on small detail payloads.
   Trimming the field is necessary but not sufficient — it moves the aggregate
-  to 6.06x and at most one more task over the bar.
+  to 6.07x and at most one more task over the bar.
 
 **Still outstanding — not closed by this document:**
 
@@ -439,15 +479,23 @@ diff <(jq -S . detail.json) <(jq -S . projection.json)   # envelopes
 
 ```bash
 cd ~/.openclaw/workspace/codebases/sindustries
-python3 /Volumes/WD1/tmp/rowan/ac5_tdref_all_0340.py
-# -> /Volumes/WD1/tmp/rowan/ac5-tdref-all-2026-12-19-0340.json
+python3 /Volumes/WD1/tmp/rowan/ac5_tdref_corrected_0727.py
+# -> /Volumes/WD1/tmp/rowan/ac5-tdref-corrected-2026-12-19-0727.json
 ```
 
 It re-reads the live projection for every task in the Run 2 set and splits
-`techDesignRef` into its URL and its trailing comment-prose parts, then
-reports the population (19 of 61 tasks carry prose; 80,435 B; 17.5% of all
-projection bytes) and the URL-only counterfactual.
+`techDesignRef` at the **first HTTP(S) URL token** (trailing `.,);` stripped),
+with the leading single-token line treated as a path pointer where no URL is
+present; it then reports the population (20 of 61 tasks carry prose; 81,081 B;
+17.6% of all projection bytes), the rows the first-line split mis-files, and
+the URL-only counterfactual.
+
+The earlier script `ac5_tdref_all_0340.py` splits at the first newline and is
+**superseded for the prose figures**; it remains the source of the size and
+counterfactual columns.
 
 Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
-post-deploy; `techDesignRef` measurement — 2026-12-18T14:33:33Z post-deploy.
+post-deploy; `techDesignRef` measurement — 2026-12-18T18:29:33Z post-deploy,
+on the corrected split (the superseded first-line split was measured at
+`2026-12-18T14:33:33Z`).
 Production Tasks API, read-only.
