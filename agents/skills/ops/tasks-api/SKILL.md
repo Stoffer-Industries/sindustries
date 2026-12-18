@@ -136,6 +136,31 @@ the collection query.
   authorises reuse; every other failure propagates and leaves the last-good
   entry untouched.
 
+### Conditional projection reads (ETag / 304)
+
+`GET /tasks/:id/workflow-projection` answers a matching `If-None-Match` with
+`304 Not Modified` (the server keeps a per-task revision; see task
+`feb028e2`). The shared client uses that the same way the list read does:
+every projection read keeps the response's `ETag` and its last-good body in
+a durable per-agent cache, and a later read of the same task sends the
+validator and replays the cached body.
+
+- **Cache location.** `~/.openclaw/cache/tasks-api/<agent>/projection-responses-v1.json`,
+  mode `0600`, written atomically under an advisory lock. Override the path
+  with `TASKS_API_PROJECTION_CACHE_PATH`. It is a SEPARATE file from the list
+  cache, so a list entry and a projection entry can never answer for one
+  another. It is derived state: delete the file and the next read is an
+  ordinary `200`.
+- **Isolation.** Entries are namespaced by base URL *and* by authorization
+  scope, so two different credentials never replay each other's body.
+- **Forcing a fresh read.** `get_workflow_projection(task_id, fresh=True)`
+  sends no validator. Use it after a write, when the next read must not be
+  served from cache. A successful `200` still refreshes the cache.
+- **The cache is never an offline fallback.** Only a server-confirmed `304`
+  authorises reuse; every other failure propagates and leaves the last-good
+  entry untouched. A `304` that arrives without a cached entry raises
+  `ListCacheProtocolError` rather than silently re-querying.
+
 ### Status transition enforcement (task `fb5c4e40`)
 
 Two status transitions are validated at the API boundary. `PATCH /tasks/:id`

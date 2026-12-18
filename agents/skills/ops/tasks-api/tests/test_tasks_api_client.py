@@ -1031,6 +1031,191 @@ class TasksApiClientConditionalListTest(unittest.TestCase):
         self.assertTrue(str(path).endswith("list-responses-v1.json"))
 
 
+class TasksApiClientConditionalProjectionTest(unittest.TestCase):
+    """Task feb028e2 (client half): durable ETag/conditional projection reads.
+
+    The server answers `304 Not Modified` on the compact route when the
+    request carries the validator of an unchanged task. These tests pin the
+    CLIENT half of that contract: the validator is held durably between
+    processes, it is sent only for the credential that owns it, and it is
+    never replayed unless the server confirmed it.
+    """
+
+    BASE_URL = "http://tasks.test/api/v1"
+    TASK_ID = "t1"
+    PATH = "/tasks/t1/workflow-projection"
+    ETAG = 'W/"tasks-projection-v1-7"'
+    PROJECTION = {"id": "t1", "status": "doing", "facts": {"hasComments": True}}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cache_path = pathlib.Path(self._tmp.name) / "projection-responses-v1.json"
+        self._env = patch.dict(
+            tasks_api_client.os.environ,
+            {"TASKS_API_PROJECTION_CACHE_PATH": str(self.cache_path)},
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _opener(self, responses):
+        opener = _FakeOpener(responses)
+        patcher = patch.object(tasks_api_client, "_proxy_free_opener", return_value=opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opener
+
+    def _read(self, task_id=None, **kwargs):
+        kwargs.setdefault("base_url", self.BASE_URL)
+        kwargs.setdefault("token", "token-a")
+        return tasks_api_client.get_workflow_projection(task_id or self.TASK_ID, **kwargs)
+
+    def _cache(self):
+        if not self.cache_path.exists():
+            return {}
+        return json.loads(self.cache_path.read_text(encoding="utf-8"))
+
+    def _entry(self, path=None):
+        cache = self._cache()
+        origins = cache.get("origins") or {}
+        scope_map = origins.get(self.BASE_URL) or {}
+        for candidate in scope_map.values():
+            entry = candidate.get(path or self.PATH)
+            if entry is not None:
+                return entry
+        return None
+
+    # ---- first read: a miss that seeds the cache ----
+
+    def test_first_read_is_a_miss_and_seeds_the_cache(self):
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+        ])
+        projection = self._read()
+        self.assertEqual(projection, self.PROJECTION)
+        self.assertEqual(opener.calls, 1)
+        self.assertIsNone(_header(opener.requests[0], "if-none-match"))
+
+        cache = self._cache()
+        self.assertEqual(cache.get("version"), 1)
+        entry = self._entry()
+        self.assertIsNotNone(entry, f"no cache entry written: {cache}")
+        self.assertEqual(entry["etag"], self.ETAG)
+        self.assertEqual(entry["body"]["data"], self.PROJECTION)
+
+    def test_cache_survives_a_fresh_module_instance(self):
+        # Every reader is a separate PROCESS, so the hit has to come from the
+        # file and not from anything a module remembers. A second, independent
+        # module instance stands in for the next process.
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+            (304, None, {}),
+        ])
+        self._read()
+
+        fresh_spec = importlib.util.spec_from_file_location(
+            "tasks_api_client_fresh_projection_process", MODULE_PATH
+        )
+        fresh = importlib.util.module_from_spec(fresh_spec)
+        fresh_spec.loader.exec_module(fresh)
+        with patch.object(fresh, "_proxy_free_opener", return_value=opener):
+            with patch.dict(
+                fresh.os.environ,
+                {"TASKS_API_PROJECTION_CACHE_PATH": str(self.cache_path)},
+                clear=False,
+            ):
+                projection = fresh.get_workflow_projection(
+                    self.TASK_ID, base_url=self.BASE_URL, token="token-a"
+                )
+        self.assertEqual(projection, self.PROJECTION)
+        self.assertEqual(opener.calls, 2)
+        self.assertEqual(_header(opener.requests[1], "if-none-match"), self.ETAG)
+
+    # ---- second read: the validator is sent, the body is replayed ----
+
+    def test_second_read_sends_the_cached_validator(self):
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+            (304, None, {}),
+        ])
+        first = self._read()
+        second = self._read()
+        self.assertEqual(second, first)
+        self.assertEqual(opener.calls, 2)
+        self.assertEqual(_header(opener.requests[1], "if-none-match"), self.ETAG)
+
+    def test_304_without_a_cached_entry_is_a_protocol_error(self):
+        opener = self._opener([(304, None, {})])
+        with self.assertRaises(tasks_api_client.ListCacheProtocolError):
+            self._read()
+        self.assertEqual(opener.calls, 1)
+
+    def test_200_without_an_etag_evicts_the_stale_entry(self):
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+            (200, {"data": {"id": "t1"}}, {}),
+        ])
+        self._read()
+        self._read()
+        self.assertIsNone(self._entry())
+
+    def test_fresh_bypasses_the_validator_but_refreshes_the_cache(self):
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+            (200, {"data": {"id": "t1", "status": "done"}}, {"ETag": 'W/"tasks-projection-v1-9"'}),
+        ])
+        self._read()
+        fresh_projection = self._read(fresh=True)
+        self.assertEqual(fresh_projection, {"id": "t1", "status": "done"})
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+        entry = self._entry()
+        self.assertEqual(entry["etag"], 'W/"tasks-projection-v1-9"')
+
+    def test_a_different_credential_never_replays_another_credential_body(self):
+        opener = self._opener([
+            (200, {"data": self.PROJECTION}, {"ETag": self.ETAG}),
+            (200, {"data": {"id": "t1"}}, {"ETag": 'W/"tasks-projection-v1-8"'}),
+        ])
+        self._read(token="token-a")
+        self._read(token="token-b")
+        # The second credential owns no entry, so it must not inherit the
+        # first credential's validator.
+        self.assertIsNone(_header(opener.requests[1], "if-none-match"))
+
+    def test_a_missing_task_is_not_cached(self):
+        opener = self._opener([(404, {"error": {"code": "NOT_FOUND"}}, {})])
+        with self.assertRaises(urllib.error.HTTPError):
+            self._read()
+        self.assertIsNone(self._entry())
+
+    def test_cache_path_defaults_per_agent(self):
+        with patch.dict(
+            tasks_api_client.os.environ,
+            {"OPENCLAW_AGENT_ID": "rowan"},
+            clear=False,
+        ):
+            tasks_api_client.os.environ.pop("TASKS_API_PROJECTION_CACHE_PATH", None)
+            path = tasks_api_client.projection_cache_path()
+        self.assertIn("rowan", str(path))
+        self.assertTrue(str(path).endswith("projection-responses-v1.json"))
+
+    def test_the_projection_cache_is_a_separate_file_from_the_list_cache(self):
+        # One file per kind: a list entry and a projection entry must never
+        # be able to answer for one another.
+        list_path = pathlib.Path(self._tmp.name) / "list-responses-v1.json"
+        with patch.dict(
+            tasks_api_client.os.environ,
+            {
+                "TASKS_API_LIST_CACHE_PATH": str(list_path),
+                "TASKS_API_PROJECTION_CACHE_PATH": str(self.cache_path),
+            },
+        ):
+            self.assertNotEqual(
+                tasks_api_client.list_cache_path(),
+                tasks_api_client.projection_cache_path(),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 
