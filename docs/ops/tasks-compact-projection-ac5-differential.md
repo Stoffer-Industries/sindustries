@@ -172,6 +172,9 @@ measured live at `2026-12-18T14:33:33Z`:
 | `2d0911f2` | 38,163 | 18,264 | **2.1x** | 132 + 6,719 | 37% | 3.3x |
 
 Prose share is the comment-prose bytes divided by that task's projection bytes.
+Shares in the table are rounded to the nearest whole percent; **band membership
+is evaluated on the exact, unrounded byte shares**, so every band count below
+is reproducible from the artefact rather than from the rounded cells.
 The URL/prose split leaves a 2-byte separator between the URL and the comment
 body, so the two parts sum to 2 B short of the field's measured length
 (`0d017d05`: 159 + 7,290 + 2 = 7,451 B — what a direct read of
@@ -192,16 +195,23 @@ held are the ones whose fact payloads stayed small.
 **Root cause — the same cause as the AC1 exception above, for part of the
 set.** Among the twelve tasks tabulated above, the ratio tracks the
 `techDesignRef` prose share closely: the five tasks at or above 10x carry
-0–4% prose in that field, and the seven below the bar carry 25–53%. Across
+0–4% prose in that field, and **five of the seven** below the bar carry
+25–53% on exact shares (`e1fb80f5` 40.88%, `0d017d05` 40.77%, `2d0911f2`
+36.79%, `a40542a6` 33.92%, `4b6d901c` 27.36%); the other two fall just
+outside the band — `564fbe70` at 24.58% and `bd3fafe0` at 53.03% — even
+though the table's rounded cells read 25% and 53%. Across
 the **whole set** the picture is different: of the 56 tasks below the bar,
 **38 carry no `techDesignRef` prose at all** and 18 do. Those 38 are low for
 a different reason — small detail payloads (4,346 B–34,705 B) against the
 compact route's own floor (848 B–13,765 B), with ratios of **1.15x–6.54x,
-median 1.48x**. Of the 18 that carry prose, 16 sit in the 25–53% band and 2
-sit outside it (`37f4d7d2` 2.3%, `c78f62d6` 16.3%); the boundary case
-`564fbe70` reads 24.6% in the `14:33:33Z` measurement this section cites and
-24.4% on a later live read — individual shares drift as payloads grow, the
-population does not.
+median 1.48x**. Of the 18 that carry prose, **14 sit in the 25–53% band and
+4 sit outside it** — `37f4d7d2` 2.27%, `c78f62d6` 16.31%, `564fbe70` 24.58%
+and `bd3fafe0` 53.03%. The two edge cases are the ones the table rounds into
+the band; on the exact shares they sit outside it, and a live re-read
+(`564fbe70`: 21,594 B of projection and 5,308 B of prose; `bd3fafe0`: 9,625 B
+and 5,104 B — both unchanged from the `14:33:33Z` measurement this section
+cites) puts them outside on every reading. Individual shares drift as
+payloads grow, the population does not.
 
 The last column of the table is the counterfactual if `techDesignRef` were
 trimmed to the URL — **arithmetic on the measured bytes of
@@ -353,7 +363,8 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   published rather than summarised.** 5 of 61 tasks clear 10x, 56 do not, the
   aggregate is 5.0x, and the 4th busiest task is at 5.9x. The `techDesignRef`
   prose explains part of it — 0–4% of the projection on the tasks that clear
-  the bar, 25–53% on the seven below-bar tasks in the table — but not all of
+  the bar, 25–53% on five of the seven below-bar tasks in the table (exact
+  shares; the other two sit just outside the band) — but not all of
   it: **38 of the 56 below-bar tasks carry no prose at all**, and they are low
   because the compact route's own floor dominates on small detail payloads.
   Trimming the field is necessary but not sufficient — it moves the aggregate
