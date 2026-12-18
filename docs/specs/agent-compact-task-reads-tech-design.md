@@ -140,16 +140,38 @@ older readers are unaffected.
   task from `GET /tasks/:id/workflow-projection` instead of the detail route;
   keep the existing projection-hydration fallback and the
   `taskProjectionOmissionCount` ledger semantics unchanged (omission must stay
-  0 for a pass to be admissible).
+  0 for a pass to be admissible). The facts the reader acts on travel with
+  the projection: `deliveryUrls` (the delivery-evidence URLs, slice 3a) and
+  `techDesignRef` (the tagged `[tech-design]` value, slice 3a) are **values**,
+  not booleans — the reader must never re-derive them from a body it no
+  longer receives.
 - `agents/skills/ops/tasks-api/tasks_api_client.py` — the compact fetch helper
   already exists (`get_workflow_projection`, `tasks_api_client.py:594`); it
   gains the spec fields it needs and no new route call.
 - `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` — read
-  the design fact from the projection rather than from comment text.
+  the design fact from the projection rather than from comment text: the
+  tagged value comes from **`techDesignRef`** (slice 3a), the first non-empty
+  tagged value over the detail route's `(createdAt asc, id asc)` order.
+  `hasTechDesign` is a boolean and cannot print a link, so the scanner reads
+  the VALUE field, and it falls back to the detail route when the projection
+  does not carry it — a server that predates slice 3(a) cannot produce an
+  empty pending queue.
 
 **Verification:** a differential run of the readers over the production task
 set, before and after, must produce **identical** verdicts (AC5) and identical
 classification output (the queue's JSON is the comparison artefact).
+
+**The differential covers THREE readers, not one.** AC5 names
+`agent_task_queue.py` (the queue classifier) and
+`pending_tech_design_approvals.py` (the slice-2 scanner), and slice 3 adds a
+third read the differential must not miss: the **URL loss** — the
+delivery-evidence URLs the queue used to pull out of the comment body. The
+recorded run (`docs/ops/tasks-compact-projection-ac5-differential.md`) covers
+the **queue reader only**: it compares `classify_task()` over the live task
+set, detail hydration against projection hydration. The slice-2 scanner's
+pending-approval output and the slice-3 linked-PR set are **not yet in it**,
+and AC5 stays unchecked until they are. Slice 1 kept the bodies, so the
+recorded run exercises neither.
 
 **Boundary note:** the running scanners execute from the **workspace** checkout
 of this repo (`~/.openclaw/workspace/codebases/sindustries/…`), so a client
@@ -166,13 +188,29 @@ pre-slice-3 server, so the two can land in either order.
   facts** a reader acts on: `kind` (`progress` | `delivery`), `id`, `author`,
   `createdAt`, `updatedAt`, and the marker class the delivery-evidence rule
   already computes (`hasDeliveryMarker`, `hasTechDesign`,
-  `hasTechDesignWaiver` stay as they are).
+  `hasTechDesignWaiver` stay as they are). The **value** facts ride with
+  them, because a reader acts on a value and not on a class:
+  `deliveryUrls` (the delivery-evidence URLs, slice 3a), `techDesignRef` (the
+  tagged `[tech-design]` value, slice 3a) and `reportsMissingDelivery` (the
+  checklist verdict, slice 3b). All three are named in the field table below
+  and in the slice-2 file list above, so both slices are buildable from this
+  document alone.
 - `agents/skills/ops/tasks-api/scripts/agent_task_queue.py` — `_projection_texts`
   (`:234-264`) currently **synthesises comment strings** from the projection's
   booleans to feed the gate logic. It is replaced by consuming the structured
-  facts directly, so the client no longer needs text it never reads.
+  facts directly, so the client no longer needs text it never reads. The two
+  facts the reader acts on — `deliveryUrls` (the delivery gate and the
+  linked-PR set) and `techDesignRef` (the server-new discriminator) — are read
+  as fields.
 - `services/tasks-api/test/workflow-projection.test.ts` — assert no comment
   body is present in the response.
+
+**Boundary note (the second client change):** as in slice 2, the running
+scanners execute from the **workspace** checkout of this repo
+(`~/.openclaw/workspace/codebases/sindustries/…`), so this client change is
+live only after the workspace repo syncs this commit. **Any slice-2/3
+verification run must be executed FROM that workspace checkout** — a run
+against a worktree or a fork measures a reader that is not the one that runs.
 
 **Ordering constraint (important):** the server must not remove `body` before
 the client reads facts. Land in this order: **(a)** server adds the structured
@@ -271,6 +309,15 @@ projection with EVERY comment body removed, and the classification must be
 identical to the detail route's. That test is the proof that no reader still
 reads prose — and it is the guard that makes slice 3(c) a deletion rather
 than a migration.
+
+**What the typecheck gate does and does not prove.** The typecheck gate
+(`npm run typecheck:gate`) is a **ratcheting baseline** — it compares against
+`services/tasks-api/typecheck-baseline.json` — not a hard `tsc --noEmit`. A
+reader that reached for `.text` on the projection comment would introduce a
+NEW TS2339 and fail the ratchet, so the guard holds against a *new* error; it
+does not make the package "unable to compile". The proof that no reader reads
+prose is therefore the body-free golden corpus above plus the client-side
+unit tests, and the ratchet is the backstop, not the argument.
 
 ### Slice 4 — server: conditional reads on the compact route, scoped per task (AC3, AC4)
 
