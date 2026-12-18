@@ -9,6 +9,14 @@ is identical to the verdict computed from the **compact workflow projection**
 payload. Zero mismatches across four gates, zero fetch errors, zero
 omissions.
 
+**Scope of this document.** It closes **AC5**'s differential — the gate
+verdicts are unchanged, and that verdict is sound. It also measures **AC1**
+and **AC2**, and both of those readings are **negative** as production is
+shipped: the compact projection still carries tech-design comment prose
+(`techDesignRef`), and only 5 of 61 tasks clear AC2's 10x size bar. Both
+findings are measured below, with the population, and both name what would
+close them.
+
 This is the AC5 differential the tech design names
 (`docs/specs/agent-compact-task-reads-tech-design.md`, slice 2 verification):
 *"a differential run of the readers over the production task set, before and
@@ -90,37 +98,100 @@ evidence rather than a measurement of a side channel. `distinctInputShapes`
 61/61 confirms the two sides are provably different documents, so identical
 verdicts cannot be an artefact of both sides fetching the same payload.
 
-### AC1 holds live — the projection carries no comment text
+### AC1 — the projection carries no comment *thread*, but `techDesignRef` still carries comment prose
 
-The projection's key set (21 keys) contains no comment-thread key. The two
-comment-derived fields are **fact objects**, not prose:
-`latestDeliveryComment` and `latestProgressComment` each carry
+The projection's key set (21 keys) contains **no comment-thread key**, and the
+two `latest*Comment` fields are **fact objects**, not prose:
+`latestDeliveryComment` and `latestProgressComment` each carry eight keys —
 `{author, createdAt, deliveryUrls, id, kind, markerClass,
-reportsMissingDelivery}` — and `text` length **0** on every task in the set.
+reportsMissingDelivery, updatedAt}`. Neither carries a `text` key **at all**;
+an earlier revision of this document reported "`text` length 0", which was a
+defaulted value, not an empty field.
 
-So an automation client can learn stage, owner, workflow gates, dependency
-state, delivery-evidence presence, tech design and tech-design-waiver
-presence — with no comment text — from the compact route. The pre-deploy probe
-that found comment bodies in the projection is no longer true of production.
+There is a **third** comment-derived field, and it is not prose-free:
+`techDesignRef`. Its value is the tech-design **URL followed by the body of
+the `[tech-design]` comment** — not the design document, the comment. Measured
+over the whole 61-task set on production at `2026-12-18T14:33:33Z`:
 
-### Sizes (production, Run 2)
+| measure | value |
+|---|---|
+| tasks whose `techDesignRef` carries comment prose | **19 of 61** |
+| tasks whose `techDesignRef` is a URL only | 42 of 61 |
+| comment-prose bytes inside `techDesignRef`, all tasks | 80,435 B |
+| share of all projection bytes that is comment prose | **17.5%** |
+
+Worked examples: `0d017d05` → URL 159 B + prose 7,290 B (42% of that task's
+17,882 B projection); `e1fb80f5` → 148 B + 8,191 B (41% of 20,038 B);
+`a40542a6` → 170 B + 8,544 B (35% of 25,190 B). The prose is the comment body
+itself — `0d017d05`'s `techDesignRef` contains the comment's "**Measured this
+pass (production, not carried forward).**" prose and names an earlier design
+commit (`ba890d5e`, 16,780 B) than the current one on the branch (`953aa371`,
+19,803 B).
+
+**So AC1's "without receiving any comment text" clause is not met by
+production as shipped.** The client *can* learn stage, owner, workflow gates,
+dependency state, delivery-evidence presence, tech-design and
+tech-design-waiver presence from the compact route without reading any
+comment thread — but on 19 of 61 tasks it also receives the tech-design
+comment body, embedded in a field whose name suggests a bare reference.
+
+Closing it is a **server-side trim of `techDesignRef` to the URL**, which
+changes the payload this document measures. The size numbers below are
+therefore stated for the payload **as shipped**, and the trimmed shape is
+carried as an arithmetic counterfactual, not as a measurement.
+
+### Sizes (production, Run 2) — the whole distribution, sorted by detail bytes
 
 | measure | value |
 |---|---|
 | total detail bytes over the 61 tasks | 2,304,249 B |
 | total projection bytes over the 61 tasks | 460,871 B |
-| aggregate ratio | 5.0x |
-| busiest task `7f3ba2e1` | 551,323 B → 6,115 B (**90.2x**) |
-| `536e04fc` | 248,298 B → 8,912 B (27.9x) |
-| `5279b310` | 139,264 B → 8,761 B (15.9x) |
-| this task `feb028e2` | 110,462 B → 9,857 B (**11.2x**) |
+| aggregate ratio | **5.0x** |
+| tasks at or above the 10x bar | **5 of 61** |
+| tasks below the 10x bar | **56 of 61** |
 | smallest ratio (`dd239173`, a near-empty 7 kB task) | 7,163 B → 6,206 B (1.15x) |
 
-AC2 is scoped to *the busiest tasks*, and those clear the 10x bar with room
-(90.2x / 27.9x / 15.9x / 11.2x). The 1.15x floor is a near-empty task with
-almost no comment thread left to remove — it is not a counterexample to AC2,
-and it is the honest shape of the distribution: the ratio scales with how much
-comment text the task actually had.
+The 12 busiest tasks, sorted by detail bytes, with the `techDesignRef` split
+measured live at `2026-12-18T14:33:33Z`:
+
+| task | detail B | projection B | ratio | `techDesignRef` (url + prose) | prose share | ratio if the field were URL-only |
+|---|---|---|---|---|---|---|
+| `7f3ba2e1` | 551,323 | 6,115 | **90.2x** | 152 + 0 | 0% | 90.2x |
+| `536e04fc` | 248,298 | 8,912 | **27.9x** | 174 + 0 | 0% | 27.9x |
+| `5279b310` | 139,264 | 8,761 | **15.9x** | 71 + 371 | 4% | 16.6x |
+| `e1fb80f5` | 118,657 | 20,038 | **5.9x** | 148 + 8,191 | 41% | 10.0x |
+| `feb028e2` (this task) | 110,462 | 9,857 | **11.2x** | 146 + 0 | 0% | 11.2x |
+| `564fbe70` | 85,038 | 21,594 | **3.9x** | 154 + 5,308 | 25% | 5.2x |
+| `55ac9240` | 80,020 | 4,237 | **18.9x** | 156 + 0 | 0% | 18.9x |
+| `0d017d05` | 69,153 | 17,882 | **3.9x** | 159 + 7,290 | 42% | 6.5x |
+| `4b6d901c` | 49,679 | 9,087 | **5.5x** | 129 + 2,486 | 27% | 7.5x |
+| `a40542a6` | 44,998 | 25,190 | **1.8x** | 170 + 8,544 | 34% | 2.7x |
+| `bd3fafe0` | 41,539 | 9,625 | **4.3x** | 176 + 5,104 | 53% | 9.2x |
+| `2d0911f2` | 38,163 | 18,264 | **2.1x** | 132 + 6,719 | 37% | 3.3x |
+
+**AC2's bar is not met by production as shipped.** AC2 reads "for the busiest
+tasks on the production board, the compact task response is at least 10x
+smaller than the full task detail". The 4th busiest task (`e1fb80f5`) is at
+**5.9x** and is busier than `feb028e2` (11.2x), which does clear the bar — so
+"the busiest tasks" cannot mean "the tasks that clear the bar". Over the whole
+set, 5 of 61 tasks clear 10x and 56 do not; the aggregate is 5.0x.
+
+This is a **regression the structured facts introduced**, and Run 1's own
+table shows it: `e1fb80f5` was 20.3x pre-deploy and is 5.9x now; `0d017d05`
+was 21.7x and is 3.9x; `564fbe70` was 6.1x and is 3.9x. The tasks whose ratio
+held are the ones whose fact payloads stayed small.
+
+**Root cause — the same cause as the AC1 exception above.** The ratio tracks
+the `techDesignRef` prose share closely: the five tasks at or above 10x carry
+0–4% prose in that field, every task below the bar carries 25–53%. The last
+column is the counterfactual if `techDesignRef` were trimmed to the URL —
+**arithmetic on the measured bytes, not a measurement** — and it is the honest
+limit of that fix: trimming moves the aggregate from 5.0x to 6.06x and lifts
+**one** more task over the bar (6 of 61). The trim is necessary for AC1's
+letter but **not sufficient** for AC2's 10x bar. AC2's wording has to change
+to match what the shipped payload does (for example, scoping it to tasks
+whose comment-derived fact payload stays under N bytes), or the compact route
+has to shed more than the tech-design prose.
 
 ### Script
 
@@ -247,20 +318,33 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   set, with the client hydrating 61/61 tasks from the compact route and
   taking the structured-facts path on 61/61. Nothing fell back to the detail
   route, so the comparison is the one the client actually experiences.
-- **AC1's "no comment text" clause is measured, not asserted.** The
-  comment-derived fields are fact objects with `text` length 0 on every task,
-  and the projection ships no comment-thread key at all.
-- **AC2's size bar holds for the busiest tasks** — 90.2x on the busiest task,
-  27.9x / 15.9x / 11.2x on the next three. The aggregate over the whole set
-  is 5.0x, and the floor is 1.15x on a near-empty task; AC2 is written against
-  *the busiest tasks*, so the aggregate is context, not the claim.
+- **AC1's "no comment text" clause is measured, and it does not hold as
+  shipped.** The projection ships no comment-thread key, and the two
+  `latest*Comment` fields are fact objects with no `text` key at all — but
+  `techDesignRef`, a third comment-derived field, carries the **tech-design
+  comment body** on **19 of 61** tasks (17.5% of all projection bytes). AC1
+  asks for those facts *without receiving any comment text*; the exception is
+  named, bounded and measured, and closing it needs a server-side trim.
+- **AC2's size bar does not hold as shipped, and the distribution is
+  published rather than summarised.** 5 of 61 tasks clear 10x, 56 do not, the
+  aggregate is 5.0x, and the 4th busiest task is at 5.9x. The cause is the
+  same `techDesignRef` prose (0–4% of the projection on the tasks that clear
+  the bar, 25–53% on the tasks that do not), and trimming that field is
+  necessary but not sufficient — it moves the aggregate to 6.06x and one more
+  task over the bar.
 
 **Still outstanding — not closed by this document:**
 
 - **AC6 (egress half) and AC7 (production Neon egress).** The measurement
   window must start at the change, not at the plan. Anchored on the deploy
   completion `2026-12-18T13:09:16Z`, the window runs to `2026-12-20T13:09:16Z`
-  (24 hourly buckets) and cannot be closed before then:
+  (24 hourly buckets) and cannot be closed before then. **That window is the
+  *second* day after the deploy**, so it samples steady-state traffic and
+  deliberately excludes the first 24 h post-deploy — it is not "the window
+  after the change". The deploy anchor is authoritative for AC6/AC7 and
+  deliberately differs from the `2026-12-19T06:00:00Z` convention quoted
+  elsewhere on the task, which was anchored on the merge rather than on the
+  deploy and would have closed over a server that never had the feature:
 
   ```bash
   cd ~/.openclaw/workspace/codebases/sindustries
@@ -314,5 +398,19 @@ TASKS_QUEUE_PROJECTION=1 python3 $S --assignee Rowan --json > projection.json
 diff <(jq -S . detail.json) <(jq -S . projection.json)   # envelopes
 ```
 
+**The `techDesignRef` prose measurement (AC1 exception + AC2 root cause):**
+
+```bash
+cd ~/.openclaw/workspace/codebases/sindustries
+python3 /Volumes/WD1/tmp/rowan/ac5_tdref_all_0340.py
+# -> /Volumes/WD1/tmp/rowan/ac5-tdref-all-2026-12-19-0340.json
+```
+
+It re-reads the live projection for every task in the Run 2 set and splits
+`techDesignRef` into its URL and its trailing comment-prose parts, then
+reports the population (19 of 61 tasks carry prose; 80,435 B; 17.5% of all
+projection bytes) and the URL-only counterfactual.
+
 Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
-post-deploy. Production Tasks API, read-only.
+post-deploy; `techDesignRef` measurement — 2026-12-18T14:33:33Z post-deploy.
+Production Tasks API, read-only.
