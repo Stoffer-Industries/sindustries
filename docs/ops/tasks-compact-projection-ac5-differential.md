@@ -3,19 +3,135 @@
 Task `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c` — *Compact task reads for
 automation clients (agent-driven Neon egress)*.
 
-**Verdict: identical.** For every task in the live queue task set
-queue task sets, the classification computed from the **detail** payload is
-identical to the classification computed from the **compact workflow
-projection** payload. Zero mismatches, zero fetch errors, zero omissions.
+**Verdict: IDENTICAL — measured on the live path.** For every task in the
+production task set, every gate verdict computed from the **detail** payload
+is identical to the verdict computed from the **compact workflow projection**
+payload. Zero mismatches across four gates, zero fetch errors, zero
+omissions.
 
 This is the AC5 differential the tech design names
 (`docs/specs/agent-compact-task-reads-tech-design.md`, slice 2 verification):
 *"a differential run of the readers over the production task set, before and
 after, must produce identical verdicts (AC5) and identical classification
-output"*. The run happens twice at two levels — the whole reader (queue
-envelope) and the per-task classifier — and both are clean.
+output"*. AC5 names **all three** readers — the queue reader, the
+pending-approval scanner, and the slice-3 linked-PR/delivery-fact reader — so
+the run happens at three reader levels, not one.
 
-## Method
+**This document records two runs, and the difference between them is the
+point.**
+
+| run | when | readers covered | hydration path the client took | admissible as AC5 evidence |
+|---|---|---|---|---|
+| **Run 1** | 2026-12-18, pre-deploy (server `016e8e84`) | queue reader only (54 tasks) | legacy projection — 61/61 on the union set | **no** — the client was not taking the path being measured |
+| **Run 2** | 2026-12-18T13:29:40Z, post-deploy (server `74867519`) | queue reader + pending-approval scanner + slice-3 fact reader | 61/61 **structured facts** | **yes** |
+
+Run 1 was correct and worthless: the compact route existed, but it did not yet
+carry the derived facts, so both sides of the comparison walked the legacy
+projection and the measurement proved nothing about the change. The trigger
+for an admissible run is `projectionCarriesFacts > 0` on every compared task,
+and that only became true when the slice-3 build reached production.
+
+---
+
+## Run 2 — production, post-deploy, three readers
+
+### Anchor
+
+- Production tasks-api `version` = `74867519dbcf423f7224c937a719deda4f99887d`
+  (`GET /health`), deployed **2026-12-18T13:09:16Z** — workflow run
+  `50262289586` (`completed` / `success`), deployment `8663581099`
+  (sha `74867519`, ref `main`, env `production`).
+- `git merge-base --is-ancestor fb5145be 74867519` → **TRUE** — slice 3(a)
+  ("ship the compact projection's structured facts") is in production.
+- Measurement checkout: the canonical workspace checkout at head
+  `9bc04b58` — i.e. the readers' **own dispatch**, not an emulation of it.
+
+### Task set
+
+Union of the queue reader's task set (54) and the slice-2 pending-approval
+scanner's task set (61) = **61 tasks**; **61** compared; **0** fetch errors.
+The scanner set is included precisely because the scanner reads a different
+task population than the queue — an AC5 that only covers the queue's 54 tasks
+would miss 7 tasks the scanner acts on.
+
+### Result — four gates, zero mismatches
+
+| gate | reader / comparison | before (detail) | after (projection) | mismatches |
+|---|---|---|---|---|
+| **R1** | queue classifier `classify_task()` over the queue set | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 3 | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 3 | **0** |
+| **R2** | pending tech-design approval scanner | pending set `{0d017d05}` | pending set `{0d017d05}` | **0** |
+| **R3** | slice-3 linked-PR set | 12 task ids | the same 12 task ids | **0** |
+| **R4** | derived fact fields (`hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker`, `deliveryUrls`, `reportsMissingDelivery`) | — | — | **0** |
+
+R2 is not an emulation: the projection-side pending set equals the **real
+scanner's own process output** (`pending_tech_design_approvals.py`, count 1,
+same id), and the detail-side set equals it too.
+
+R3 covers the case slice 3(c) changes — the linked-PR set now comes from a
+projection **fact** rather than from parsing comment bodies, and it is
+byte-identical to the detail-side set on all 12 tasks.
+
+### Hydration evidence — the compact path *is* the path now
+
+| measure | Run 1 (pre-deploy) | Run 2 (post-deploy) |
+|---|---|---|
+| tasks hydrated from the projection route | 61 | **61** |
+| tasks that fell back to the detail route | 0 | **0** |
+| client facts path — structured | 0 | **61** |
+| client facts path — legacy projection | 61 | **0** |
+| client facts path — detail thread | 0 | **0** |
+| distinct input shapes (detail carries `comments`, projection does not) | 61 | **61** |
+
+The Run 1 column is the pre-deploy hydration probe over the same 61-task union
+set; Run 1's own verdict table (below) covered the queue's 54 tasks only.
+
+Zero detail-route fallbacks and zero legacy-path clients are what make Run 2
+evidence rather than a measurement of a side channel. `distinctInputShapes`
+61/61 confirms the two sides are provably different documents, so identical
+verdicts cannot be an artefact of both sides fetching the same payload.
+
+### AC1 holds live — the projection carries no comment text
+
+The projection's key set (21 keys) contains no comment-thread key. The two
+comment-derived fields are **fact objects**, not prose:
+`latestDeliveryComment` and `latestProgressComment` each carry
+`{author, createdAt, deliveryUrls, id, kind, markerClass,
+reportsMissingDelivery}` — and `text` length **0** on every task in the set.
+
+So an automation client can learn stage, owner, workflow gates, dependency
+state, delivery-evidence presence, tech design and tech-design-waiver
+presence — with no comment text — from the compact route. The pre-deploy probe
+that found comment bodies in the projection is no longer true of production.
+
+### Sizes (production, Run 2)
+
+| measure | value |
+|---|---|
+| total detail bytes over the 61 tasks | 2,304,249 B |
+| total projection bytes over the 61 tasks | 460,871 B |
+| aggregate ratio | 5.0x |
+| busiest task `7f3ba2e1` | 551,323 B → 6,115 B (**90.2x**) |
+| `536e04fc` | 248,298 B → 8,912 B (27.9x) |
+| `5279b310` | 139,264 B → 8,761 B (15.9x) |
+| this task `feb028e2` | 110,462 B → 9,857 B (**11.2x**) |
+| smallest ratio (`dd239173`, a near-empty 7 kB task) | 7,163 B → 6,206 B (1.15x) |
+
+AC2 is scoped to *the busiest tasks*, and those clear the 10x bar with room
+(90.2x / 27.9x / 15.9x / 11.2x). The 1.15x floor is a near-empty task with
+almost no comment thread left to remove — it is not a counterexample to AC2,
+and it is the honest shape of the distribution: the ratio scales with how much
+comment text the task actually had.
+
+### Script
+
+`/Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py`, output
+`/Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json`. It imports the
+readers' own modules and calls the readers' own `classify_task()` on both
+payloads; the summary block carries every number in the tables above.
+
+---
+
+## Run 1 — method (pre-deploy, queue reader only)
 
 - **Reader:** the live copy that actually runs,
   `~/.openclaw/workspace/codebases/sindustries/agents/skills/ops/tasks-api/scripts/agent_task_queue.py`
@@ -35,7 +151,7 @@ envelope) and the per-task classifier — and both are clean.
   projection payload does not. Identical verdicts therefore cannot be an
   artefact of both sides fetching the same document.
 
-## Result
+## Run 1 — result (queue reader only)
 
 | measure | value |
 |---|---|
@@ -123,32 +239,72 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
 ## What this does and does not close
 
-- **Covers (for the migration that is already live):** the **queue reader's**
-  hydration of every task from the compact route preserves every gate verdict
-  on the live task set. This is AC5 evidence for slice 2's queue reader.
-- **Does NOT cover yet — two checks are outstanding:**
-  1. **The slice-2 scanner.** AC5 names both readers. This run compares
-     `agent_task_queue.py` / `classify_task()` only;
-     `pending_tech_design_approvals.py`'s pending-approval output is not in
-     it, so the scanner's verdict (the tagged design URL per task) is
-     unmeasured against the compact route.
-  2. **The slice-3 URL loss.** The delivery-evidence URLs the queue used to
-     extract from the comment body are now a projection fact (`deliveryUrls`).
-     The linked-PR set this run hydrates comes from the **detail** payload,
-     so this run cannot show that the compact route still produces the same
-     linked-PR set — the body-free case is exactly the case slice 3(c)
-     changes.
-  Slice 1 kept the bodies, so this run exercises neither. AC5 stays
-  unchecked until the re-run after slice 4 covers all three.
-- **Does not close AC5 yet:** slices 3 and 4 change the projection again
-  (comment bodies removed, per-task validator added). The differential must be
-  re-run after slice 4 before AC5 is claimed, and the AC stays unchecked
-  until then.
-- **AC2 is partial here:** the ratio is per task, not a single number. The
-  busiest tasks clear the 10x bar comfortably (max 59.5x); the median task is 5.7x. AC2 as written is scoped to
-  *the busiest tasks*, so the whole-set aggregate is context, not the claim.
+**Run 2 (post-deploy, three readers) — what it closes:**
+
+- **AC5 is measured on the live path.** All three readers named by the tech
+  design — the queue classifier, the pending-approval scanner, and the
+  slice-3 fact reader — produce identical verdicts on the production task
+  set, with the client hydrating 61/61 tasks from the compact route and
+  taking the structured-facts path on 61/61. Nothing fell back to the detail
+  route, so the comparison is the one the client actually experiences.
+- **AC1's "no comment text" clause is measured, not asserted.** The
+  comment-derived fields are fact objects with `text` length 0 on every task,
+  and the projection ships no comment-thread key at all.
+- **AC2's size bar holds for the busiest tasks** — 90.2x on the busiest task,
+  27.9x / 15.9x / 11.2x on the next three. The aggregate over the whole set
+  is 5.0x, and the floor is 1.15x on a near-empty task; AC2 is written against
+  *the busiest tasks*, so the aggregate is context, not the claim.
+
+**Still outstanding — not closed by this document:**
+
+- **AC6 (egress half) and AC7 (production Neon egress).** The measurement
+  window must start at the change, not at the plan. Anchored on the deploy
+  completion `2026-12-18T13:09:16Z`, the window runs to `2026-12-20T13:09:16Z`
+  (24 hourly buckets) and cannot be closed before then:
+
+  ```bash
+  cd ~/.openclaw/workspace/codebases/sindustries
+  node scripts/read-neon-egress-window.mjs \
+    --from 2026-12-19T13:09:16Z --to 2026-12-20T13:09:16Z --expect-buckets 24 --json
+  ```
+
+- **AC6 (board half) and AC3/AC4** are behavioural claims about the board
+  list route, conditional reads and scoped invalidation; they are not
+  differential-verdict claims and are not measured here.
+
+**Run 1 (pre-deploy, queue reader only) — what it was worth:**
+
+- It compared `agent_task_queue.py` / `classify_task()` only, against the
+  detail payload, with the linked-PR set still hydrated from the **detail**
+  side — so it could not show that the compact route still produces the same
+  linked-PR set once the comment bodies are gone.
+- It ran before the structured facts reached production, so the client was
+  hydrating 61/61 tasks through the legacy projection path. Verdict identity
+  on the fallback path is not evidence for the new path. Run 1 is retained
+  here as the pre-deploy record, not as AC5 evidence.
 
 ## Reproduce
+
+**Run 2 — the three-reader differential (admissible):**
+
+```bash
+cd ~/.openclaw/workspace/codebases/sindustries
+python3 /Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py
+# -> /Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json
+```
+
+The script imports the readers' own modules (`agent_task_queue.py`,
+`pending_tech_design_approvals.py`) and calls the readers' own
+`classify_task()` on both the detail and the projection payload, for every
+task in the union of the queue set and the scanner set. Check the trigger
+first — a run is only admissible when the live server carries the structured
+facts:
+
+```bash
+curl -s https://tasks-api.sindustries.co.nz/health | jq -r .version
+```
+
+**Run 1 — envelope-level check (queue reader):**
 
 ```bash
 cd ~/.openclaw/workspace/codebases/sindustries
@@ -158,8 +314,5 @@ TASKS_QUEUE_PROJECTION=1 python3 $S --assignee Rowan --json > projection.json
 diff <(jq -S . detail.json) <(jq -S . projection.json)   # envelopes
 ```
 
-The per-task differential imports the same module and calls
-`classify_task()` on both payloads; the script is kept with the pass record
-under `/Volumes/WD1/tmp/rowan/hb-2026-12-18-1127/ac5_differential.py`.
-
-Measurement date: 2026-12-18 (NZDT). Production Tasks API, read-only.
+Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
+post-deploy. Production Tasks API, read-only.
