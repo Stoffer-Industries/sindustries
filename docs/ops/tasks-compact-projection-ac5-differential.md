@@ -399,6 +399,27 @@ reason — small detail payloads against the compact route's own floor (ratios
 shipped payload does, or the compact route has to shed more than the
 tech-design prose.
 
+**The payload carries a second free-text carrier: the approval notes.** The
+budget above prices the `techDesignRef` carrier only. Every approval in the
+compact payload also carries a free-text `note`, and the committed
+measurement script does not price it. Measured by QA over the same 62-task
+population (comment `183279a3`, pass 211; corrected in comment `5f6f7f0e`,
+pass 212), the notes are **59,120 B across 30 of 62 tasks** — **15.48 %** of
+the compact bytes — and replacing every non-null note with `null` in the raw
+projection bytes gives **322,661 B**, aggregate **7.45x**, with **7 of 62** at
+or above the bar (one added, none dropped: `bd3fafe0` moves 9.35x → 13.16x on
+one 1,285 B note). Shedding the notes is therefore the second lever, not the
+whole one, and an AC2 byte budget that prices the reference field alone
+leaves 15.48 % of the compact bytes unpriced.
+
+**"No prose at all" is 28 of the 56 below-bar tasks payload-wide, not 38.**
+The 38 counts the reference carrier only. Of those 38, ten carry
+approval-note prose, so **28 of the 56** below-bar tasks carry **neither**
+carrier; the other 25 carry 48,649 B of note prose and the six over-bar
+tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B total). The
+next slice is scoped by the 28, not by the prose: they are low because of the
+compact route's own floor, which the trim does not touch.
+
 ### Script, artefacts and provenance
 
 **The committed artefact.** `scripts/ac5-tdref-prose-measurement.py` (in this
@@ -579,30 +600,90 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   from 5.0x to 6.27x and lifted exactly **one** task over the bar
   (`e1fb80f5`, 5.95x → 10.11x) — the counterfactual Run 2 carried as
   arithmetic, now measured. It is still not sufficient: **38 of the 56
-  below-bar tasks carry no prose at all**, and they are low because the
-  compact route's own floor dominates on small detail payloads. AC2's wording
+  below-bar tasks carry no `techDesignRef` prose**, and they are low because the
+  compact route's own floor dominates on small detail payloads — payload-wide,
+  with the approval notes counted as prose too, the count of below-bar tasks
+  carrying no prose at all is **28** (see the AC2 section above). AC2's wording
   has to change to match what the shipped payload does, or the compact route
   has to shed more than the tech-design prose.
 
 **Still outstanding — not closed by this document:**
 
 - **AC6 (egress half) and AC7 (production Neon egress).** The measurement
-  window must start at the change, not at the plan. Anchored on the deploy
-  completion `2026-12-18T13:09:16Z`, the window is the **next** 24 hours —
-  `2026-12-19T13:09:16Z` to `2026-12-20T13:09:16Z` (24 hourly buckets) — and
-  cannot be closed before then. **That window is the
-  *second* day after the deploy**, so it samples steady-state traffic and
-  deliberately excludes the first 24 h post-deploy — it is not "the window
-  after the change". The deploy anchor is authoritative for AC6/AC7 and
-  deliberately differs from the `2026-12-19T06:00:00Z` convention quoted
-  elsewhere on the task, which was anchored on the merge rather than on the
-  deploy and would have closed over a server that never had the feature:
+  window must start at the change, not at the plan, and it must sit on the
+  hourly grid the Neon hourly series is measured on. Two corrections to the
+  window this document published earlier, both re-derived against production
+  on `2026-12-18T21:30Z`:
+
+  - **The anchor named the wrong deploy.** `2026-12-18T13:09:16Z` is the
+    completion of production deployment `8663581099`, which is the
+    **pre-trim** build `74867519` — the Run 2 baseline build. The change
+    under measurement is the trim (PR #1251, build `1b7b737d`), whose
+    production deployment `8670880503` succeeded at `2026-12-18T19:08:12Z`.
+    The window is anchored on the trim's deploy, not on the baseline build's
+    deploy.
+  - **The boundaries were off the hour grid.** The hourly series is measured
+    on whole hours, so a `13:09:16Z` boundary can never be satisfied: the
+    shipped script refuses the read *before* it reads anything, with the
+    cause "not on the hour grid the hourly series is measured on, so no read
+    can satisfy it ... Floor the instant to the hour and read again"
+    (exit 1). Reproduced on the closed `2026-12-16` window; the floored
+    twin of the same 24 hours exits 0 with 24 buckets, exact boundaries and
+    no dropped tail (1,007,092,796 B public).
+
+  The rule is unchanged in substance — the window is the **next** 24 hours
+  after the deploy completion, i.e. the *second* day, so it samples
+  steady-state traffic and deliberately excludes the first 24 h post-deploy,
+  and it is not "the window after the change" — but it is now anchored on the
+  trim's deploy (`19:08:12Z`) and floored to the hour:
 
   ```bash
   cd ~/.openclaw/workspace/codebases/sindustries
   node scripts/read-neon-egress-window.mjs \
-    --from 2026-12-19T13:09:16Z --to 2026-12-20T13:09:16Z --expect-buckets 24 --json
+    --from 2026-12-19T19:00:00Z --to 2026-12-20T19:00:00Z --expect-buckets 24 --json
   ```
+
+  It closes at `2026-12-20T19:00:00Z`. The first bucket (19:00–20:00Z on the
+  19th) carries 8 m 12 s of pre-trim traffic — the trim landed at 19:08:12Z —
+  which is 0.57 % of the window; the strict zero-contamination variant starts
+  at the next whole hour (`2026-12-19T20:00:00Z` → `2026-12-20T20:00:00Z`)
+  and closes an hour later. An early signal comes a day earlier: the mixed
+  window `2026-12-18T13:00:00Z` → `2026-12-19T13:00:00Z` closes at
+  `2026-12-19T13:00:00Z` and carries 17 h 51 m 48 s of post-trim traffic.
+
+  **AC7's verdict is judged against a band, not against one sample.** A
+  single closed 24-hour window is a noisy estimator of a monthly rate. On
+  the **same pre-change build**, six consecutive closed 24-hour windows
+  (each exit 0, 24 buckets, exact boundaries, no dropped tail), read by the
+  owner at `2026-12-18T21:30Z` with the shipped script:
+
+  | window (24 h, closed) | 13:00Z slice, GB/month | 19:00Z slice, GB/month |
+  |---|---|---|
+  | Sat 2026-12-12 → Sun 2026-12-13 | 22.966 | **25.935** |
+  | Sun 2026-12-13 → Mon 2026-12-14 | 57.071 | 61.960 |
+  | Mon 2026-12-14 → Tue 2026-12-15 | 42.438 | 39.129 |
+  | Tue 2026-12-15 → Wed 2026-12-16 | 25.037 | 27.595 |
+  | Wed 2026-12-16 → Thu 2026-12-17 | **30.213** | 26.324 |
+  | Thu 2026-12-17 → Fri 2026-12-18 | 31.346 | 33.556 |
+  | **band (min–max)** | **22.966–57.071** | **25.935–61.960** |
+  | **median** | **30.780** | **30.576** |
+
+  The published baseline — "about 30 GB/month measured 2026-12-16" — is one
+  sample of that band (the Wednesday 2026-12-16 window, 1,007,092,796 B),
+  not the band's centre, so AC7's "at or below 10 GB per month" has to be
+  read against the band and against the like-for-like comparator: the
+  Saturday-to-Sunday window at the **same 19:00Z clock slice** as the
+  published window reads **25.935 GB/month** (864,511,373 B) pre-change, so
+  the post-trim window has to clear 10 out of 25.935, not only out of 30.213.
+  The retained history bounds how much baseline exists:
+  `2026-12-11T19:00:00Z` → `2026-12-12T19:00:00Z` reads **HTTP 406** (outside
+  the retained history), while `2026-12-12T01:00:00Z` → `2026-12-13T01:00:00Z`
+  reads 18.472 GB/month (615,747,525 B), so the pre-change band extends no
+  further back than about `2026-12-12T00:00:00Z`.
+
+  The read is the only surviving witness: the v2 history's lower bound rolls,
+  so the per-bucket series has to be carried with the result — it cannot be
+  re-derived later.
 
 - **AC6 (board half) and AC3/AC4** are behavioural claims about the board
   list route, conditional reads and scoped invalidation; they are not
@@ -697,4 +778,7 @@ post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:29:42Z
 post-trim (build `1b7b737d`); `techDesignRef` measurement — 2026-12-18T18:29:33Z
 pre-trim and 2026-12-18T19:34:39Z post-trim, on the corrected split (the
 superseded first-line split was measured at `2026-12-18T14:33:33Z`).
+Neon egress band reads — 2026-12-18T21:30Z (twelve closed 24-hour windows on
+the pre-change build, 13:00Z and 19:00Z clock slices, each exit 0 / 24
+buckets / no dropped tail).
 Production Tasks API, read-only.

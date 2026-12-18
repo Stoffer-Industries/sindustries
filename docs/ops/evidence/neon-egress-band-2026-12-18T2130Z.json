@@ -1,0 +1,1965 @@
+{
+ "measuredAt": "2026-12-18T21:30:25Z",
+ "reader": "node scripts/read-neon-egress-window.mjs",
+ "build": "74867519",
+ "phase": "pre-change (before the trim's production deploy 8670880503 at 2026-12-18T19:08:12Z)",
+ "note": "Twelve closed 24-hour windows on the same pre-change build, read with the shipped script; each exit 0, 24 buckets, exact boundaries, no dropped tail. The series is the surviving witness: the v2 history's lower bound rolls.",
+ "band": {
+  "13z": {
+   "min_gb": 22.966,
+   "max_gb": 57.071,
+   "median_gb": 30.78
+  },
+  "19z": {
+   "min_gb": 25.935,
+   "max_gb": 61.96,
+   "median_gb": 30.576
+  }
+ },
+ "windows": [
+  {
+   "day": "2026-12-12",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-12T13:00:00Z",
+    "to": "2026-12-13T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:30:25Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 765545875,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 22966376250,
+   "projected_monthly_gb": 22.966,
+   "series": [
+    {
+     "timeframe_start": "2026-12-12T13:00:00Z",
+     "timeframe_end": "2026-12-12T14:00:00Z",
+     "public_network_transfer_bytes": 6082454,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T14:00:00Z",
+     "timeframe_end": "2026-12-12T15:00:00Z",
+     "public_network_transfer_bytes": 855318,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T15:00:00Z",
+     "timeframe_end": "2026-12-12T16:00:00Z",
+     "public_network_transfer_bytes": 15354539,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T16:00:00Z",
+     "timeframe_end": "2026-12-12T17:00:00Z",
+     "public_network_transfer_bytes": 27332717,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T17:00:00Z",
+     "timeframe_end": "2026-12-12T18:00:00Z",
+     "public_network_transfer_bytes": 34166695,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T18:00:00Z",
+     "timeframe_end": "2026-12-12T19:00:00Z",
+     "public_network_transfer_bytes": 19178314,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T19:00:00Z",
+     "timeframe_end": "2026-12-12T20:00:00Z",
+     "public_network_transfer_bytes": 7422982,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T20:00:00Z",
+     "timeframe_end": "2026-12-12T21:00:00Z",
+     "public_network_transfer_bytes": 19328075,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T21:00:00Z",
+     "timeframe_end": "2026-12-12T22:00:00Z",
+     "public_network_transfer_bytes": 31397687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T22:00:00Z",
+     "timeframe_end": "2026-12-12T23:00:00Z",
+     "public_network_transfer_bytes": 21949217,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T23:00:00Z",
+     "timeframe_end": "2026-12-13T00:00:00Z",
+     "public_network_transfer_bytes": 26698308,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T00:00:00Z",
+     "timeframe_end": "2026-12-13T01:00:00Z",
+     "public_network_transfer_bytes": 31421866,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T01:00:00Z",
+     "timeframe_end": "2026-12-13T02:00:00Z",
+     "public_network_transfer_bytes": 55218500,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T02:00:00Z",
+     "timeframe_end": "2026-12-13T03:00:00Z",
+     "public_network_transfer_bytes": 31585971,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T03:00:00Z",
+     "timeframe_end": "2026-12-13T04:00:00Z",
+     "public_network_transfer_bytes": 27424664,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T04:00:00Z",
+     "timeframe_end": "2026-12-13T05:00:00Z",
+     "public_network_transfer_bytes": 26797737,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T05:00:00Z",
+     "timeframe_end": "2026-12-13T06:00:00Z",
+     "public_network_transfer_bytes": 30483405,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T06:00:00Z",
+     "timeframe_end": "2026-12-13T07:00:00Z",
+     "public_network_transfer_bytes": 27214771,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T07:00:00Z",
+     "timeframe_end": "2026-12-13T08:00:00Z",
+     "public_network_transfer_bytes": 42175765,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T08:00:00Z",
+     "timeframe_end": "2026-12-13T09:00:00Z",
+     "public_network_transfer_bytes": 45975167,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T09:00:00Z",
+     "timeframe_end": "2026-12-13T10:00:00Z",
+     "public_network_transfer_bytes": 43560226,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T10:00:00Z",
+     "timeframe_end": "2026-12-13T11:00:00Z",
+     "public_network_transfer_bytes": 30880425,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T11:00:00Z",
+     "timeframe_end": "2026-12-13T12:00:00Z",
+     "public_network_transfer_bytes": 36716411,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T12:00:00Z",
+     "timeframe_end": "2026-12-13T13:00:00Z",
+     "public_network_transfer_bytes": 126324661,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-12",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-12T19:00:00Z",
+    "to": "2026-12-13T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:30:25Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 864511373,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 25935341190,
+   "projected_monthly_gb": 25.935,
+   "series": [
+    {
+     "timeframe_start": "2026-12-12T19:00:00Z",
+     "timeframe_end": "2026-12-12T20:00:00Z",
+     "public_network_transfer_bytes": 7422982,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T20:00:00Z",
+     "timeframe_end": "2026-12-12T21:00:00Z",
+     "public_network_transfer_bytes": 19328075,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T21:00:00Z",
+     "timeframe_end": "2026-12-12T22:00:00Z",
+     "public_network_transfer_bytes": 31397687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T22:00:00Z",
+     "timeframe_end": "2026-12-12T23:00:00Z",
+     "public_network_transfer_bytes": 21949217,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-12T23:00:00Z",
+     "timeframe_end": "2026-12-13T00:00:00Z",
+     "public_network_transfer_bytes": 26698308,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T00:00:00Z",
+     "timeframe_end": "2026-12-13T01:00:00Z",
+     "public_network_transfer_bytes": 31421866,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T01:00:00Z",
+     "timeframe_end": "2026-12-13T02:00:00Z",
+     "public_network_transfer_bytes": 55218500,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T02:00:00Z",
+     "timeframe_end": "2026-12-13T03:00:00Z",
+     "public_network_transfer_bytes": 31585971,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T03:00:00Z",
+     "timeframe_end": "2026-12-13T04:00:00Z",
+     "public_network_transfer_bytes": 27424664,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T04:00:00Z",
+     "timeframe_end": "2026-12-13T05:00:00Z",
+     "public_network_transfer_bytes": 26797737,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T05:00:00Z",
+     "timeframe_end": "2026-12-13T06:00:00Z",
+     "public_network_transfer_bytes": 30483405,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T06:00:00Z",
+     "timeframe_end": "2026-12-13T07:00:00Z",
+     "public_network_transfer_bytes": 27214771,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T07:00:00Z",
+     "timeframe_end": "2026-12-13T08:00:00Z",
+     "public_network_transfer_bytes": 42175765,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T08:00:00Z",
+     "timeframe_end": "2026-12-13T09:00:00Z",
+     "public_network_transfer_bytes": 45975167,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T09:00:00Z",
+     "timeframe_end": "2026-12-13T10:00:00Z",
+     "public_network_transfer_bytes": 43560226,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T10:00:00Z",
+     "timeframe_end": "2026-12-13T11:00:00Z",
+     "public_network_transfer_bytes": 30880425,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T11:00:00Z",
+     "timeframe_end": "2026-12-13T12:00:00Z",
+     "public_network_transfer_bytes": 36716411,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T12:00:00Z",
+     "timeframe_end": "2026-12-13T13:00:00Z",
+     "public_network_transfer_bytes": 126324661,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T13:00:00Z",
+     "timeframe_end": "2026-12-13T14:00:00Z",
+     "public_network_transfer_bytes": 40419859,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T14:00:00Z",
+     "timeframe_end": "2026-12-13T15:00:00Z",
+     "public_network_transfer_bytes": 29465227,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T15:00:00Z",
+     "timeframe_end": "2026-12-13T16:00:00Z",
+     "public_network_transfer_bytes": 37071144,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T16:00:00Z",
+     "timeframe_end": "2026-12-13T17:00:00Z",
+     "public_network_transfer_bytes": 25612130,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T17:00:00Z",
+     "timeframe_end": "2026-12-13T18:00:00Z",
+     "public_network_transfer_bytes": 40953309,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T18:00:00Z",
+     "timeframe_end": "2026-12-13T19:00:00Z",
+     "public_network_transfer_bytes": 28413866,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-13",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-13T13:00:00Z",
+    "to": "2026-12-14T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:53Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1902357658,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 57070729740,
+   "projected_monthly_gb": 57.071,
+   "series": [
+    {
+     "timeframe_start": "2026-12-13T13:00:00Z",
+     "timeframe_end": "2026-12-13T14:00:00Z",
+     "public_network_transfer_bytes": 40419859,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T14:00:00Z",
+     "timeframe_end": "2026-12-13T15:00:00Z",
+     "public_network_transfer_bytes": 29465227,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T15:00:00Z",
+     "timeframe_end": "2026-12-13T16:00:00Z",
+     "public_network_transfer_bytes": 37071144,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T16:00:00Z",
+     "timeframe_end": "2026-12-13T17:00:00Z",
+     "public_network_transfer_bytes": 25612130,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T17:00:00Z",
+     "timeframe_end": "2026-12-13T18:00:00Z",
+     "public_network_transfer_bytes": 40953309,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T18:00:00Z",
+     "timeframe_end": "2026-12-13T19:00:00Z",
+     "public_network_transfer_bytes": 28413866,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T19:00:00Z",
+     "timeframe_end": "2026-12-13T20:00:00Z",
+     "public_network_transfer_bytes": 48947272,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T20:00:00Z",
+     "timeframe_end": "2026-12-13T21:00:00Z",
+     "public_network_transfer_bytes": 40535017,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T21:00:00Z",
+     "timeframe_end": "2026-12-13T22:00:00Z",
+     "public_network_transfer_bytes": 50162110,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T22:00:00Z",
+     "timeframe_end": "2026-12-13T23:00:00Z",
+     "public_network_transfer_bytes": 34417045,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T23:00:00Z",
+     "timeframe_end": "2026-12-14T00:00:00Z",
+     "public_network_transfer_bytes": 52873576,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T00:00:00Z",
+     "timeframe_end": "2026-12-14T01:00:00Z",
+     "public_network_transfer_bytes": 138927226,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T01:00:00Z",
+     "timeframe_end": "2026-12-14T02:00:00Z",
+     "public_network_transfer_bytes": 135974916,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T02:00:00Z",
+     "timeframe_end": "2026-12-14T03:00:00Z",
+     "public_network_transfer_bytes": 67819201,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T03:00:00Z",
+     "timeframe_end": "2026-12-14T04:00:00Z",
+     "public_network_transfer_bytes": 110242303,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T04:00:00Z",
+     "timeframe_end": "2026-12-14T05:00:00Z",
+     "public_network_transfer_bytes": 67879595,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T05:00:00Z",
+     "timeframe_end": "2026-12-14T06:00:00Z",
+     "public_network_transfer_bytes": 201935509,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T06:00:00Z",
+     "timeframe_end": "2026-12-14T07:00:00Z",
+     "public_network_transfer_bytes": 138552374,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T07:00:00Z",
+     "timeframe_end": "2026-12-14T08:00:00Z",
+     "public_network_transfer_bytes": 134404836,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T08:00:00Z",
+     "timeframe_end": "2026-12-14T09:00:00Z",
+     "public_network_transfer_bytes": 64377348,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T09:00:00Z",
+     "timeframe_end": "2026-12-14T10:00:00Z",
+     "public_network_transfer_bytes": 96715683,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T10:00:00Z",
+     "timeframe_end": "2026-12-14T11:00:00Z",
+     "public_network_transfer_bytes": 120894228,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T11:00:00Z",
+     "timeframe_end": "2026-12-14T12:00:00Z",
+     "public_network_transfer_bytes": 112715415,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T12:00:00Z",
+     "timeframe_end": "2026-12-14T13:00:00Z",
+     "public_network_transfer_bytes": 83048469,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-13",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-13T19:00:00Z",
+    "to": "2026-12-14T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:55Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 2065336505,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 61960095150,
+   "projected_monthly_gb": 61.96,
+   "series": [
+    {
+     "timeframe_start": "2026-12-13T19:00:00Z",
+     "timeframe_end": "2026-12-13T20:00:00Z",
+     "public_network_transfer_bytes": 48947272,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T20:00:00Z",
+     "timeframe_end": "2026-12-13T21:00:00Z",
+     "public_network_transfer_bytes": 40535017,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T21:00:00Z",
+     "timeframe_end": "2026-12-13T22:00:00Z",
+     "public_network_transfer_bytes": 50162110,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T22:00:00Z",
+     "timeframe_end": "2026-12-13T23:00:00Z",
+     "public_network_transfer_bytes": 34417045,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-13T23:00:00Z",
+     "timeframe_end": "2026-12-14T00:00:00Z",
+     "public_network_transfer_bytes": 52873576,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T00:00:00Z",
+     "timeframe_end": "2026-12-14T01:00:00Z",
+     "public_network_transfer_bytes": 138927226,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T01:00:00Z",
+     "timeframe_end": "2026-12-14T02:00:00Z",
+     "public_network_transfer_bytes": 135974916,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T02:00:00Z",
+     "timeframe_end": "2026-12-14T03:00:00Z",
+     "public_network_transfer_bytes": 67819201,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T03:00:00Z",
+     "timeframe_end": "2026-12-14T04:00:00Z",
+     "public_network_transfer_bytes": 110242303,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T04:00:00Z",
+     "timeframe_end": "2026-12-14T05:00:00Z",
+     "public_network_transfer_bytes": 67879595,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T05:00:00Z",
+     "timeframe_end": "2026-12-14T06:00:00Z",
+     "public_network_transfer_bytes": 201935509,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T06:00:00Z",
+     "timeframe_end": "2026-12-14T07:00:00Z",
+     "public_network_transfer_bytes": 138552374,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T07:00:00Z",
+     "timeframe_end": "2026-12-14T08:00:00Z",
+     "public_network_transfer_bytes": 134404836,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T08:00:00Z",
+     "timeframe_end": "2026-12-14T09:00:00Z",
+     "public_network_transfer_bytes": 64377348,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T09:00:00Z",
+     "timeframe_end": "2026-12-14T10:00:00Z",
+     "public_network_transfer_bytes": 96715683,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T10:00:00Z",
+     "timeframe_end": "2026-12-14T11:00:00Z",
+     "public_network_transfer_bytes": 120894228,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T11:00:00Z",
+     "timeframe_end": "2026-12-14T12:00:00Z",
+     "public_network_transfer_bytes": 112715415,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T12:00:00Z",
+     "timeframe_end": "2026-12-14T13:00:00Z",
+     "public_network_transfer_bytes": 83048469,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T13:00:00Z",
+     "timeframe_end": "2026-12-14T14:00:00Z",
+     "public_network_transfer_bytes": 159398086,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T14:00:00Z",
+     "timeframe_end": "2026-12-14T15:00:00Z",
+     "public_network_transfer_bytes": 15445545,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T15:00:00Z",
+     "timeframe_end": "2026-12-14T16:00:00Z",
+     "public_network_transfer_bytes": 77005585,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T16:00:00Z",
+     "timeframe_end": "2026-12-14T17:00:00Z",
+     "public_network_transfer_bytes": 66813396,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T17:00:00Z",
+     "timeframe_end": "2026-12-14T18:00:00Z",
+     "public_network_transfer_bytes": 40925444,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T18:00:00Z",
+     "timeframe_end": "2026-12-14T19:00:00Z",
+     "public_network_transfer_bytes": 5326326,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-14",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-14T13:00:00Z",
+    "to": "2026-12-15T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:53Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1414593262,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 42437797860,
+   "projected_monthly_gb": 42.438,
+   "series": [
+    {
+     "timeframe_start": "2026-12-14T13:00:00Z",
+     "timeframe_end": "2026-12-14T14:00:00Z",
+     "public_network_transfer_bytes": 159398086,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T14:00:00Z",
+     "timeframe_end": "2026-12-14T15:00:00Z",
+     "public_network_transfer_bytes": 15445545,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T15:00:00Z",
+     "timeframe_end": "2026-12-14T16:00:00Z",
+     "public_network_transfer_bytes": 77005585,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T16:00:00Z",
+     "timeframe_end": "2026-12-14T17:00:00Z",
+     "public_network_transfer_bytes": 66813396,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T17:00:00Z",
+     "timeframe_end": "2026-12-14T18:00:00Z",
+     "public_network_transfer_bytes": 40925444,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T18:00:00Z",
+     "timeframe_end": "2026-12-14T19:00:00Z",
+     "public_network_transfer_bytes": 5326326,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T19:00:00Z",
+     "timeframe_end": "2026-12-14T20:00:00Z",
+     "public_network_transfer_bytes": 36294519,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T20:00:00Z",
+     "timeframe_end": "2026-12-14T21:00:00Z",
+     "public_network_transfer_bytes": 55562559,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T21:00:00Z",
+     "timeframe_end": "2026-12-14T22:00:00Z",
+     "public_network_transfer_bytes": 60984611,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T22:00:00Z",
+     "timeframe_end": "2026-12-14T23:00:00Z",
+     "public_network_transfer_bytes": 61044294,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T23:00:00Z",
+     "timeframe_end": "2026-12-15T00:00:00Z",
+     "public_network_transfer_bytes": 35245194,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T00:00:00Z",
+     "timeframe_end": "2026-12-15T01:00:00Z",
+     "public_network_transfer_bytes": 61104820,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T01:00:00Z",
+     "timeframe_end": "2026-12-15T02:00:00Z",
+     "public_network_transfer_bytes": 86531741,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T02:00:00Z",
+     "timeframe_end": "2026-12-15T03:00:00Z",
+     "public_network_transfer_bytes": 2865921,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T03:00:00Z",
+     "timeframe_end": "2026-12-15T04:00:00Z",
+     "public_network_transfer_bytes": 22540674,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T04:00:00Z",
+     "timeframe_end": "2026-12-15T05:00:00Z",
+     "public_network_transfer_bytes": 2835687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T05:00:00Z",
+     "timeframe_end": "2026-12-15T06:00:00Z",
+     "public_network_transfer_bytes": 25659885,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T06:00:00Z",
+     "timeframe_end": "2026-12-15T07:00:00Z",
+     "public_network_transfer_bytes": 179483727,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T07:00:00Z",
+     "timeframe_end": "2026-12-15T08:00:00Z",
+     "public_network_transfer_bytes": 98079654,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T08:00:00Z",
+     "timeframe_end": "2026-12-15T09:00:00Z",
+     "public_network_transfer_bytes": 51670778,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T09:00:00Z",
+     "timeframe_end": "2026-12-15T10:00:00Z",
+     "public_network_transfer_bytes": 31251320,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T10:00:00Z",
+     "timeframe_end": "2026-12-15T11:00:00Z",
+     "public_network_transfer_bytes": 93592671,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T11:00:00Z",
+     "timeframe_end": "2026-12-15T12:00:00Z",
+     "public_network_transfer_bytes": 95900351,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T12:00:00Z",
+     "timeframe_end": "2026-12-15T13:00:00Z",
+     "public_network_transfer_bytes": 49030474,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-14",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-14T19:00:00Z",
+    "to": "2026-12-15T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:55Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1304295845,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 39128875350,
+   "projected_monthly_gb": 39.129,
+   "series": [
+    {
+     "timeframe_start": "2026-12-14T19:00:00Z",
+     "timeframe_end": "2026-12-14T20:00:00Z",
+     "public_network_transfer_bytes": 36294519,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T20:00:00Z",
+     "timeframe_end": "2026-12-14T21:00:00Z",
+     "public_network_transfer_bytes": 55562559,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T21:00:00Z",
+     "timeframe_end": "2026-12-14T22:00:00Z",
+     "public_network_transfer_bytes": 60984611,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T22:00:00Z",
+     "timeframe_end": "2026-12-14T23:00:00Z",
+     "public_network_transfer_bytes": 61044294,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-14T23:00:00Z",
+     "timeframe_end": "2026-12-15T00:00:00Z",
+     "public_network_transfer_bytes": 35245194,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T00:00:00Z",
+     "timeframe_end": "2026-12-15T01:00:00Z",
+     "public_network_transfer_bytes": 61104820,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T01:00:00Z",
+     "timeframe_end": "2026-12-15T02:00:00Z",
+     "public_network_transfer_bytes": 86531741,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T02:00:00Z",
+     "timeframe_end": "2026-12-15T03:00:00Z",
+     "public_network_transfer_bytes": 2865921,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T03:00:00Z",
+     "timeframe_end": "2026-12-15T04:00:00Z",
+     "public_network_transfer_bytes": 22540674,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T04:00:00Z",
+     "timeframe_end": "2026-12-15T05:00:00Z",
+     "public_network_transfer_bytes": 2835687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T05:00:00Z",
+     "timeframe_end": "2026-12-15T06:00:00Z",
+     "public_network_transfer_bytes": 25659885,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T06:00:00Z",
+     "timeframe_end": "2026-12-15T07:00:00Z",
+     "public_network_transfer_bytes": 179483727,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T07:00:00Z",
+     "timeframe_end": "2026-12-15T08:00:00Z",
+     "public_network_transfer_bytes": 98079654,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T08:00:00Z",
+     "timeframe_end": "2026-12-15T09:00:00Z",
+     "public_network_transfer_bytes": 51670778,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T09:00:00Z",
+     "timeframe_end": "2026-12-15T10:00:00Z",
+     "public_network_transfer_bytes": 31251320,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T10:00:00Z",
+     "timeframe_end": "2026-12-15T11:00:00Z",
+     "public_network_transfer_bytes": 93592671,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T11:00:00Z",
+     "timeframe_end": "2026-12-15T12:00:00Z",
+     "public_network_transfer_bytes": 95900351,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T12:00:00Z",
+     "timeframe_end": "2026-12-15T13:00:00Z",
+     "public_network_transfer_bytes": 49030474,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T13:00:00Z",
+     "timeframe_end": "2026-12-15T14:00:00Z",
+     "public_network_transfer_bytes": 79571793,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T14:00:00Z",
+     "timeframe_end": "2026-12-15T15:00:00Z",
+     "public_network_transfer_bytes": 20839922,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T15:00:00Z",
+     "timeframe_end": "2026-12-15T16:00:00Z",
+     "public_network_transfer_bytes": 15264791,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T16:00:00Z",
+     "timeframe_end": "2026-12-15T17:00:00Z",
+     "public_network_transfer_bytes": 10859122,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T17:00:00Z",
+     "timeframe_end": "2026-12-15T18:00:00Z",
+     "public_network_transfer_bytes": 92104605,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T18:00:00Z",
+     "timeframe_end": "2026-12-15T19:00:00Z",
+     "public_network_transfer_bytes": 35976732,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-15",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-15T13:00:00Z",
+    "to": "2026-12-16T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:54Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 834556168,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 25036685040,
+   "projected_monthly_gb": 25.037,
+   "series": [
+    {
+     "timeframe_start": "2026-12-15T13:00:00Z",
+     "timeframe_end": "2026-12-15T14:00:00Z",
+     "public_network_transfer_bytes": 79571793,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T14:00:00Z",
+     "timeframe_end": "2026-12-15T15:00:00Z",
+     "public_network_transfer_bytes": 20839922,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T15:00:00Z",
+     "timeframe_end": "2026-12-15T16:00:00Z",
+     "public_network_transfer_bytes": 15264791,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T16:00:00Z",
+     "timeframe_end": "2026-12-15T17:00:00Z",
+     "public_network_transfer_bytes": 10859122,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T17:00:00Z",
+     "timeframe_end": "2026-12-15T18:00:00Z",
+     "public_network_transfer_bytes": 92104605,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T18:00:00Z",
+     "timeframe_end": "2026-12-15T19:00:00Z",
+     "public_network_transfer_bytes": 35976732,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T19:00:00Z",
+     "timeframe_end": "2026-12-15T20:00:00Z",
+     "public_network_transfer_bytes": 1290755,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T20:00:00Z",
+     "timeframe_end": "2026-12-15T21:00:00Z",
+     "public_network_transfer_bytes": 21150809,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T21:00:00Z",
+     "timeframe_end": "2026-12-15T22:00:00Z",
+     "public_network_transfer_bytes": 1242459,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T22:00:00Z",
+     "timeframe_end": "2026-12-15T23:00:00Z",
+     "public_network_transfer_bytes": 1237259,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T23:00:00Z",
+     "timeframe_end": "2026-12-16T00:00:00Z",
+     "public_network_transfer_bytes": 1236687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T00:00:00Z",
+     "timeframe_end": "2026-12-16T01:00:00Z",
+     "public_network_transfer_bytes": 14969501,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T01:00:00Z",
+     "timeframe_end": "2026-12-16T02:00:00Z",
+     "public_network_transfer_bytes": 106686071,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T02:00:00Z",
+     "timeframe_end": "2026-12-16T03:00:00Z",
+     "public_network_transfer_bytes": 61711941,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T03:00:00Z",
+     "timeframe_end": "2026-12-16T04:00:00Z",
+     "public_network_transfer_bytes": 51338467,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T04:00:00Z",
+     "timeframe_end": "2026-12-16T05:00:00Z",
+     "public_network_transfer_bytes": 21751419,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T05:00:00Z",
+     "timeframe_end": "2026-12-16T06:00:00Z",
+     "public_network_transfer_bytes": 21612449,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T06:00:00Z",
+     "timeframe_end": "2026-12-16T07:00:00Z",
+     "public_network_transfer_bytes": 22756799,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T07:00:00Z",
+     "timeframe_end": "2026-12-16T08:00:00Z",
+     "public_network_transfer_bytes": 88250333,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T08:00:00Z",
+     "timeframe_end": "2026-12-16T09:00:00Z",
+     "public_network_transfer_bytes": 20593133,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T09:00:00Z",
+     "timeframe_end": "2026-12-16T10:00:00Z",
+     "public_network_transfer_bytes": 1170873,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T10:00:00Z",
+     "timeframe_end": "2026-12-16T11:00:00Z",
+     "public_network_transfer_bytes": 25506119,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T11:00:00Z",
+     "timeframe_end": "2026-12-16T12:00:00Z",
+     "public_network_transfer_bytes": 79056663,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T12:00:00Z",
+     "timeframe_end": "2026-12-16T13:00:00Z",
+     "public_network_transfer_bytes": 38377466,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-15",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-15T19:00:00Z",
+    "to": "2026-12-16T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:56Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 919819316,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 27594579480,
+   "projected_monthly_gb": 27.595,
+   "series": [
+    {
+     "timeframe_start": "2026-12-15T19:00:00Z",
+     "timeframe_end": "2026-12-15T20:00:00Z",
+     "public_network_transfer_bytes": 1290755,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T20:00:00Z",
+     "timeframe_end": "2026-12-15T21:00:00Z",
+     "public_network_transfer_bytes": 21150809,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T21:00:00Z",
+     "timeframe_end": "2026-12-15T22:00:00Z",
+     "public_network_transfer_bytes": 1242459,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T22:00:00Z",
+     "timeframe_end": "2026-12-15T23:00:00Z",
+     "public_network_transfer_bytes": 1237259,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-15T23:00:00Z",
+     "timeframe_end": "2026-12-16T00:00:00Z",
+     "public_network_transfer_bytes": 1236687,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T00:00:00Z",
+     "timeframe_end": "2026-12-16T01:00:00Z",
+     "public_network_transfer_bytes": 14969501,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T01:00:00Z",
+     "timeframe_end": "2026-12-16T02:00:00Z",
+     "public_network_transfer_bytes": 106686071,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T02:00:00Z",
+     "timeframe_end": "2026-12-16T03:00:00Z",
+     "public_network_transfer_bytes": 61711941,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T03:00:00Z",
+     "timeframe_end": "2026-12-16T04:00:00Z",
+     "public_network_transfer_bytes": 51338467,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T04:00:00Z",
+     "timeframe_end": "2026-12-16T05:00:00Z",
+     "public_network_transfer_bytes": 21751419,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T05:00:00Z",
+     "timeframe_end": "2026-12-16T06:00:00Z",
+     "public_network_transfer_bytes": 21612449,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T06:00:00Z",
+     "timeframe_end": "2026-12-16T07:00:00Z",
+     "public_network_transfer_bytes": 22756799,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T07:00:00Z",
+     "timeframe_end": "2026-12-16T08:00:00Z",
+     "public_network_transfer_bytes": 88250333,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T08:00:00Z",
+     "timeframe_end": "2026-12-16T09:00:00Z",
+     "public_network_transfer_bytes": 20593133,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T09:00:00Z",
+     "timeframe_end": "2026-12-16T10:00:00Z",
+     "public_network_transfer_bytes": 1170873,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T10:00:00Z",
+     "timeframe_end": "2026-12-16T11:00:00Z",
+     "public_network_transfer_bytes": 25506119,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T11:00:00Z",
+     "timeframe_end": "2026-12-16T12:00:00Z",
+     "public_network_transfer_bytes": 79056663,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T12:00:00Z",
+     "timeframe_end": "2026-12-16T13:00:00Z",
+     "public_network_transfer_bytes": 38377466,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T13:00:00Z",
+     "timeframe_end": "2026-12-16T14:00:00Z",
+     "public_network_transfer_bytes": 69274854,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T14:00:00Z",
+     "timeframe_end": "2026-12-16T15:00:00Z",
+     "public_network_transfer_bytes": 41771199,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T15:00:00Z",
+     "timeframe_end": "2026-12-16T16:00:00Z",
+     "public_network_transfer_bytes": 58137037,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T16:00:00Z",
+     "timeframe_end": "2026-12-16T17:00:00Z",
+     "public_network_transfer_bytes": 38054599,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T17:00:00Z",
+     "timeframe_end": "2026-12-16T18:00:00Z",
+     "public_network_transfer_bytes": 86536242,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T18:00:00Z",
+     "timeframe_end": "2026-12-16T19:00:00Z",
+     "public_network_transfer_bytes": 46106182,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-16",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-16T13:00:00Z",
+    "to": "2026-12-17T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:30:24Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1007092796,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 30212783880,
+   "projected_monthly_gb": 30.213,
+   "series": [
+    {
+     "timeframe_start": "2026-12-16T13:00:00Z",
+     "timeframe_end": "2026-12-16T14:00:00Z",
+     "public_network_transfer_bytes": 69274854,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T14:00:00Z",
+     "timeframe_end": "2026-12-16T15:00:00Z",
+     "public_network_transfer_bytes": 41771199,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T15:00:00Z",
+     "timeframe_end": "2026-12-16T16:00:00Z",
+     "public_network_transfer_bytes": 58137037,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T16:00:00Z",
+     "timeframe_end": "2026-12-16T17:00:00Z",
+     "public_network_transfer_bytes": 38054599,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T17:00:00Z",
+     "timeframe_end": "2026-12-16T18:00:00Z",
+     "public_network_transfer_bytes": 86536242,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T18:00:00Z",
+     "timeframe_end": "2026-12-16T19:00:00Z",
+     "public_network_transfer_bytes": 46106182,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T19:00:00Z",
+     "timeframe_end": "2026-12-16T20:00:00Z",
+     "public_network_transfer_bytes": 28020100,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T20:00:00Z",
+     "timeframe_end": "2026-12-16T21:00:00Z",
+     "public_network_transfer_bytes": 29038485,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T21:00:00Z",
+     "timeframe_end": "2026-12-16T22:00:00Z",
+     "public_network_transfer_bytes": 46801081,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T22:00:00Z",
+     "timeframe_end": "2026-12-16T23:00:00Z",
+     "public_network_transfer_bytes": 24727864,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T23:00:00Z",
+     "timeframe_end": "2026-12-17T00:00:00Z",
+     "public_network_transfer_bytes": 31022925,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T00:00:00Z",
+     "timeframe_end": "2026-12-17T01:00:00Z",
+     "public_network_transfer_bytes": 34859344,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T01:00:00Z",
+     "timeframe_end": "2026-12-17T02:00:00Z",
+     "public_network_transfer_bytes": 53525254,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T02:00:00Z",
+     "timeframe_end": "2026-12-17T03:00:00Z",
+     "public_network_transfer_bytes": 27958494,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T03:00:00Z",
+     "timeframe_end": "2026-12-17T04:00:00Z",
+     "public_network_transfer_bytes": 62061728,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T04:00:00Z",
+     "timeframe_end": "2026-12-17T05:00:00Z",
+     "public_network_transfer_bytes": 33329973,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T05:00:00Z",
+     "timeframe_end": "2026-12-17T06:00:00Z",
+     "public_network_transfer_bytes": 52449314,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T06:00:00Z",
+     "timeframe_end": "2026-12-17T07:00:00Z",
+     "public_network_transfer_bytes": 40054644,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T07:00:00Z",
+     "timeframe_end": "2026-12-17T08:00:00Z",
+     "public_network_transfer_bytes": 73447782,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T08:00:00Z",
+     "timeframe_end": "2026-12-17T09:00:00Z",
+     "public_network_transfer_bytes": 25383677,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T09:00:00Z",
+     "timeframe_end": "2026-12-17T10:00:00Z",
+     "public_network_transfer_bytes": 63930395,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T10:00:00Z",
+     "timeframe_end": "2026-12-17T11:00:00Z",
+     "public_network_transfer_bytes": 38009353,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T11:00:00Z",
+     "timeframe_end": "2026-12-17T12:00:00Z",
+     "public_network_transfer_bytes": 1272083,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T12:00:00Z",
+     "timeframe_end": "2026-12-17T13:00:00Z",
+     "public_network_transfer_bytes": 1320187,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-16",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-16T19:00:00Z",
+    "to": "2026-12-17T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:56Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 877476200,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 26324286000,
+   "projected_monthly_gb": 26.324,
+   "series": [
+    {
+     "timeframe_start": "2026-12-16T19:00:00Z",
+     "timeframe_end": "2026-12-16T20:00:00Z",
+     "public_network_transfer_bytes": 28020100,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T20:00:00Z",
+     "timeframe_end": "2026-12-16T21:00:00Z",
+     "public_network_transfer_bytes": 29038485,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T21:00:00Z",
+     "timeframe_end": "2026-12-16T22:00:00Z",
+     "public_network_transfer_bytes": 46801081,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T22:00:00Z",
+     "timeframe_end": "2026-12-16T23:00:00Z",
+     "public_network_transfer_bytes": 24727864,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-16T23:00:00Z",
+     "timeframe_end": "2026-12-17T00:00:00Z",
+     "public_network_transfer_bytes": 31022925,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T00:00:00Z",
+     "timeframe_end": "2026-12-17T01:00:00Z",
+     "public_network_transfer_bytes": 34859344,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T01:00:00Z",
+     "timeframe_end": "2026-12-17T02:00:00Z",
+     "public_network_transfer_bytes": 53525254,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T02:00:00Z",
+     "timeframe_end": "2026-12-17T03:00:00Z",
+     "public_network_transfer_bytes": 27958494,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T03:00:00Z",
+     "timeframe_end": "2026-12-17T04:00:00Z",
+     "public_network_transfer_bytes": 62061728,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T04:00:00Z",
+     "timeframe_end": "2026-12-17T05:00:00Z",
+     "public_network_transfer_bytes": 33329973,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T05:00:00Z",
+     "timeframe_end": "2026-12-17T06:00:00Z",
+     "public_network_transfer_bytes": 52449314,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T06:00:00Z",
+     "timeframe_end": "2026-12-17T07:00:00Z",
+     "public_network_transfer_bytes": 40054644,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T07:00:00Z",
+     "timeframe_end": "2026-12-17T08:00:00Z",
+     "public_network_transfer_bytes": 73447782,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T08:00:00Z",
+     "timeframe_end": "2026-12-17T09:00:00Z",
+     "public_network_transfer_bytes": 25383677,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T09:00:00Z",
+     "timeframe_end": "2026-12-17T10:00:00Z",
+     "public_network_transfer_bytes": 63930395,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T10:00:00Z",
+     "timeframe_end": "2026-12-17T11:00:00Z",
+     "public_network_transfer_bytes": 38009353,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T11:00:00Z",
+     "timeframe_end": "2026-12-17T12:00:00Z",
+     "public_network_transfer_bytes": 1272083,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T12:00:00Z",
+     "timeframe_end": "2026-12-17T13:00:00Z",
+     "public_network_transfer_bytes": 1320187,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T13:00:00Z",
+     "timeframe_end": "2026-12-17T14:00:00Z",
+     "public_network_transfer_bytes": 1297518,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T14:00:00Z",
+     "timeframe_end": "2026-12-17T15:00:00Z",
+     "public_network_transfer_bytes": 1275699,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T15:00:00Z",
+     "timeframe_end": "2026-12-17T16:00:00Z",
+     "public_network_transfer_bytes": 37266280,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T16:00:00Z",
+     "timeframe_end": "2026-12-17T17:00:00Z",
+     "public_network_transfer_bytes": 47949008,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T17:00:00Z",
+     "timeframe_end": "2026-12-17T18:00:00Z",
+     "public_network_transfer_bytes": 100986304,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T18:00:00Z",
+     "timeframe_end": "2026-12-17T19:00:00Z",
+     "public_network_transfer_bytes": 21488708,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-17",
+   "clockSlice": "13z",
+   "window": {
+    "from": "2026-12-17T13:00:00Z",
+    "to": "2026-12-18T13:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:55Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1044880170,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 31346405100,
+   "projected_monthly_gb": 31.346,
+   "series": [
+    {
+     "timeframe_start": "2026-12-17T13:00:00Z",
+     "timeframe_end": "2026-12-17T14:00:00Z",
+     "public_network_transfer_bytes": 1297518,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T14:00:00Z",
+     "timeframe_end": "2026-12-17T15:00:00Z",
+     "public_network_transfer_bytes": 1275699,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T15:00:00Z",
+     "timeframe_end": "2026-12-17T16:00:00Z",
+     "public_network_transfer_bytes": 37266280,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T16:00:00Z",
+     "timeframe_end": "2026-12-17T17:00:00Z",
+     "public_network_transfer_bytes": 47949008,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T17:00:00Z",
+     "timeframe_end": "2026-12-17T18:00:00Z",
+     "public_network_transfer_bytes": 100986304,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T18:00:00Z",
+     "timeframe_end": "2026-12-17T19:00:00Z",
+     "public_network_transfer_bytes": 21488708,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T19:00:00Z",
+     "timeframe_end": "2026-12-17T20:00:00Z",
+     "public_network_transfer_bytes": 1311851,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T20:00:00Z",
+     "timeframe_end": "2026-12-17T21:00:00Z",
+     "public_network_transfer_bytes": 28600931,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T21:00:00Z",
+     "timeframe_end": "2026-12-17T22:00:00Z",
+     "public_network_transfer_bytes": 43435290,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T22:00:00Z",
+     "timeframe_end": "2026-12-17T23:00:00Z",
+     "public_network_transfer_bytes": 51567374,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T23:00:00Z",
+     "timeframe_end": "2026-12-18T00:00:00Z",
+     "public_network_transfer_bytes": 41814913,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T00:00:00Z",
+     "timeframe_end": "2026-12-18T01:00:00Z",
+     "public_network_transfer_bytes": 29555148,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T01:00:00Z",
+     "timeframe_end": "2026-12-18T02:00:00Z",
+     "public_network_transfer_bytes": 81435076,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T02:00:00Z",
+     "timeframe_end": "2026-12-18T03:00:00Z",
+     "public_network_transfer_bytes": 67590463,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T03:00:00Z",
+     "timeframe_end": "2026-12-18T04:00:00Z",
+     "public_network_transfer_bytes": 60217808,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T04:00:00Z",
+     "timeframe_end": "2026-12-18T05:00:00Z",
+     "public_network_transfer_bytes": 34967656,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T05:00:00Z",
+     "timeframe_end": "2026-12-18T06:00:00Z",
+     "public_network_transfer_bytes": 49094517,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T06:00:00Z",
+     "timeframe_end": "2026-12-18T07:00:00Z",
+     "public_network_transfer_bytes": 53016670,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T07:00:00Z",
+     "timeframe_end": "2026-12-18T08:00:00Z",
+     "public_network_transfer_bytes": 62212580,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T08:00:00Z",
+     "timeframe_end": "2026-12-18T09:00:00Z",
+     "public_network_transfer_bytes": 39181600,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T09:00:00Z",
+     "timeframe_end": "2026-12-18T10:00:00Z",
+     "public_network_transfer_bytes": 59275037,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T10:00:00Z",
+     "timeframe_end": "2026-12-18T11:00:00Z",
+     "public_network_transfer_bytes": 18159397,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T11:00:00Z",
+     "timeframe_end": "2026-12-18T12:00:00Z",
+     "public_network_transfer_bytes": 60644800,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T12:00:00Z",
+     "timeframe_end": "2026-12-18T13:00:00Z",
+     "public_network_transfer_bytes": 52535542,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  },
+  {
+   "day": "2026-12-17",
+   "clockSlice": "19z",
+   "window": {
+    "from": "2026-12-17T19:00:00Z",
+    "to": "2026-12-18T19:00:00Z",
+    "observed_hours": 24
+   },
+   "read_at": "2026-12-18T21:32:57Z",
+   "buckets": 24,
+   "dropped_partial_tail": 0,
+   "public_network_transfer_bytes": 1118543901,
+   "private_network_transfer_bytes": 0,
+   "projected_monthly_bytes": 33556317030,
+   "projected_monthly_gb": 33.556,
+   "series": [
+    {
+     "timeframe_start": "2026-12-17T19:00:00Z",
+     "timeframe_end": "2026-12-17T20:00:00Z",
+     "public_network_transfer_bytes": 1311851,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T20:00:00Z",
+     "timeframe_end": "2026-12-17T21:00:00Z",
+     "public_network_transfer_bytes": 28600931,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T21:00:00Z",
+     "timeframe_end": "2026-12-17T22:00:00Z",
+     "public_network_transfer_bytes": 43435290,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T22:00:00Z",
+     "timeframe_end": "2026-12-17T23:00:00Z",
+     "public_network_transfer_bytes": 51567374,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-17T23:00:00Z",
+     "timeframe_end": "2026-12-18T00:00:00Z",
+     "public_network_transfer_bytes": 41814913,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T00:00:00Z",
+     "timeframe_end": "2026-12-18T01:00:00Z",
+     "public_network_transfer_bytes": 29555148,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T01:00:00Z",
+     "timeframe_end": "2026-12-18T02:00:00Z",
+     "public_network_transfer_bytes": 81435076,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T02:00:00Z",
+     "timeframe_end": "2026-12-18T03:00:00Z",
+     "public_network_transfer_bytes": 67590463,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T03:00:00Z",
+     "timeframe_end": "2026-12-18T04:00:00Z",
+     "public_network_transfer_bytes": 60217808,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T04:00:00Z",
+     "timeframe_end": "2026-12-18T05:00:00Z",
+     "public_network_transfer_bytes": 34967656,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T05:00:00Z",
+     "timeframe_end": "2026-12-18T06:00:00Z",
+     "public_network_transfer_bytes": 49094517,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T06:00:00Z",
+     "timeframe_end": "2026-12-18T07:00:00Z",
+     "public_network_transfer_bytes": 53016670,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T07:00:00Z",
+     "timeframe_end": "2026-12-18T08:00:00Z",
+     "public_network_transfer_bytes": 62212580,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T08:00:00Z",
+     "timeframe_end": "2026-12-18T09:00:00Z",
+     "public_network_transfer_bytes": 39181600,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T09:00:00Z",
+     "timeframe_end": "2026-12-18T10:00:00Z",
+     "public_network_transfer_bytes": 59275037,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T10:00:00Z",
+     "timeframe_end": "2026-12-18T11:00:00Z",
+     "public_network_transfer_bytes": 18159397,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T11:00:00Z",
+     "timeframe_end": "2026-12-18T12:00:00Z",
+     "public_network_transfer_bytes": 60644800,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T12:00:00Z",
+     "timeframe_end": "2026-12-18T13:00:00Z",
+     "public_network_transfer_bytes": 52535542,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T13:00:00Z",
+     "timeframe_end": "2026-12-18T14:00:00Z",
+     "public_network_transfer_bytes": 68113215,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T14:00:00Z",
+     "timeframe_end": "2026-12-18T15:00:00Z",
+     "public_network_transfer_bytes": 32816678,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T15:00:00Z",
+     "timeframe_end": "2026-12-18T16:00:00Z",
+     "public_network_transfer_bytes": 54695268,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T16:00:00Z",
+     "timeframe_end": "2026-12-18T17:00:00Z",
+     "public_network_transfer_bytes": 31690592,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T17:00:00Z",
+     "timeframe_end": "2026-12-18T18:00:00Z",
+     "public_network_transfer_bytes": 57587896,
+     "private_network_transfer_bytes": 0
+    },
+    {
+     "timeframe_start": "2026-12-18T18:00:00Z",
+     "timeframe_end": "2026-12-18T19:00:00Z",
+     "public_network_transfer_bytes": 39023599,
+     "private_network_transfer_bytes": 0
+    }
+   ]
+  }
+ ]
+}
