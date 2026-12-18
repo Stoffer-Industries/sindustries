@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authedRequest } from './helpers/auth';
 import type { WorkflowFactsClient } from '../src/routes/tasks/_workflowProjection.ts';
 
-// Task feb028e2, slice 3a — the compact projection's STRUCTURED facts.
+// Task feb028e2, slices 3a and 3c — the compact projection's STRUCTURED facts.
 //
 // Slice 3c removes the comment bodies from the projection. That is only safe
 // if every fact a reader reads out of a body is already a field:
@@ -15,8 +15,9 @@ import type { WorkflowFactsClient } from '../src/routes/tasks/_workflowProjectio
 //     projection carried only the BOOLEAN, which cannot print a link.
 //
 // So the server now ships `kind`, `markerClass`, `deliveryUrls` and
-// `techDesignRef`. This slice is ADDITIVE: the body still ships, and the
-// client still reads it. The client switches over in slice 3b.
+// `techDesignRef`. Slice 3a was ADDITIVE (the body still shipped, and the
+// client still read it); the client switched over in slice 3b; slice 3c
+// REMOVES the body, so the projection now carries facts only.
 //
 // The URL rule and the tagged-value rule moved from the client to the
 // server, which is a rule that can drift. The same expectation table is in
@@ -180,7 +181,7 @@ function factsRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-describe('compact projection facts (slice 3a)', () => {
+describe('compact projection facts (slices 3a and 3c)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
@@ -239,7 +240,7 @@ describe('compact projection facts (slice 3a)', () => {
     expect(reportsMissingDelivery(undefined)).toBe(false);
   });
 
-  it('ships the facts the reader needs alongside the still-present body', async () => {
+  it('ships the facts the reader needs and no comment body', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     prismaMock.$queryRaw.mockResolvedValue([
       factsRow({
@@ -286,8 +287,9 @@ describe('compact projection facts (slice 3a)', () => {
     // A delivery comment never carries the checklist verdict.
     expect(data.latestDeliveryComment.reportsMissingDelivery).toBe(false);
 
-    // Additive: the body is STILL shipped until slice 3c.
-    expect(data.latestDeliveryComment.text).toContain('/pull/1202');
+    // Slice 3(c): the body is GONE — the URL is the fact now.
+    expect(data.latestDeliveryComment.text).toBeUndefined();
+    expect(data.latestProgressComment.text).toBeUndefined();
   });
 
   it('ships no facts for a task with no comments', async () => {

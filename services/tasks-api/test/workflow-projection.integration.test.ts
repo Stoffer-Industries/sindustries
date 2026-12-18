@@ -170,8 +170,13 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
     // classifier reads this fact instead of the body it was read from.
     expect(projection?.latestProgressComment?.reportsMissingDelivery).toBe(true);
 
-    // Additive for now: the body still ships until slice 3c.
-    expect(projection?.latestDeliveryComment?.text).toContain('[implementer-prs]');
+    // Slice 3(c): the body does not cross the wire — the marker class and
+    // the URL are the facts, and the prose is gone from the payload.
+    expect(projection?.latestDeliveryComment).not.toHaveProperty('text');
+    expect(projection?.latestProgressComment).not.toHaveProperty('text');
+    expect(JSON.stringify(projection)).not.toContain('[tech-design] fixture plan');
+    expect(JSON.stringify(projection)).not.toContain('[implementer-prs] https://example.test');
+    expect(JSON.stringify(projection)).not.toContain('- missing `[implementer-prs]`');
   });
 
   it('picks the oldest tagged comment whose remainder is non-empty (task feb028e2, slice 3a)', async () => {
