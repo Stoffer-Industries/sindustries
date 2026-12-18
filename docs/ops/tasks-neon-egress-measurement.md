@@ -561,3 +561,65 @@ One board list response is `GET /tasks?sort=priority&limit=10000` (`apps/tasks/s
 ### 4.4 What this section does not do
 
 It does not arm or re-pin the capture job, does not fill §3.3, does not choose a window, and does not change any code. It does not claim AC1 — the AC checkbox and the acceptance decision remain Tom's and QA's gate. The SSE stream's own bytes are **not** included in the figure above; this section measures the board **list** response the ruling named, and the stream is a separate transport with its own accounting.
+
+## 5. Task `feb028e2` AC7 — the compact projection's production 24-hour A/B
+
+**This section is task `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c`'s AC7 record.** AC7 asks for "a closed 24-hour UTC window read from the same Neon route/metric/length, per-bucket series retained, compared against the baseline band (−25.6 % / +29.5 %) and against the 10 GB/month ceiling, with the method recorded". The **method** is §3's; the **window** is this task's own, for two reasons that are facts rather than choices:
+
+- §3's ruled window **A** (`2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z`) stopped being re-readable at **`2026-12-17T08:00:00Z`** — §3.0's rolling 7-day bound (`now − 7 d`) has since passed A's start, so A's per-bucket series can no longer be read or re-derived.
+- §3.3's record belongs to the earlier task `f597a4a3`'s AC1, whose window was **superseded by §4**'s board-only ruling (2026-12-14).
+
+**Nothing in §3 or §3.3 is changed by this section.** The rows, the ruled-window blocks and the series blocks above stay exactly as they are.
+
+### 5.1 The before-window is ruled here, before the number is known
+
+The choice is made in this commit — the commit that carries these words, which **precedes** the commit that carries the read — so the window cannot be revisited after the number is visible. §3.0's rule ("the baseline is never whichever number looks better") is upheld by the ordering, not by a promise.
+
+<!-- ruled-window: feb028e2-before -->
+
+```json
+{
+  "task": "feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c",
+  "ruled": {"from": "2026-12-17T06:00:00Z", "to": "2026-12-18T06:00:00Z"},
+  "buckets": 24,
+  "ruled_at": "2026-12-18T06:33:00Z",
+  "why": "the latest closed 24-hour UTC window, read at the earliest instant the history permits; every bucket is wholly pre-change, because the client migration that produces the compact read is not merged (origin/main carries no _comment_facts — measured 2026-12-18T06:28Z)",
+  "fallbacks": [],
+  "reanchor": null
+}
+```
+
+<!-- ruled-window: feb028e2-after -->
+
+```json
+{
+  "derive": {"start_offset_hours": 24, "length_hours": 24, "align": "hour"},
+  "deploy_instant": null,
+  "buckets": 24,
+  "note": "deploy_instant stays null until the client migration's first live traffic; the window is derived from that instant, never chosen at read time"
+}
+```
+
+**The after-window cannot be ruled now, for the same reason §3.3's cannot: it is derived from the change's first live traffic, which is not knowable before the merge.** `deploy_instant` stays `null` until the workspace checkout carries the merged client; the derivation (`+24 h`, 24 h long, hour-aligned) is fixed above so that a later read cannot supply its own window.
+
+**The deploy gap is a measured cell, not an assumption.** The distance from this before-window's close (`2026-12-18T06:00:00Z`) to the recorded deploy instant is read against the same ±band the comparison already carries; the two windows are separated by *(gap + 48 h)*, not by 1–2 h (§3.0 reason 2).
+
+### 5.2 Record
+
+The read is taken by the sanctioned tool, with the assertions §3.1 names (exactly 24 buckets, first `timeframe_start` = the window start, last `timeframe_end` = the window end, contiguous buckets, series sum = the reported total) and with the series emitted in the tool's own `series` field, so the retained witness and the number come from **one** response by construction:
+
+```bash
+NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
+  --from 2026-12-17T06:00:00Z --to 2026-12-18T06:00:00Z --expect-buckets 24 --counter --json
+```
+
+<!-- series-block: feb028e2-before-window-series -->
+
+```json
+{"status": "PENDING"}
+```
+
+| Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
+| --- | --- | --- | --- | --- | --- |
+| Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | _pending_ | _pending_ | _pending_ | _pending_ |
+| After (production, post-change) | _pending — derived from the recorded deploy instant, never chosen at read time_ | _pending_ | _pending_ | _pending_ | _pending_ |
