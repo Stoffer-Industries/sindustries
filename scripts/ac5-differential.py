@@ -29,7 +29,13 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-CHECKOUT = pathlib.Path("/Users/quinnstoffer/.openclaw/workspace/codebases/sindustries")
+# The checkout whose readers this differential drives. It defaults to the
+# repository the script lives in, so no absolute path ships; point it at the
+# canonical checkout with SINDUSTRIES_CHECKOUT to measure the readers exactly
+# as the production clients execute them.
+CHECKOUT = pathlib.Path(
+    os.environ.get("SINDUSTRIES_CHECKOUT", str(pathlib.Path(__file__).resolve().parent.parent))
+)
 sys.path.insert(0, str(CHECKOUT))
 
 from agents.lib.tasks_api_auth import auth_headers  # noqa: E402
