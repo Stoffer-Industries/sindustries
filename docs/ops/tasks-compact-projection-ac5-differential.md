@@ -123,9 +123,23 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
 ## What this does and does not close
 
-- **Closes (for the migration that is already live):** the queue reader's
+- **Covers (for the migration that is already live):** the **queue reader's**
   hydration of every task from the compact route preserves every gate verdict
-  on the live task set. This is the AC5 evidence for slice 2.
+  on the live task set. This is AC5 evidence for slice 2's queue reader.
+- **Does NOT cover yet — two checks are outstanding:**
+  1. **The slice-2 scanner.** AC5 names both readers. This run compares
+     `agent_task_queue.py` / `classify_task()` only;
+     `pending_tech_design_approvals.py`'s pending-approval output is not in
+     it, so the scanner's verdict (the tagged design URL per task) is
+     unmeasured against the compact route.
+  2. **The slice-3 URL loss.** The delivery-evidence URLs the queue used to
+     extract from the comment body are now a projection fact (`deliveryUrls`).
+     The linked-PR set this run hydrates comes from the **detail** payload,
+     so this run cannot show that the compact route still produces the same
+     linked-PR set — the body-free case is exactly the case slice 3(c)
+     changes.
+  Slice 1 kept the bodies, so this run exercises neither. AC5 stays
+  unchecked until the re-run after slice 4 covers all three.
 - **Does not close AC5 yet:** slices 3 and 4 change the projection again
   (comment bodies removed, per-task validator added). The differential must be
   re-run after slice 4 before AC5 is claimed, and the AC stays unchecked
