@@ -321,8 +321,19 @@ describe('workflow projection', () => {
     expect(data.hasTechDesign).toBe(true);
     expect(data.hasTechDesignWaiver).toBe(false);
     expect(data.hasDeliveryMarker).toBe(true);
-    expect(data.latestDeliveryComment.text).toContain('/pull/1202');
-    expect(data.latestProgressComment.text).toContain('AC1 done');
+    // Slice 3(c): the comment BODY does not cross the wire. The facts do.
+    expect(data.latestDeliveryComment.text).toBeUndefined();
+    expect(data.latestProgressComment.text).toBeUndefined();
+    expect(data.latestDeliveryComment.body).toBeUndefined();
+    expect(data.latestProgressComment.body).toBeUndefined();
+    // The URL is the fact the queue acts on.
+    expect(data.latestDeliveryComment.deliveryUrls).toEqual([
+      'https://github.com/Stoffer-Industries/sindustries/pull/1202'
+    ]);
+    // The prose itself is nowhere in the payload — not as a value and not
+    // as a substring of a value.
+    expect(JSON.stringify(data)).not.toContain('AC1 done');
+    expect(JSON.stringify(data)).not.toContain('[implementer-prs] https://github.com');
     // The thread itself never crosses the wire.
     expect(data.comments).toBeUndefined();
   });

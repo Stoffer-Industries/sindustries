@@ -319,6 +319,61 @@ does not make the package "unable to compile". The proof that no reader reads
 prose is therefore the body-free golden corpus above plus the client-side
 unit tests, and the ratchet is the backstop, not the argument.
 
+#### Slice 3(c) as implemented — the body is gone
+
+The server no longer emits the comment body on the two projection comments.
+`projectionComment` builds the comment object itself instead of going through
+`mapTaskComment` (which carries `text`), so a projection comment is
+`{id, author, createdAt, updatedAt, kind, markerClass, deliveryUrls,
+reportsMissingDelivery}` — facts only. The TYPE pins it: a read of `.text`
+on the projection comment is a TS2339 (`Property 'text' does not exist`), so
+a reader that still wants the prose cannot typecheck against the contract.
+The gate itself is a **ratcheting baseline**, not a hard `tsc --noEmit` — see
+"What the typecheck gate does and does not prove" above — so a new `.text`
+read fails the ratchet rather than making the package unable to compile; the
+proof that no reader reads prose is the body-free golden corpus plus the
+client-side unit tests, and the ratchet is the backstop.
+
+Three things had to be true before this deletion was safe. Two are code facts
+and are measured; the third is a DEPLOYMENT fact and it is the one that
+shaped the rollout.
+
+1. **No reader reads prose.** The client reads the facts
+   (`_comment_facts`), and the rehearsal test classifies the seeded board
+   with every comment body removed and gets the detail route's verdict, task
+   for task.
+2. **No consumer outside the client reads the body.** `latestProgressComment`
+   and `latestDeliveryComment` are read in exactly three places in the repo,
+   and all three are tests that now assert the facts instead of the prose.
+3. **Every reader is live before the body disappears.** NOT satisfied by the
+   code — see below.
+
+**The deployment order is a real constraint, and it is not the code's to
+satisfy.** The live client is the canonical checkout
+(`~/.openclaw/workspace/codebases/sindustries`), fast-forwarded by the
+openclaw-edge webhook on push to `main`. On 2026-12-18 that checkout sat at
+`9c7b1a6b` — the PRE-slice-3(b) client, which reads the projection's comment
+TEXT (`_projection_texts` → `_projection_comment_text`). A server that drops
+the body while that client is live degrades SILENTLY: the delivery URLs are
+lost, so the linked-PR set the queue hydrates is empty; the checklist verdict
+is lost, so a task whose checklist reports the delivery missing stops
+classifying as actionable. Neither failure raises — the queue just reports
+something different.
+
+The production platform deploy is AUTOMATIC on a green merge to `main`
+(`ci.yml` → `deploy-platform-production`, gated on the `platform` path
+filter, which includes `services/tasks-api/**`), and the webhook that
+fast-forwards the checkout fires on the SAME push. A single merge that ships
+both the client migration and the body removal therefore leaves the order
+between them to two independent jobs, and the failure mode of losing that
+race is a silent verdict change.
+
+**So the body removal lands in its OWN merge.** The client migration (slices
+1, 3(a), 3(b)) merges first; the canonical checkout is then verified to
+carry `_comment_facts`; only then does the body removal merge. The removal
+is the only step in this task that can break a reader that has not migrated
+yet, so it gets the one merge whose order is deliberate rather than raced.
+
 ### Slice 4 — server: conditional reads on the compact route, scoped per task (AC3, AC4)
 
 **Files**

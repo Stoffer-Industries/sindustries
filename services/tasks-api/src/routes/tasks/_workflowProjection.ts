@@ -40,7 +40,7 @@
 
 import { Prisma } from '../../../generated/prisma/index.js';
 import { prisma } from '../../lib/prisma.ts';
-import { mapTask, mapTaskComment } from './_mapper.ts';
+import { mapTask } from './_mapper.ts';
 import { mapTaskOptionsFor } from './_deps.ts';
 import { dependencyInclude } from './_constants.ts';
 import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
@@ -418,28 +418,29 @@ function projectionComment(
   kind: 'progress' | 'delivery'
 ) {
   if (!row?.id) return null;
-  const base = mapTaskComment({
+  // Slice 3(c): the comment BODY no longer crosses the wire. The comment
+  // is described by the facts a reader acts on — never by its prose.
+  // `mapTaskComment` (which carries `text`) is deliberately not used here:
+  // the projection is the compact contract, and the compact contract
+  // carries facts, not comment text.
+  return {
     id: row.id,
     author: row.author ?? null,
-    body: row.body ?? '',
     createdAt: row.createdAt,
-    updatedAt: row.updatedAt ?? row.createdAt
-  });
-  return {
-    ...base,
-    // Which of the two derived comments this is. Once the body is gone
-    // (slice 3c) the kind is the only thing that tells the two slots apart.
+    updatedAt: row.updatedAt ?? row.createdAt,
+    // Which of the two derived comments this is. The kind is the only thing
+    // that tells the two slots apart now that the body is gone.
     kind,
     // The marker the comment carries. This is the vocabulary; it is NOT the
     // URL — the queue acts on the URL, so `deliveryUrls` carries that too.
     markerClass: markerClassFor(row.body, kind === 'delivery' ? DELIVERY_TAGS : PROGRESS_TAGS),
     // The URLs the client finds in the body, in the client's order, with the
-    // client's tail trim and de-duplication. Additive: the body is still
-    // shipped until slice 3(c).
+    // client's tail trim and de-duplication. With the body gone this IS the
+    // delivery fact: the URL, not the prose that carried it.
     deliveryUrls: kind === 'delivery' ? extractDeliveryUrls(row.body) : [],
     // Whether the comment reports the implementer delivery as missing — the
     // fact the queue's checklist rule reads out of the PROGRESS comment's
-    // body today. Additive: the body still ships until slice 3(c).
+    // body. With the body gone this IS the checklist verdict.
     reportsMissingDelivery:
       kind === 'progress' ? reportsMissingDelivery(row.body) : false
   };
@@ -502,8 +503,8 @@ export async function loadWorkflowProjection(taskId: string) {
     // The tech-design document the task points at — the value the
     // `[tech-design]` comment carries. The projection carried only the
     // BOOLEAN before, which is not enough for a reader that has to print the
-    // link (`pending_tech_design_approvals.py`). Additive; the body still
-    // ships until slice 3(c).
+    // link (`pending_tech_design_approvals.py`). With slice 3(c) the body
+    // no longer ships, so this IS the value a reader gets.
     techDesignRef: taggedValue(facts.techDesignBody, TECH_DESIGN_TAG),
     latestProgressComment: projectionComment({
       id: facts.progressId,
