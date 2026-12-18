@@ -289,7 +289,6 @@ const CLIENT_STRIP_CHARS_SQL = Prisma.raw(
 type WorkflowFactsRow = {
   hasTechDesign: boolean;
   hasTechDesignWaiver: boolean;
-  techDesignId: string | null;
   techDesignBody: string | null;
   deliveryId: string | null;
   deliveryBody: string | null;
@@ -330,7 +329,6 @@ export async function loadWorkflowFacts(
         WHERE c."taskId" = CAST(${taskId} AS uuid)
           AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
       ) AS "hasTechDesignWaiver",
-      t."id" AS "techDesignId",
       t."body" AS "techDesignBody",
       d."id" AS "deliveryId",
       d."body" AS "deliveryBody",
@@ -365,13 +363,24 @@ export async function loadWorkflowFacts(
       ORDER BY c."createdAt" DESC, c."id" DESC
       LIMIT 1
     ) p ON true
+    -- The OLDEST tagged comment whose remainder is NON-EMPTY -- the client's
+    -- tech_design_url rule (the first non-empty tagged value). The
+    -- remainder is sliced from the TRIMMED body, exactly as taggedValue
+    -- slices the trimmed body: substr is 1-based over the raw body, so a
+    -- comment with whitespace BEFORE the tag yields a garbage remainder
+    -- ("  [tech-design]" -> "n]"), which is non-empty, so the row was
+    -- selected, and the trimmed rule then returned null for it. Because the
+    -- join is LIMIT 1, that shadowed a later, valid [tech-design] comment
+    -- and the projection reported hasTechDesign: true with
+    -- techDesignRef: null. After slice 3(c) there is no thread left to
+    -- re-derive the value from, so the filter has to agree with the rule.
     LEFT JOIN LATERAL (
       SELECT c."id", c."body"
       FROM ${taskCommentRelation()} c
       WHERE c."taskId" = CAST(${taskId} AS uuid)
         AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_TAG})
         AND length(
-          btrim(substr(c."body", CAST(${TECH_DESIGN_TAG.length + 1} AS integer)), ${CLIENT_STRIP_CHARS_SQL})
+          btrim(substr(${TRIMMED_BODY_SQL}, CAST(${TECH_DESIGN_TAG.length + 1} AS integer)), ${CLIENT_STRIP_CHARS_SQL})
         ) > 0
       ORDER BY c."createdAt" ASC, c."id" ASC
       LIMIT 1
@@ -382,7 +391,6 @@ export async function loadWorkflowFacts(
     return {
       hasTechDesign: false,
       hasTechDesignWaiver: false,
-      techDesignId: null,
       techDesignBody: null,
       deliveryId: null,
       deliveryBody: null,

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authedRequest } from './helpers/auth';
+import type { WorkflowFactsClient } from '../src/routes/tasks/_workflowProjection.ts';
 
 // Task feb028e2, slice 3a — the compact projection's STRUCTURED facts.
 //
@@ -71,6 +72,7 @@ const {
   markerClassFor,
   reportsMissingDelivery,
   taggedValue,
+  loadWorkflowFacts,
   DELIVERY_TAGS,
   PROGRESS_TAGS,
   TECH_DESIGN_TAG
@@ -108,6 +110,13 @@ const TECH_DESIGN_CASES: Array<[string, string | null]> = [
   ['   [tech-design]   https://example.test/design.md   ', 'https://example.test/design.md'],
   ['please see [tech-design] above', null],
   ['[tech-design]', null],
+  // Whitespace BEFORE the tag, and nothing after it. The remainder must be
+  // sliced from the TRIMMED body: the SQL filter that picks the tagged
+  // comment (the oldest one whose remainder is non-empty) used to slice the
+  // RAW body, so this comment's remainder read as "n]" — non-empty — and it
+  // shadowed a later, valid `[tech-design]` comment. The rule this case
+  // pins is the predicate that filter implements.
+  ['   [tech-design]', null],
   ['[tech-design-not-required] because it is a chore', null]
 ];
 
@@ -156,7 +165,6 @@ function factsRow(overrides: Record<string, unknown> = {}) {
   return {
     hasTechDesign: false,
     hasTechDesignWaiver: false,
-    techDesignId: null,
     techDesignBody: null,
     deliveryId: null,
     deliveryBody: null,
@@ -211,6 +219,18 @@ describe('compact projection facts (slice 3a)', () => {
     }
   });
 
+  it('slices the tagged remainder from the TRIMMED body, not the raw one', async () => {
+    // The SQL filter that picks the tech-design comment must compute the
+    // remainder the way `taggedValue` does — from the TRIMMED body. Slicing
+    // the raw body makes a comment with whitespace before the tag look
+    // non-empty, and it then shadows a later, valid comment.
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    await loadWorkflowFacts(TASK_ID, prismaMock as unknown as WorkflowFactsClient);
+    const query = prismaMock.$queryRaw.mock.calls[0]?.[0] as { text: string };
+    expect(query.text).toContain('substr(btrim(c."body"');
+    expect(query.text).not.toContain('substr(c."body"');
+  });
+
   it('reports the missing-delivery verdict exactly as the client does', () => {
     for (const [body, expected] of MISSING_DELIVERY_CASES) {
       expect(reportsMissingDelivery(body), body).toBe(expected);
@@ -224,7 +244,6 @@ describe('compact projection facts (slice 3a)', () => {
     prismaMock.$queryRaw.mockResolvedValue([
       factsRow({
         hasTechDesign: true,
-        techDesignId: 'c0000007-0000-0000-0000-000000000007',
         techDesignBody:
           '[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md',
         deliveryId: 'c0000009-0000-0000-0000-000000000009',

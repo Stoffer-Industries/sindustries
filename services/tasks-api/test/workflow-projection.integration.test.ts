@@ -38,7 +38,12 @@ const FIXTURE_TITLE = 'workflow-projection schema-qualification fixture';
 const FIXTURE_DESCRIPTION = 'workflow-projection spec-field fixture';
 const FIXTURE_SPEC_CHECKSUM = 'fixture-spec-checksum-0001';
 
+const SELECTION_FIXTURE_TITLE = 'workflow-projection tagged-selection fixture';
+const SELECTION_FIXTURE_DESCRIPTION = 'workflow-projection tagged-selection spec-field fixture';
+const SELECTION_FIXTURE_SPEC_CHECKSUM = 'fixture-spec-checksum-0002';
+
 let taskId = '';
+let selectionTaskId = '';
 
 beforeAll(async () => {
   const task = await prisma.task.create({
@@ -59,11 +64,44 @@ beforeAll(async () => {
     }
   });
   taskId = task.id;
+
+  // The tagged-comment SELECTION rule: the oldest tagged comment whose
+  // remainder is NON-EMPTY. The first comment here has whitespace before the
+  // tag and NOTHING after it, so its remainder is empty — it must not
+  // shadow the second, valid comment. The comments carry explicit
+  // timestamps so the order does not depend on clock resolution.
+  const selectionTask = await prisma.task.create({
+    data: {
+      title: SELECTION_FIXTURE_TITLE,
+      description: SELECTION_FIXTURE_DESCRIPTION,
+      specChecksum: SELECTION_FIXTURE_SPEC_CHECKSUM,
+      status: 'open',
+      priority: 'low',
+      comments: {
+        create: [
+          {
+            author: 'Rowan',
+            body: '   [tech-design]',
+            createdAt: new Date('2026-12-01T00:00:00.000Z')
+          },
+          {
+            author: 'Rowan',
+            body: '[tech-design] https://example.test/design-later.md',
+            createdAt: new Date('2026-12-02T00:00:00.000Z')
+          }
+        ]
+      }
+    }
+  });
+  selectionTaskId = selectionTask.id;
 });
 
 afterAll(async () => {
   if (taskId) {
     await prisma.task.deleteMany({ where: { id: taskId } });
+  }
+  if (selectionTaskId) {
+    await prisma.task.deleteMany({ where: { id: selectionTaskId } });
   }
 });
 
@@ -134,6 +172,22 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
 
     // Additive for now: the body still ships until slice 3c.
     expect(projection?.latestDeliveryComment?.text).toContain('[implementer-prs]');
+  });
+
+  it('picks the oldest tagged comment whose remainder is non-empty (task feb028e2, slice 3a)', async () => {
+    // The rule the client's `tech_design_url` applies: the FIRST NON-EMPTY
+    // tagged value. The filter that picks the comment used to compute the
+    // remainder from the RAW body, so `   [tech-design]` read as the
+    // non-empty remainder "n]", and it shadowed the later, valid
+    // `[tech-design]` comment: the projection reported
+    // `hasTechDesign: true` with `techDesignRef: null`, and the task dropped
+    // out of the pending-approvals list. After slice 3(c) there is no
+    // thread left to re-derive the value from, so the filter has to agree
+    // with the rule. The expectation is pinned on the client side in
+    // `agents/skills/ops/tasks-api/tests/test_projection_fact_parity.py`.
+    const projection = await loadWorkflowProjection(selectionTaskId);
+    expect(projection).not.toBeNull();
+    expect(projection?.techDesignRef).toBe('https://example.test/design-later.md');
   });
 
   it('negative control: the UNQUALIFIED relation fails in the same pinned session', async () => {
