@@ -90,7 +90,7 @@ describe('TaskProjectionRevision triggers', () => {
     const first = await authedRequest(app).get(`/api/v1/tasks/${id}/workflow-projection`);
     expect(first.status).toBe(200);
     const etag = first.headers.etag;
-    expect(etag).toMatch(/^W\/"tasks-projection-v1-\d+"$/);
+    expect(etag).toMatch(/^W\/"tasks-projection-v1-\d+-[0-9a-f]{16}-[0-9a-f]{16}"$/);
 
     const second = await authedRequest(app)
       .get(`/api/v1/tasks/${id}/workflow-projection`)
@@ -153,5 +153,92 @@ describe('TaskProjectionRevision triggers', () => {
       '/api/v1/tasks/99999999-9999-9999-9999-999999999999/workflow-projection'
     );
     expect(response.status).toBe(404);
+  });
+
+  // --- PR #1248 deep review: the two invalidation gaps the first migration
+  // --- left open (a renamed tag, and a changed dependency).
+
+  it('advances the revision of every task carrying a renamed tag', async () => {
+    // The projection carries the tag NAME, so `UPDATE "Tag" SET "name" = ...`
+    // changes the payload of every task carrying that tag. Without a trigger
+    // on "Tag" the server kept answering 304 with the old tag name.
+    const id = await createTask('tag-carrier');
+    const name = `projection-revision-tag-${Date.now()}`;
+    const tag = await prisma.tag.create({ data: { name } });
+    await prisma.taskTag.create({ data: { taskId: id, tagId: tag.id } });
+
+    const before = await readRevision(id);
+    await prisma.tag.update({ where: { id: tag.id }, data: { name: `${name}-renamed` } });
+    expect(await readRevision(id)).toBeGreaterThan(before);
+
+    await prisma.tag.delete({ where: { id: tag.id } });
+  });
+
+  it('advances the revision of a task whose dependency changed', async () => {
+    // The projection embeds the dependency's live state and derives
+    // `dependencyBlocked` from the dependency's status, so a write to the
+    // dependency changes this task's payload.
+    const dependent = await createTask('dependent');
+    const dependency = await createTask('dependency');
+    await prisma.taskDependency.create({
+      data: { taskId: dependent, dependsOnId: dependency }
+    });
+
+    const before = await readRevision(dependent);
+    await prisma.task.update({ where: { id: dependency }, data: { status: 'done' } });
+    expect(await readRevision(dependent)).toBeGreaterThan(before);
+  });
+
+  it('never answers 304 for a payload whose dependency changed', async () => {
+    // The end-to-end shape of the stale-dependency bug: the client holds a
+    // validator, the dependency changes, and the server must not answer 304
+    // with the old dependency state.
+    const dependent = await createTask('http-dependent');
+    const dependency = await createTask('http-dependency');
+    await prisma.taskDependency.create({
+      data: { taskId: dependent, dependsOnId: dependency }
+    });
+    const app = createApp();
+
+    const first = await authedRequest(app).get(
+      `/api/v1/tasks/${dependent}/workflow-projection`
+    );
+    expect(first.status).toBe(200);
+    const etag = first.headers.etag;
+
+    await prisma.task.update({ where: { id: dependency }, data: { status: 'done' } });
+
+    const second = await authedRequest(app)
+      .get(`/api/v1/tasks/${dependent}/workflow-projection`)
+      .set('If-None-Match', etag);
+    expect(second.status).toBe(200);
+    expect(second.headers.etag).not.toBe(etag);
+    expect(second.body.data.dependencyBlocked).toBe(false);
+  });
+
+  it('answers 304 for a task whose dependency did not change', async () => {
+    // The other side of the same edge: a write to an unrelated task must
+    // still not invalidate this task's validator (AC4).
+    const dependent = await createTask('http-dependent-stable');
+    const dependency = await createTask('http-dependency-stable');
+    await prisma.taskDependency.create({
+      data: { taskId: dependent, dependsOnId: dependency }
+    });
+    const app = createApp();
+
+    const first = await authedRequest(app).get(
+      `/api/v1/tasks/${dependent}/workflow-projection`
+    );
+    expect(first.status).toBe(200);
+    const etag = first.headers.etag;
+
+    await prisma.taskComment.create({
+      data: { taskId: dependency, author: 'Rowan', body: 'unrelated comment probe' }
+    });
+
+    const second = await authedRequest(app)
+      .get(`/api/v1/tasks/${dependent}/workflow-projection`)
+      .set('If-None-Match', etag);
+    expect(second.status).toBe(304);
   });
 });
