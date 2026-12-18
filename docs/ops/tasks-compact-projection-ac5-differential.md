@@ -653,9 +653,10 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
   **AC7's verdict is judged against a band, not against one sample.** A
   single closed 24-hour window is a noisy estimator of a monthly rate. On
-  the **same pre-change build**, six consecutive closed 24-hour windows
-  (each exit 0, 24 buckets, exact boundaries, no dropped tail), read by the
-  owner at `2026-12-18T21:30Z` with the shipped script:
+  the **same pre-change build**, six consecutive closed 24-hour windows,
+  each read at two clock slices — **twelve reads**, every one exit 0, 24
+  buckets, exact boundaries, no dropped tail — read by the owner at
+  `2026-12-18T21:30Z` with the shipped script:
 
   | window (24 h, closed) | 13:00Z slice, GB/month | 19:00Z slice, GB/month |
   |---|---|---|
@@ -683,7 +684,8 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
   The read is the only surviving witness: the v2 history's lower bound rolls,
   so the per-bucket series has to be carried with the result — it cannot be
-  re-derived later.
+  re-derived later. All twelve reads' per-bucket series ship with this
+  document as `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`.
 
 - **AC6 (board half) and AC3/AC4** are behavioural claims about the board
   list route, conditional reads and scoped invalidation; they are not
@@ -778,7 +780,8 @@ post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:29:42Z
 post-trim (build `1b7b737d`); `techDesignRef` measurement — 2026-12-18T18:29:33Z
 pre-trim and 2026-12-18T19:34:39Z post-trim, on the corrected split (the
 superseded first-line split was measured at `2026-12-18T14:33:33Z`).
-Neon egress band reads — 2026-12-18T21:30Z (twelve closed 24-hour windows on
-the pre-change build, 13:00Z and 19:00Z clock slices, each exit 0 / 24
-buckets / no dropped tail).
+Neon egress band reads — 2026-12-18T21:30Z (six closed 24-hour windows on
+the pre-change build, each read at the 13:00Z and 19:00Z clock slices —
+twelve reads, every one exit 0 / 24 buckets / no dropped tail; per-bucket
+series in `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`).
 Production Tasks API, read-only.
