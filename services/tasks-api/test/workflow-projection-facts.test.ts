@@ -73,6 +73,7 @@ const {
   extractDeliveryUrls,
   markerClassFor,
   reportsMissingDelivery,
+  taggedUrl,
   taggedValue,
   loadWorkflowFacts,
   DELIVERY_TAGS,
@@ -125,6 +126,16 @@ const TECH_DESIGN_CASES: Array<[string, string | null]> = [
 // The checklist rule the client's classifier reads out of the progress
 // comment's body today: a case-insensitive substring test. The server ships
 // the same fact (`reportsMissingDelivery`) so the body can go (slice 3b).
+const TECH_DESIGN_URL_CASES: Array<[string, string | null]> = [
+  [
+    '[tech-design] https://example.test/design.md Full design rationale follows here.',
+    'https://example.test/design.md'
+  ],
+  ['[tech-design] Full design rationale with no URL.', null],
+  ['please see [tech-design] https://example.test/design.md', null],
+  ['[tech-design]', null]
+];
+
 const MISSING_DELIVERY_CASES: Array<[string, boolean]> = [
   ['[code-task-progress-checklist]\n- missing `[implementer-prs]`\n', true],
   ['[code-task-progress-checklist]\n- missing `[rowan-prs]`\n', false],
@@ -228,6 +239,12 @@ describe('compact projection facts (slices 3a and 3c)', () => {
     }
   });
 
+  it('ships only the tagged URL, never its surrounding prose', () => {
+    for (const [body, expected] of TECH_DESIGN_URL_CASES) {
+      expect(taggedUrl(body, TECH_DESIGN_TAG), body).toBe(expected);
+    }
+  });
+
   it('slices the tagged remainder from the TRIMMED body, not the raw one', async () => {
     // The SQL filter that picks the tech-design comment must compute the
     // remainder the way `taggedValue` does — from the TRIMMED body. Slicing
@@ -254,7 +271,7 @@ describe('compact projection facts (slices 3a and 3c)', () => {
       factsRow({
         hasTechDesign: true,
         techDesignBody:
-          '[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md',
+          '[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md prose that must not cross the wire',
         deliveryId: 'c0000009-0000-0000-0000-000000000009',
         deliveryBody:
           '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1202',
@@ -278,6 +295,7 @@ describe('compact projection facts (slices 3a and 3c)', () => {
     expect(data.techDesignRef).toBe(
       'https://github.com/Stoffer-Industries/sindustries/blob/branch/docs/specs/x.md'
     );
+    expect(JSON.stringify(data)).not.toContain('prose that must not cross the wire');
 
     // The delivery fact the queue acts on: the URL, not the marker.
     expect(data.latestDeliveryComment.kind).toBe('delivery');

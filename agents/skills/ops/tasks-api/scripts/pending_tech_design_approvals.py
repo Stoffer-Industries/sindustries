@@ -122,10 +122,10 @@ def tagged_values(comments: list[dict], tag: str) -> list[str]:
 def tech_design_url(task: dict) -> str | None:
     """The tech-design document the task points at.
 
-    The compact projection ships the tagged VALUE as `techDesignRef` (task
-    feb028e2, slice 3a), so a projection-hydrated task is read from the
-    field. The projection's value is the SAME rule this function applies to
-    a thread — the FIRST NON-EMPTY tagged value — so both paths agree.
+    The compact projection ships the first HTTP(S) URL from the tagged value
+    as `techDesignRef`, so a projection-hydrated task is read from that field
+    without receiving the surrounding comment prose. Legacy detail payloads
+    still use the first non-empty tagged value for backward compatibility.
 
     A task that carries neither the fact nor a thread yields None; the
     reader falls back to the detail route in that case, so a missing field
@@ -195,7 +195,7 @@ def fetch_task_detail(base_url: str, task_id: str) -> dict:
 def fetch_workflow_projection(base_url: str, task_id: str) -> dict:
     """Fetch the compact workflow projection for one task.
 
-    The projection carries the tech-design VALUE (`techDesignRef`) and the
+    The projection carries the tech-design URL (`techDesignRef`) and the
     structured approvals, so it replaces the detail route's thread: one
     small payload instead of every comment on the task.
 

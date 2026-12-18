@@ -151,7 +151,8 @@ describe('workflow projection raw SQL in a production-shaped session', () => {
     // The tech-design document the task points at. The fixture comment is
     // `   [tech-design] fixture plan` — leading whitespace, so this also
     // proves the client's trim rule ran in the SQL.
-    expect(projection?.techDesignRef).toBe('fixture plan');
+    // A prose-only tagged value is not a machine-readable reference.
+    expect(projection?.techDesignRef).toBeNull();
 
     // The delivery fact the queue acts on.
     expect(projection?.latestDeliveryComment?.kind).toBe('delivery');
