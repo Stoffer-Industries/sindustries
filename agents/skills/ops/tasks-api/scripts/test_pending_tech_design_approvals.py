@@ -102,12 +102,14 @@ class TechDesignUrlTest(unittest.TestCase):
     def test_no_url(self):
         self.assertIsNone(p.tech_design_url({"comments": []}))
 
-    def test_reads_the_projection_fact(self):
-        """A projection-hydrated task carries the VALUE, not the thread."""
+    def test_reads_the_url_only_projection_fact(self):
+        """The reader prints the URL after the server strips comment prose."""
+        projection = {"techDesignRef": "https://example.com/design.md"}
         self.assertEqual(
-            p.tech_design_url({"techDesignRef": "https://example.com/design.md"}),
+            p.tech_design_url(projection),
             "https://example.com/design.md",
         )
+        self.assertNotIn("Full design rationale", str(projection))
 
     def test_the_projection_fact_wins_over_the_thread(self):
         self.assertEqual(

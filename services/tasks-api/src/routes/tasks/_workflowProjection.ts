@@ -203,11 +203,10 @@ export function markerClassFor(
  * STARTS WITH the tag counts, so a comment that merely mentions
  * `[tech-design]` is ignored.
  *
- * The projection's `techDesignRef` is the client's `tech_design_url` rule —
- * the FIRST NON-EMPTY tagged value — so the SQL that picks the comment
- * skips the ones whose remainder is empty. (`tagged_values` itself keeps
- * empty remainders; `tech_design_url` is the one that skips them, and it is
- * the one a reader prints.)
+ * The projection selects the FIRST NON-EMPTY tagged value, matching the
+ * legacy detail-path `tech_design_url` rule. `taggedUrl` then exposes only
+ * that value's first HTTP(S) URL as the machine-readable reference, so the
+ * surrounding comment prose never crosses the compact API boundary.
  */
 /**
  * Whether the comment reports the implementer delivery as missing.
@@ -230,6 +229,18 @@ export function taggedValue(body: string | null | undefined, tag: string): strin
   if (!stripped.startsWith(tag)) return null;
   const value = stripClientWhitespace(stripped.slice(tag.length));
   return value.length > 0 ? value : null;
+}
+
+/**
+ * The first URL carried by a tagged comment, without any surrounding prose.
+ *
+ * `techDesignRef` is a machine-readable reference, not a copy of the tagged
+ * comment. Keeping URL extraction at the API boundary prevents the compact
+ * projection from re-exporting the comment body through that field.
+ */
+export function taggedUrl(body: string | null | undefined, tag: string): string | null {
+  const value = taggedValue(body, tag);
+  return value ? (extractDeliveryUrls(value)[0] ?? null) : null;
 }
 
 /**
@@ -505,7 +516,7 @@ export async function loadWorkflowProjection(taskId: string) {
     // BOOLEAN before, which is not enough for a reader that has to print the
     // link (`pending_tech_design_approvals.py`). With slice 3(c) the body
     // no longer ships, so this IS the value a reader gets.
-    techDesignRef: taggedValue(facts.techDesignBody, TECH_DESIGN_TAG),
+    techDesignRef: taggedUrl(facts.techDesignBody, TECH_DESIGN_TAG),
     latestProgressComment: projectionComment({
       id: facts.progressId,
       body: facts.progressBody,
