@@ -659,3 +659,206 @@ NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
 
 **What this read does not do.** It does not measure the agent-driven subset (it measures the whole project — see 1). It does not fill the `Task writes` cell, which is `scripts/count_task_writes.py`'s and is filled from the count file, never by hand. And it claims no AC: AC7's own checkbox is Tom's and QA's gate.
 
+
+### 5.4 The band is re-anchored — the rule, fixed before the band is computed
+
+§5.3's fact 2 requires the band to be re-anchored "against comparable post-conditional-read windows — measured before the change, from the same route, in the same way". This section fixes **how** that re-anchoring is done, before any band statistic is computed from it. Nothing in §3, §3.3 or §5.1–§5.3 changes, and nothing here reads the after-window.
+
+**Why this was time-critical, and not optional.** The history's lower bound rolls at `now − 7 d` (§3.0). The series read below begins at `2026-12-11T12:00:00Z`, so those buckets stop being re-readable at **`2026-12-18T12:00:00Z`** — hours after the read. A band re-anchored *after* the merge would have to be re-anchored against a regime that already contains the change it is measuring against, and the pre-change half of the series would be gone. This is the §3.0 lesson ("a 7-day bound turns a measurement into a deadline") applied to the band rather than to the window: the band's own evidence had an expiry, and it was hours from expiry.
+
+**The read** — the same tool, the same route, the same metric, the same granularity and the same assertions as §5.2, in two contiguous chunks because the route's `limit` is 100 buckets and the span is longer:
+
+```bash
+NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
+  --from 2026-12-11T12:00:00Z --to 2026-12-15T12:00:00Z --expect-buckets 96 --json
+NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
+  --from 2026-12-15T12:00:00Z --to 2026-12-18T06:00:00Z --expect-buckets 66 --json
+```
+
+| Chunk | Window | Buckets | `read_at` | `dropped_partial_tail` | Public bytes | Private bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 2026-12-11T12:00:00Z → 2026-12-15T12:00:00Z | 96 | 2026-12-18T07:02:57Z | 0 | 4 867 814 931 B | 0 (every bucket) |
+| B | 2026-12-15T12:00:00Z → 2026-12-18T06:00:00Z | 66 | 2026-12-18T07:02:58Z | 0 | 2 590 533 982 B | 0 (every bucket) |
+
+The two chunks share one boundary (chunk A's last bucket ends exactly where chunk B's first begins), the combined series is **162 contiguous hourly buckets** covering `2026-12-11T12:00:00Z → 2026-12-18T06:00:00Z`, and its sum equals the two chunks' totals. The series **reproduces §5.2's before-window exactly** (943 272 665 B over `2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z`), which is the cross-check that the two reads and the earlier read came off the same series.
+
+**The rule.**
+
+1. **The series** is every readable hourly bucket from the first wholly-post-`v47` hour (`2026-12-11T12:00:00Z` — the conditional-read release landed at `2026-12-11T11:12:48Z`, §3.3) to the last closed hour of §5.2's before-window (`2026-12-18T06:00:00Z`). No bucket inside that span is skipped, and no bucket outside it is read.
+2. **Two sets** are enumerated from the series, both by rule and not by result. The **context set** is every adjacent 24-bucket window in the series. The **governing set** is every adjacent 24-bucket window that begins wholly after the card-projection revision triggers' production deploy (`2026-12-14T00:34:42Z`, PR #1225 / `18e363c6`, CI run `49185210955`, §4.1) — the last regime change before this read, so the traffic mix is stable only inside it. **No window is excluded from either set**, including the governing set's first window, which begins immediately after that deploy.
+3. **The band** is the spread of a set's 24-hour totals around that set's **median** total, stated as `(min/median − 1, max/median − 1)`, with the set's `max/min` ratio beside it.
+4. **The band that governs AC7's comparison is the governing set's**, because the after-window lies inside that regime and no window outside it is comparable to it. The context set is the outer envelope and is reported beside it, never substituted for it.
+5. The non-overlapping **daily grid** (windows beginning at `06:00:00Z`, the grid of §5.2's before-window) is reported as context only; it is never the band.
+6. A **pre-change trend** in the daily totals is a named confound and is reported beside the band. The comparison is **not** trend-adjusted unless a ruling says so; until then the raw comparison against the band is what is read.
+7. **Fallback:** if the governing set has fewer than three windows, the context set governs, with the confound named in the same row.
+
+**What this rule does not claim.** The series was read at `2026-12-18T07:02:57Z`, **before** this rule was committed, so this rule is *not* claimed to have preceded the data. What it does guarantee does not depend on that ordering: the series is complete (both chunks satisfy the tool's own assertions — bucket count, first bucket at the window start, last bucket ending at the window end, contiguity, series sum = total — and the two chunks share one boundary); both sets are enumerated over the **whole** series, so no window is selected, excluded, re-read or re-timed; and the governing set is fixed by the deploy record rather than by a number. What no rule can fix after the fact is the decision to read at all — and that decision was forced by the expiry, not by a number.
+
+<!-- series-block: feb028e2-reanchor-series -->
+
+```json
+[
+  {"timeframe_start": "2026-12-11T12:00:00Z", "timeframe_end": "2026-12-11T13:00:00Z", "public_network_transfer_bytes": 30691035, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T13:00:00Z", "timeframe_end": "2026-12-11T14:00:00Z", "public_network_transfer_bytes": 8810584, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T14:00:00Z", "timeframe_end": "2026-12-11T15:00:00Z", "public_network_transfer_bytes": 696782, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T15:00:00Z", "timeframe_end": "2026-12-11T16:00:00Z", "public_network_transfer_bytes": 26052647, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T16:00:00Z", "timeframe_end": "2026-12-11T17:00:00Z", "public_network_transfer_bytes": 24011830, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T17:00:00Z", "timeframe_end": "2026-12-11T18:00:00Z", "public_network_transfer_bytes": 40303931, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T18:00:00Z", "timeframe_end": "2026-12-11T19:00:00Z", "public_network_transfer_bytes": 47801875, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T19:00:00Z", "timeframe_end": "2026-12-11T20:00:00Z", "public_network_transfer_bytes": 39179709, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T20:00:00Z", "timeframe_end": "2026-12-11T21:00:00Z", "public_network_transfer_bytes": 90095276, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T21:00:00Z", "timeframe_end": "2026-12-11T22:00:00Z", "public_network_transfer_bytes": 42760419, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T22:00:00Z", "timeframe_end": "2026-12-11T23:00:00Z", "public_network_transfer_bytes": 30952520, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-11T23:00:00Z", "timeframe_end": "2026-12-12T00:00:00Z", "public_network_transfer_bytes": 32763790, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T00:00:00Z", "timeframe_end": "2026-12-12T01:00:00Z", "public_network_transfer_bytes": 45668859, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T01:00:00Z", "timeframe_end": "2026-12-12T02:00:00Z", "public_network_transfer_bytes": 39449478, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T02:00:00Z", "timeframe_end": "2026-12-12T03:00:00Z", "public_network_transfer_bytes": 18248029, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T03:00:00Z", "timeframe_end": "2026-12-12T04:00:00Z", "public_network_transfer_bytes": 43203315, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T04:00:00Z", "timeframe_end": "2026-12-12T05:00:00Z", "public_network_transfer_bytes": 38790563, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T05:00:00Z", "timeframe_end": "2026-12-12T06:00:00Z", "public_network_transfer_bytes": 41515858, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T06:00:00Z", "timeframe_end": "2026-12-12T07:00:00Z", "public_network_transfer_bytes": 27792559, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T07:00:00Z", "timeframe_end": "2026-12-12T08:00:00Z", "public_network_transfer_bytes": 31516649, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T08:00:00Z", "timeframe_end": "2026-12-12T09:00:00Z", "public_network_transfer_bytes": 24998989, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T09:00:00Z", "timeframe_end": "2026-12-12T10:00:00Z", "public_network_transfer_bytes": 44228021, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T10:00:00Z", "timeframe_end": "2026-12-12T11:00:00Z", "public_network_transfer_bytes": 16556372, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T11:00:00Z", "timeframe_end": "2026-12-12T12:00:00Z", "public_network_transfer_bytes": 24700497, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T12:00:00Z", "timeframe_end": "2026-12-12T13:00:00Z", "public_network_transfer_bytes": 23559023, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T13:00:00Z", "timeframe_end": "2026-12-12T14:00:00Z", "public_network_transfer_bytes": 6082454, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T14:00:00Z", "timeframe_end": "2026-12-12T15:00:00Z", "public_network_transfer_bytes": 855318, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T15:00:00Z", "timeframe_end": "2026-12-12T16:00:00Z", "public_network_transfer_bytes": 15354539, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T16:00:00Z", "timeframe_end": "2026-12-12T17:00:00Z", "public_network_transfer_bytes": 27332717, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T17:00:00Z", "timeframe_end": "2026-12-12T18:00:00Z", "public_network_transfer_bytes": 34166695, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T18:00:00Z", "timeframe_end": "2026-12-12T19:00:00Z", "public_network_transfer_bytes": 19178314, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T19:00:00Z", "timeframe_end": "2026-12-12T20:00:00Z", "public_network_transfer_bytes": 7422982, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T20:00:00Z", "timeframe_end": "2026-12-12T21:00:00Z", "public_network_transfer_bytes": 19328075, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T21:00:00Z", "timeframe_end": "2026-12-12T22:00:00Z", "public_network_transfer_bytes": 31397687, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T22:00:00Z", "timeframe_end": "2026-12-12T23:00:00Z", "public_network_transfer_bytes": 21949217, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-12T23:00:00Z", "timeframe_end": "2026-12-13T00:00:00Z", "public_network_transfer_bytes": 26698308, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T00:00:00Z", "timeframe_end": "2026-12-13T01:00:00Z", "public_network_transfer_bytes": 31421866, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T01:00:00Z", "timeframe_end": "2026-12-13T02:00:00Z", "public_network_transfer_bytes": 55218500, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T02:00:00Z", "timeframe_end": "2026-12-13T03:00:00Z", "public_network_transfer_bytes": 31585971, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T03:00:00Z", "timeframe_end": "2026-12-13T04:00:00Z", "public_network_transfer_bytes": 27424664, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T04:00:00Z", "timeframe_end": "2026-12-13T05:00:00Z", "public_network_transfer_bytes": 26797737, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T05:00:00Z", "timeframe_end": "2026-12-13T06:00:00Z", "public_network_transfer_bytes": 30483405, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T06:00:00Z", "timeframe_end": "2026-12-13T07:00:00Z", "public_network_transfer_bytes": 27214771, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T07:00:00Z", "timeframe_end": "2026-12-13T08:00:00Z", "public_network_transfer_bytes": 42175765, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T08:00:00Z", "timeframe_end": "2026-12-13T09:00:00Z", "public_network_transfer_bytes": 45975167, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T09:00:00Z", "timeframe_end": "2026-12-13T10:00:00Z", "public_network_transfer_bytes": 43560226, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T10:00:00Z", "timeframe_end": "2026-12-13T11:00:00Z", "public_network_transfer_bytes": 30880425, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T11:00:00Z", "timeframe_end": "2026-12-13T12:00:00Z", "public_network_transfer_bytes": 36716411, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T12:00:00Z", "timeframe_end": "2026-12-13T13:00:00Z", "public_network_transfer_bytes": 126324661, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T13:00:00Z", "timeframe_end": "2026-12-13T14:00:00Z", "public_network_transfer_bytes": 40419859, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T14:00:00Z", "timeframe_end": "2026-12-13T15:00:00Z", "public_network_transfer_bytes": 29465227, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T15:00:00Z", "timeframe_end": "2026-12-13T16:00:00Z", "public_network_transfer_bytes": 37071144, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T16:00:00Z", "timeframe_end": "2026-12-13T17:00:00Z", "public_network_transfer_bytes": 25612130, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T17:00:00Z", "timeframe_end": "2026-12-13T18:00:00Z", "public_network_transfer_bytes": 40953309, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T18:00:00Z", "timeframe_end": "2026-12-13T19:00:00Z", "public_network_transfer_bytes": 28413866, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T19:00:00Z", "timeframe_end": "2026-12-13T20:00:00Z", "public_network_transfer_bytes": 48947272, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T20:00:00Z", "timeframe_end": "2026-12-13T21:00:00Z", "public_network_transfer_bytes": 40535017, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T21:00:00Z", "timeframe_end": "2026-12-13T22:00:00Z", "public_network_transfer_bytes": 50162110, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T22:00:00Z", "timeframe_end": "2026-12-13T23:00:00Z", "public_network_transfer_bytes": 34417045, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-13T23:00:00Z", "timeframe_end": "2026-12-14T00:00:00Z", "public_network_transfer_bytes": 52873576, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T00:00:00Z", "timeframe_end": "2026-12-14T01:00:00Z", "public_network_transfer_bytes": 138927226, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T01:00:00Z", "timeframe_end": "2026-12-14T02:00:00Z", "public_network_transfer_bytes": 135974916, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T02:00:00Z", "timeframe_end": "2026-12-14T03:00:00Z", "public_network_transfer_bytes": 67819201, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T03:00:00Z", "timeframe_end": "2026-12-14T04:00:00Z", "public_network_transfer_bytes": 110242303, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T04:00:00Z", "timeframe_end": "2026-12-14T05:00:00Z", "public_network_transfer_bytes": 67879595, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T05:00:00Z", "timeframe_end": "2026-12-14T06:00:00Z", "public_network_transfer_bytes": 201935509, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T06:00:00Z", "timeframe_end": "2026-12-14T07:00:00Z", "public_network_transfer_bytes": 138552374, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T07:00:00Z", "timeframe_end": "2026-12-14T08:00:00Z", "public_network_transfer_bytes": 134404836, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T08:00:00Z", "timeframe_end": "2026-12-14T09:00:00Z", "public_network_transfer_bytes": 64377348, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T09:00:00Z", "timeframe_end": "2026-12-14T10:00:00Z", "public_network_transfer_bytes": 96715683, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T10:00:00Z", "timeframe_end": "2026-12-14T11:00:00Z", "public_network_transfer_bytes": 120894228, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T11:00:00Z", "timeframe_end": "2026-12-14T12:00:00Z", "public_network_transfer_bytes": 112715415, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T12:00:00Z", "timeframe_end": "2026-12-14T13:00:00Z", "public_network_transfer_bytes": 83048469, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T13:00:00Z", "timeframe_end": "2026-12-14T14:00:00Z", "public_network_transfer_bytes": 159398086, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T14:00:00Z", "timeframe_end": "2026-12-14T15:00:00Z", "public_network_transfer_bytes": 15445545, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T15:00:00Z", "timeframe_end": "2026-12-14T16:00:00Z", "public_network_transfer_bytes": 77005585, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T16:00:00Z", "timeframe_end": "2026-12-14T17:00:00Z", "public_network_transfer_bytes": 66813396, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T17:00:00Z", "timeframe_end": "2026-12-14T18:00:00Z", "public_network_transfer_bytes": 40925444, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T18:00:00Z", "timeframe_end": "2026-12-14T19:00:00Z", "public_network_transfer_bytes": 5326326, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T19:00:00Z", "timeframe_end": "2026-12-14T20:00:00Z", "public_network_transfer_bytes": 36294519, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T20:00:00Z", "timeframe_end": "2026-12-14T21:00:00Z", "public_network_transfer_bytes": 55562559, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T21:00:00Z", "timeframe_end": "2026-12-14T22:00:00Z", "public_network_transfer_bytes": 60984611, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T22:00:00Z", "timeframe_end": "2026-12-14T23:00:00Z", "public_network_transfer_bytes": 61044294, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-14T23:00:00Z", "timeframe_end": "2026-12-15T00:00:00Z", "public_network_transfer_bytes": 35245194, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T00:00:00Z", "timeframe_end": "2026-12-15T01:00:00Z", "public_network_transfer_bytes": 61104820, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T01:00:00Z", "timeframe_end": "2026-12-15T02:00:00Z", "public_network_transfer_bytes": 86531741, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T02:00:00Z", "timeframe_end": "2026-12-15T03:00:00Z", "public_network_transfer_bytes": 2865921, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T03:00:00Z", "timeframe_end": "2026-12-15T04:00:00Z", "public_network_transfer_bytes": 22540674, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T04:00:00Z", "timeframe_end": "2026-12-15T05:00:00Z", "public_network_transfer_bytes": 2835687, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T05:00:00Z", "timeframe_end": "2026-12-15T06:00:00Z", "public_network_transfer_bytes": 25659885, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T06:00:00Z", "timeframe_end": "2026-12-15T07:00:00Z", "public_network_transfer_bytes": 179483727, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T07:00:00Z", "timeframe_end": "2026-12-15T08:00:00Z", "public_network_transfer_bytes": 98079654, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T08:00:00Z", "timeframe_end": "2026-12-15T09:00:00Z", "public_network_transfer_bytes": 51670778, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T09:00:00Z", "timeframe_end": "2026-12-15T10:00:00Z", "public_network_transfer_bytes": 31251320, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T10:00:00Z", "timeframe_end": "2026-12-15T11:00:00Z", "public_network_transfer_bytes": 93592671, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T11:00:00Z", "timeframe_end": "2026-12-15T12:00:00Z", "public_network_transfer_bytes": 95900351, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T12:00:00Z", "timeframe_end": "2026-12-15T13:00:00Z", "public_network_transfer_bytes": 49030474, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T13:00:00Z", "timeframe_end": "2026-12-15T14:00:00Z", "public_network_transfer_bytes": 79571793, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T14:00:00Z", "timeframe_end": "2026-12-15T15:00:00Z", "public_network_transfer_bytes": 20839922, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T15:00:00Z", "timeframe_end": "2026-12-15T16:00:00Z", "public_network_transfer_bytes": 15264791, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T16:00:00Z", "timeframe_end": "2026-12-15T17:00:00Z", "public_network_transfer_bytes": 10859122, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T17:00:00Z", "timeframe_end": "2026-12-15T18:00:00Z", "public_network_transfer_bytes": 92104605, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T18:00:00Z", "timeframe_end": "2026-12-15T19:00:00Z", "public_network_transfer_bytes": 35976732, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T19:00:00Z", "timeframe_end": "2026-12-15T20:00:00Z", "public_network_transfer_bytes": 1290755, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T20:00:00Z", "timeframe_end": "2026-12-15T21:00:00Z", "public_network_transfer_bytes": 21150809, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T21:00:00Z", "timeframe_end": "2026-12-15T22:00:00Z", "public_network_transfer_bytes": 1242459, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T22:00:00Z", "timeframe_end": "2026-12-15T23:00:00Z", "public_network_transfer_bytes": 1237259, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-15T23:00:00Z", "timeframe_end": "2026-12-16T00:00:00Z", "public_network_transfer_bytes": 1236687, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T00:00:00Z", "timeframe_end": "2026-12-16T01:00:00Z", "public_network_transfer_bytes": 14969501, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T01:00:00Z", "timeframe_end": "2026-12-16T02:00:00Z", "public_network_transfer_bytes": 106686071, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T02:00:00Z", "timeframe_end": "2026-12-16T03:00:00Z", "public_network_transfer_bytes": 61711941, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T03:00:00Z", "timeframe_end": "2026-12-16T04:00:00Z", "public_network_transfer_bytes": 51338467, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T04:00:00Z", "timeframe_end": "2026-12-16T05:00:00Z", "public_network_transfer_bytes": 21751419, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T05:00:00Z", "timeframe_end": "2026-12-16T06:00:00Z", "public_network_transfer_bytes": 21612449, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T06:00:00Z", "timeframe_end": "2026-12-16T07:00:00Z", "public_network_transfer_bytes": 22756799, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T07:00:00Z", "timeframe_end": "2026-12-16T08:00:00Z", "public_network_transfer_bytes": 88250333, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T08:00:00Z", "timeframe_end": "2026-12-16T09:00:00Z", "public_network_transfer_bytes": 20593133, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T09:00:00Z", "timeframe_end": "2026-12-16T10:00:00Z", "public_network_transfer_bytes": 1170873, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T10:00:00Z", "timeframe_end": "2026-12-16T11:00:00Z", "public_network_transfer_bytes": 25506119, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T11:00:00Z", "timeframe_end": "2026-12-16T12:00:00Z", "public_network_transfer_bytes": 79056663, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T12:00:00Z", "timeframe_end": "2026-12-16T13:00:00Z", "public_network_transfer_bytes": 38377466, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T13:00:00Z", "timeframe_end": "2026-12-16T14:00:00Z", "public_network_transfer_bytes": 69274854, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T14:00:00Z", "timeframe_end": "2026-12-16T15:00:00Z", "public_network_transfer_bytes": 41771199, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T15:00:00Z", "timeframe_end": "2026-12-16T16:00:00Z", "public_network_transfer_bytes": 58137037, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T16:00:00Z", "timeframe_end": "2026-12-16T17:00:00Z", "public_network_transfer_bytes": 38054599, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T17:00:00Z", "timeframe_end": "2026-12-16T18:00:00Z", "public_network_transfer_bytes": 86536242, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T18:00:00Z", "timeframe_end": "2026-12-16T19:00:00Z", "public_network_transfer_bytes": 46106182, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T19:00:00Z", "timeframe_end": "2026-12-16T20:00:00Z", "public_network_transfer_bytes": 28020100, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T20:00:00Z", "timeframe_end": "2026-12-16T21:00:00Z", "public_network_transfer_bytes": 29038485, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T21:00:00Z", "timeframe_end": "2026-12-16T22:00:00Z", "public_network_transfer_bytes": 46801081, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T22:00:00Z", "timeframe_end": "2026-12-16T23:00:00Z", "public_network_transfer_bytes": 24727864, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-16T23:00:00Z", "timeframe_end": "2026-12-17T00:00:00Z", "public_network_transfer_bytes": 31022925, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T00:00:00Z", "timeframe_end": "2026-12-17T01:00:00Z", "public_network_transfer_bytes": 34859344, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T01:00:00Z", "timeframe_end": "2026-12-17T02:00:00Z", "public_network_transfer_bytes": 53525254, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T02:00:00Z", "timeframe_end": "2026-12-17T03:00:00Z", "public_network_transfer_bytes": 27958494, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T03:00:00Z", "timeframe_end": "2026-12-17T04:00:00Z", "public_network_transfer_bytes": 62061728, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T04:00:00Z", "timeframe_end": "2026-12-17T05:00:00Z", "public_network_transfer_bytes": 33329973, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T05:00:00Z", "timeframe_end": "2026-12-17T06:00:00Z", "public_network_transfer_bytes": 52449314, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T06:00:00Z", "timeframe_end": "2026-12-17T07:00:00Z", "public_network_transfer_bytes": 40054644, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T07:00:00Z", "timeframe_end": "2026-12-17T08:00:00Z", "public_network_transfer_bytes": 73447782, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T08:00:00Z", "timeframe_end": "2026-12-17T09:00:00Z", "public_network_transfer_bytes": 25383677, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T09:00:00Z", "timeframe_end": "2026-12-17T10:00:00Z", "public_network_transfer_bytes": 63930395, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T10:00:00Z", "timeframe_end": "2026-12-17T11:00:00Z", "public_network_transfer_bytes": 38009353, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T11:00:00Z", "timeframe_end": "2026-12-17T12:00:00Z", "public_network_transfer_bytes": 1272083, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T12:00:00Z", "timeframe_end": "2026-12-17T13:00:00Z", "public_network_transfer_bytes": 1320187, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T13:00:00Z", "timeframe_end": "2026-12-17T14:00:00Z", "public_network_transfer_bytes": 1297518, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T14:00:00Z", "timeframe_end": "2026-12-17T15:00:00Z", "public_network_transfer_bytes": 1275699, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T15:00:00Z", "timeframe_end": "2026-12-17T16:00:00Z", "public_network_transfer_bytes": 37266280, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T16:00:00Z", "timeframe_end": "2026-12-17T17:00:00Z", "public_network_transfer_bytes": 47949008, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T17:00:00Z", "timeframe_end": "2026-12-17T18:00:00Z", "public_network_transfer_bytes": 100986304, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T18:00:00Z", "timeframe_end": "2026-12-17T19:00:00Z", "public_network_transfer_bytes": 21488708, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T19:00:00Z", "timeframe_end": "2026-12-17T20:00:00Z", "public_network_transfer_bytes": 1311851, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T20:00:00Z", "timeframe_end": "2026-12-17T21:00:00Z", "public_network_transfer_bytes": 28600931, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T21:00:00Z", "timeframe_end": "2026-12-17T22:00:00Z", "public_network_transfer_bytes": 43435290, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T22:00:00Z", "timeframe_end": "2026-12-17T23:00:00Z", "public_network_transfer_bytes": 51567374, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-17T23:00:00Z", "timeframe_end": "2026-12-18T00:00:00Z", "public_network_transfer_bytes": 41814913, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T00:00:00Z", "timeframe_end": "2026-12-18T01:00:00Z", "public_network_transfer_bytes": 29555148, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T01:00:00Z", "timeframe_end": "2026-12-18T02:00:00Z", "public_network_transfer_bytes": 81435076, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T02:00:00Z", "timeframe_end": "2026-12-18T03:00:00Z", "public_network_transfer_bytes": 67590463, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T03:00:00Z", "timeframe_end": "2026-12-18T04:00:00Z", "public_network_transfer_bytes": 60217808, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T04:00:00Z", "timeframe_end": "2026-12-18T05:00:00Z", "public_network_transfer_bytes": 34967656, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T05:00:00Z", "timeframe_end": "2026-12-18T06:00:00Z", "public_network_transfer_bytes": 49094517, "private_network_transfer_bytes": 0}
+]
+```
