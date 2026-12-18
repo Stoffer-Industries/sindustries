@@ -189,17 +189,33 @@ table shows it: `e1fb80f5` was 20.3x pre-deploy and is 5.9x now; `0d017d05`
 was 21.7x and is 3.9x; `564fbe70` was 6.1x and is 3.9x. The tasks whose ratio
 held are the ones whose fact payloads stayed small.
 
-**Root cause — the same cause as the AC1 exception above.** The ratio tracks
-the `techDesignRef` prose share closely: the five tasks at or above 10x carry
-0–4% prose in that field, every task below the bar carries 25–53%. The last
-column is the counterfactual if `techDesignRef` were trimmed to the URL —
-**arithmetic on the measured bytes, not a measurement** — and it is the honest
-limit of that fix: trimming moves the aggregate from 5.0x to 6.06x and lifts
-**one** more task over the bar (6 of 61). The trim is necessary for AC1's
-letter but **not sufficient** for AC2's 10x bar. AC2's wording has to change
-to match what the shipped payload does (for example, scoping it to tasks
-whose comment-derived fact payload stays under N bytes), or the compact route
-has to shed more than the tech-design prose.
+**Root cause — the same cause as the AC1 exception above, for part of the
+set.** Among the twelve tasks tabulated above, the ratio tracks the
+`techDesignRef` prose share closely: the five tasks at or above 10x carry
+0–4% prose in that field, and the seven below the bar carry 25–53%. Across
+the **whole set** the picture is different: of the 56 tasks below the bar,
+**38 carry no `techDesignRef` prose at all** and 18 do. Those 38 are low for
+a different reason — small detail payloads (4,346 B–34,705 B) against the
+compact route's own floor (848 B–13,765 B), with ratios of **1.15x–6.54x,
+median 1.48x**. Of the 18 that carry prose, 16 sit in the 25–53% band and 2
+sit outside it (`37f4d7d2` 2.3%, `c78f62d6` 16.3%); the boundary case
+`564fbe70` reads 24.6% in the `14:33:33Z` measurement this section cites and
+24.4% on a later live read — individual shares drift as payloads grow, the
+population does not.
+
+The last column of the table is the counterfactual if `techDesignRef` were
+trimmed to the URL — **arithmetic on the measured bytes of
+`ac5_tdref_all_0340.py`, not a measurement** — and it is knife-edge on the
+byte accounting: `e1fb80f5`'s trimmed ratio is 10.02x under that count (so it
+crosses, and the count is 6 of 61) and 9.97x under a re-serialised-JSON byte
+count (so it does not, and the count is 5 of 61). Either way the conclusion
+holds: trimming moves the aggregate from 5.0x to 6.06x and lifts **at most
+one** more task over the bar. The trim is necessary for AC1's letter but
+**not sufficient** for AC2's 10x bar — 38 tasks are low for reasons the trim
+does not touch. AC2's wording has to change to match what the shipped payload
+does (for example, scoping it to tasks whose comment-derived fact payload
+stays under N bytes), or the compact route has to shed more than the
+tech-design prose.
 
 ### Script
 
@@ -335,11 +351,13 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   named, bounded and measured, and closing it needs a server-side trim.
 - **AC2's size bar does not hold as shipped, and the distribution is
   published rather than summarised.** 5 of 61 tasks clear 10x, 56 do not, the
-  aggregate is 5.0x, and the 4th busiest task is at 5.9x. The cause is the
-  same `techDesignRef` prose (0–4% of the projection on the tasks that clear
-  the bar, 25–53% on the tasks that do not), and trimming that field is
-  necessary but not sufficient — it moves the aggregate to 6.06x and one more
-  task over the bar.
+  aggregate is 5.0x, and the 4th busiest task is at 5.9x. The `techDesignRef`
+  prose explains part of it — 0–4% of the projection on the tasks that clear
+  the bar, 25–53% on the seven below-bar tasks in the table — but not all of
+  it: **38 of the 56 below-bar tasks carry no prose at all**, and they are low
+  because the compact route's own floor dominates on small detail payloads.
+  Trimming the field is necessary but not sufficient — it moves the aggregate
+  to 6.06x and at most one more task over the bar.
 
 **Still outstanding — not closed by this document:**
 
