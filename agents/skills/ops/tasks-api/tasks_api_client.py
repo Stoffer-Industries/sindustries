@@ -582,20 +582,83 @@ def get_task(task_id: str, base_url: str | None = None) -> dict:
     return resp if isinstance(resp, dict) else {}
 
 
-def get_workflow_projection(task_id: str, base_url: str | None = None) -> dict:
-    """Fetch the compact workflow projection for one task.
+# ---------------------------------------------------------------------------
+# Conditional per-task projection reads (task feb028e2, client half)
+# ---------------------------------------------------------------------------
+#
+# The compact workflow projection answers a conditional read: the server
+# keeps a per-task revision and answers `304 Not Modified` when the request
+# carries the matching `If-None-Match` (services/tasks-api/src/routes/tasks.ts,
+# slice 4 of task feb028e2). A reader that never holds the validator pays
+# the full payload on every pass, so the client keeps the validator and the
+# last-good body in a durable file — the same envelope, lock discipline and
+# atomic write as the list cache above, in its OWN file so a list entry and
+# a projection entry can never be confused for one another.
+#
+# The cache is never an offline fallback: only a server-confirmed `304`
+# authorises reuse of a stored body.
+
+PROJECTION_CACHE_FILENAME = "projection-responses-v1.json"
+PROJECTION_CACHE_ENV_VAR = "TASKS_API_PROJECTION_CACHE_PATH"
+
+
+def projection_cache_path() -> pathlib.Path:
+    """Resolve the durable projection-response cache file for this caller.
+
+    ``TASKS_API_PROJECTION_CACHE_PATH`` overrides the location (tests and
+    operators use it). The default is per agent, so two agents never share
+    one file; a caller with no agent identity falls back to ``default``.
+    """
+    override = (os.getenv(PROJECTION_CACHE_ENV_VAR) or "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    agent = resolve_agent_id() or "default"
+    return pathlib.Path.home() / ".openclaw" / "cache" / "tasks-api" / agent / PROJECTION_CACHE_FILENAME
+
+
+def get_workflow_projection(
+    task_id: str,
+    base_url: str | None = None,
+    *,
+    token: str | None = None,
+    fresh: bool = False,
+    cache_path: str | pathlib.Path | None = None,
+) -> dict:
+    """Fetch the compact workflow projection for one task, conditionally.
 
     Returns the projection dict; unwraps API 'data'. The projection is the
     detail route's strict subset with the comment thread replaced by the
     derived facts an automation client reads, so a client that only needs
     those facts does not have to pull the thread (task f597a4a3).
+
+    The read is CONDITIONAL: the server answers `304 Not Modified` when the
+    task has not changed since the validator this client holds, and the
+    cached body is replayed. The validator and the last-good body live in a
+    durable per-agent file, because every reader is a short-lived process (a
+    heartbeat, a cron, one Lobster pass) and a process-memory cache would
+    never hit between them.
+
+    `fresh=True` sends no validator — the supported write-then-verify path,
+    for a reader that must observe the effect of its own mutation — but a
+    successful `200` still refreshes the cache, so the next conditional read
+    is cheap.
+
+    Only a server-confirmed `304` authorises reuse of a stored body: every
+    other failure propagates, and the last-good body is left untouched.
     """
-    base = base_url or get_base_url()
-    resp = api_request("GET", base, f"/tasks/{task_id}/workflow-projection")
-    if isinstance(resp, dict) and "data" in resp:
-        data = resp["data"]
+    base = (base_url or get_base_url()).rstrip("/")
+    path = f"/tasks/{task_id}/workflow-projection"
+    _status, body, _served_from_cache = conditional_get_json(
+        base,
+        path,
+        headers=_auth_headers(token),
+        fresh=fresh,
+        cache_path=cache_path or projection_cache_path(),
+    )
+    if isinstance(body, dict) and "data" in body:
+        data = body["data"]
         return data if isinstance(data, dict) else {}
-    return resp if isinstance(resp, dict) else {}
+    return body if isinstance(body, dict) else {}
 
 
 def _list_query_params(
