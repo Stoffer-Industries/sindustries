@@ -587,7 +587,7 @@ Prisma availability failures on domain routes return `503 DATABASE_UNAVAILABLE`.
 
 ### Compact per-task projection (automation clients)
 
-`GET /api/v1/tasks/:id/workflow-projection` returns the compact **per-task** read the automation fleet migrates onto (task `feb028e2`): the task's spec fields, the derived comment facts, its approvals, its attention owners and its workflow gates — without the comment thread. The detail route `GET /tasks/:id` is unchanged, and the visible board is **not** in the blast radius: no file under the board's list route (`services/tasks-api/src/routes/tasks/tasks.ts`, `_summary.ts`, `index.ts`) is touched, and the board never reads this route.
+`GET /api/v1/tasks/:id/workflow-projection` returns the compact **per-task** read the automation fleet migrates onto (task `feb028e2`): the task's spec fields, the derived comment facts, its approvals, its attention owners and its workflow gates — without the comment thread. The detail route `GET /tasks/:id` is unchanged, and the visible board is **not** in the blast radius: no file under the board's list route (`services/tasks-api/src/routes/tasks.ts`, `services/tasks-api/src/routes/tasks/_summary.ts`) is touched, and the board never reads this route.
 
 **What it carries beyond the detail projection.**
 
