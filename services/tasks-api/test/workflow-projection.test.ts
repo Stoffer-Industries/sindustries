@@ -489,7 +489,7 @@ describe('workflow projection', () => {
     );
     expect(first.status).toBe(200);
     const etag = first.headers.etag;
-    expect(etag).toBe('W/"tasks-projection-v1-1"');
+    expect(etag).toMatch(/^W\/"tasks-projection-v1-1-[0-9a-f]{16}-[0-9a-f]{16}"$/);
     expect(first.headers['cache-control']).toBe('private, no-cache');
     expect(first.headers.vary).toContain('Authorization');
 

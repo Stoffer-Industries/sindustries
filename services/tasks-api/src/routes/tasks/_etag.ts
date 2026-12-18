@@ -24,6 +24,7 @@
  *    malformed or unrelated tags are cache misses, never false matches.
  */
 
+import type { AuthPrincipal } from '@sindustries/service-auth';
 import { createHash } from 'node:crypto';
 
 /**
@@ -129,7 +130,18 @@ export function buildListEtag(
 /**
  * Build the weak entity tag for ONE task's compact projection.
  *
- * Format: `W/"<contract-version>-<revision>"`.
+ * Format: `W/"<contract-version>-<revision>-<representation-hash>-<scope-hash>"`.
+ *
+ * The two hashes close the two ways a per-task validator can be wrong:
+ *
+ *  - `representationHash` covers the non-database inputs that shape the
+ *    response — today the resolved required-approvals policy, which decides
+ *    the gate verdicts the projection carries. A policy change changes the
+ *    payload of every task without changing any task row, so without the
+ *    hash a policy change would leave every client's validator valid.
+ *  - `scopeKey` covers the authorization scope of the caller, so a cache
+ *    that ignores `Vary: Authorization` cannot replay one scope's body to
+ *    another scope. See `projectionScopeKey`.
  *
  * The revision is PER TASK — the durable `TaskProjectionRevision` row — not
  * the board's global list revision. Two reasons, and the second is the one
@@ -145,8 +157,36 @@ export function buildListEtag(
  * The validator carries no task data: a contract version and a counter, never
  * a title, a body, a user id or a credential.
  */
-export function buildProjectionEtag(revision: bigint | number | string): string {
-  return `W/"${PROJECTION_ETAG_CONTRACT_VERSION}-${String(revision)}"`;
+export function buildProjectionEtag(
+  revision: bigint | number | string,
+  representationHash = '',
+  scopeKey = ''
+): string {
+  return `W/"${PROJECTION_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(representationHash)}-${listQueryKeyHash(scopeKey)}"`;
+}
+
+/**
+ * The authorization scope of a caller, as a stable string.
+ *
+ * The compact projection is a per-caller representation: the route serves it
+ * to an authenticated principal, and the payload it derives (gate verdicts,
+ * approvals, attention owners) is only meaningful for that principal. The
+ * validator therefore folds the scope in, so a cache that ignores `Vary`
+ * cannot hand one scope's body to another scope.
+ *
+ * The scope is the PRINCIPAL, never the credential: a bearer token is a
+ * secret and must not reach a response header. Two callers with the same
+ * actor and the same authority share a scope (and therefore a cache entry),
+ * which is the point — the fleet's service credentials are many, but they
+ * read the same representation.
+ */
+export function projectionScopeKey(principal: AuthPrincipal | undefined | null): string {
+  if (!principal) return 'anonymous';
+  if (principal.kind === 'service') {
+    const types = [...(principal.approvalTypes ?? [])].sort().join(',');
+    return `service|${principal.actor}|${types}`;
+  }
+  return `clerk|${principal.actor}|${principal.clerkUserId}`;
 }
 
 /**

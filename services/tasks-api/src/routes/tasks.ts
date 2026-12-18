@@ -38,7 +38,8 @@ import {
   buildProjectionEtag,
   ifNoneMatchMatches,
   LIST_REVISION_KEY,
-  normalizeListQueryKey
+  normalizeListQueryKey,
+  projectionScopeKey
 } from './tasks/_etag.ts';
 import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
@@ -704,12 +705,19 @@ tasksRouter.get('/tasks/:id/workflow-projection', async (req, res, next) => {
       console.error('[tasks] TaskProjectionRevision row is missing — run the projection revision migration');
       return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
     }
-    const projectionEtag = buildProjectionEtag(revisionRow.revision);
+    const approvalPolicyHash = loadRequiredApprovalsConfig().hash;
+    const projectionEtag = buildProjectionEtag(
+      revisionRow.revision,
+      approvalPolicyHash,
+      projectionScopeKey(req.user)
+    );
     res.set('ETag', projectionEtag);
     // Task data is per-user: a shared cache must never reuse it, and the
     // representation depends on the authorization scope.
     res.set('Cache-Control', 'private, no-cache');
-    res.set('Vary', 'Authorization');
+    // `res.vary` APPENDS to an existing Vary header; `res.set('Vary', ...)`
+    // would drop one the stack already set (e.g. `Accept-Encoding`).
+    res.vary('Authorization');
     if (ifNoneMatchMatches(req.get('if-none-match'), projectionEtag)) {
       return res.status(304).end();
     }
