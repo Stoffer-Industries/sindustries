@@ -862,3 +862,43 @@ The two chunks share one boundary (chunk A's last bucket ends exactly where chun
   {"timeframe_start": "2026-12-18T05:00:00Z", "timeframe_end": "2026-12-18T06:00:00Z", "public_network_transfer_bytes": 49094517, "private_network_transfer_bytes": 0}
 ]
 ```
+
+### 5.5 The band, re-anchored — the numbers, and what they do to AC7's A/B
+
+Computed from §5.4's rule, over the series retained in §5.4's block. Every number below is a statistic of the enumerated sets; none is a window read of its own.
+
+| Set | Windows | Median 24 h total | Min | Max | Spread around the median | `max/min` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Governing** (wholly after `2026-12-14T00:34:42Z`) | **78** | **1 029 336 441 B** | 824 259 229 B (`2026-12-15T14:00:00Z` → `2026-12-16T14:00:00Z`) | 2 009 710 256 B (`2026-12-14T01:00:00Z` → `2026-12-15T01:00:00Z`) | **−19.9 % / +95.2 %** | 2.4382 |
+| Context (whole series) | 139 | 996 970 642 B | 605 472 771 B (`2026-12-12T07:00:00Z` → `2026-12-13T07:00:00Z`) | 2 105 161 044 B (`2026-12-13T23:00:00Z` → `2026-12-14T23:00:00Z`) | −39.3 % / +111.2 % | 3.4769 |
+
+**The band that governs AC7's comparison is therefore −19.9 % / +95.2 % around 1 029 336 441 B/day**, with the context set as the outer envelope. The old band's centre (`2 286 469 820 B`, §3.0) sits **above every window in the current regime** — the band was not merely mis-centred, it was centred on a traffic level that no longer exists.
+
+**The daily grid** (06:00Z-aligned, non-overlapping — context only, per rule 5):
+
+| Window (UTC) | Day | Total | vs the four governing days' median |
+| --- | --- | --- | --- |
+| `2026-12-12T06:00Z` → `2026-12-13T06:00Z` | Sat | 606 050 559 B | pre-card-trigger regime |
+| `2026-12-13T06:00Z` → `2026-12-14T06:00Z` | Sun | 1 504 496 731 B | pre-card-trigger regime |
+| `2026-12-14T06:00Z` → `2026-12-15T06:00Z` | Mon | 1 566 292 640 B | +42.6 % |
+| `2026-12-15T06:00Z` → `2026-12-16T06:00Z` | Tue | 1 157 853 757 B | +5.4 % |
+| `2026-12-16T06:00Z` → `2026-12-17T06:00Z` | Wed | 1 039 386 061 B | −5.4 % |
+| `2026-12-17T06:00Z` → `2026-12-18T06:00Z` | Thu | **943 272 665 B** (§5.2's before-window) | −14.1 % |
+
+**Three findings that decide how the after-window may be read.**
+
+**1. The before-window is already 8.4 % below the governing median** (943 272 665 B against 1 029 336 441 B) and 14.4 % above the governing set's own minimum. For the after-window to show a reduction that is outside the band, it must fall **below 824 259 229 B** — the lowest 24-hour total any comparable window has produced in this regime.
+
+**2. The traffic is trending down on its own, and fast enough to reach that edge without this change.** The governing days fall **−26.1 %, −10.2 %, −9.2 %** day over day (Mon → Tue → Wed → Thu), a linear slope of **−198.8 MB/day (−18.1 % of the median per day)**. Extrapolating the last observed rate alone: **one day after §5.2's before-window the daily total is ≈856 MB** (inside the band), **two days ≈778 MB** and **three days ≈706 MB** — both **below the band's low edge**. So the after-window either lands **inside** the band (no attributable reduction) or lands **outside** it having inherited the traffic's own decline (a reduction this change did not cause). The weekly cycle is a second, unresolved confound on the same axis: the span contains exactly one Saturday (`2026-12-12`, **606 050 559 B** — 38.6 % of the governing median, the lowest daily total in the span) and no second Saturday, so **a weekly cycle cannot yet be separated from the trend with the data that exists**.
+
+**3. The shape noise is far larger than the old band assumed.** Across the four governing days, the per-hour-of-day maximum/minimum ratio has a **median of 9.31×** and a maximum of **122.85×** (the `13:00Z` hour), against the **2.0737×** matched-hour ratio §3.0 recorded for the old regime. §3.0's rule — "a level difference partly cancels between two full 24-hour windows; a shape difference does not" — bites far harder in this regime than in the one the band was measured in.
+
+**What this means for AC7's A/B, stated before the after-window exists.** Under §5.4's rule and §3.2's rule (raw comparison; no trend adjustment unless a ruling says so), the A/B as designed cannot attribute a reduction to the compact projection: it is either inside the band (nothing to attribute) or outside it for a reason the change did not cause (the trend, and possibly the week). **This is a method question, and it needs a ruling before the after-window is read** — the same ordering §3.0 imposes on the window itself. The readings available are:
+
+- **R1 — scope.** Is AC7's 10 GB/month ceiling about the project-wide transfer or about the automation clients' reads? (§5.3 fact 1; the project-wide window is already 2.83× the ceiling, so it cannot be the latter.)
+- **R2 — band.** Confirm that the governing band is the post-`2026-12-14T00:34:42Z` set (−19.9 % / +95.2 % around 1 029 336 441 B/day) and that the old band is retired for this task; and rule on the trend: raw comparison against the band, a trend-adjusted baseline against the measured slope (−198.8 MB/day, and the Friday/Saturday points once they close), or AC7's A/B recorded as **inconclusive by design** with the band, the trend and the shape ratio as its evidence.
+- **R3 — separability.** With the matched-hour shape ratio at 9.31× (median) and a −9 %/day trend in the same regime, is any pre/post reduction attributable to the client migration at all? If not, AC7's deliverable is the ceiling check and the measured band, and the A/B is recorded as a method that cannot answer the question it was written to answer.
+
+**The next read is bounded and before the merge.** Friday's and Saturday's daily windows close at `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` — before the merge can plausibly happen (it is still waiting on §5.6's approval), and the `2026-12-18T12:00:00Z` expiry takes the oldest buckets of this series with it, so the series is retained verbatim in §5.4's block rather than left to be re-read. Reading those two windows adds the week's second Saturday and separates the weekly cycle from the trend, which is the measurement R2's trend-adjusted option would need.
+
+**What this section does not do.** It does not fill the after-row, does not touch the `Task writes` cell, does not claim AC7's checkbox (Tom's and QA's gate at acceptance), and does not alter §3, §3.3 or §5.1–§5.3. It states one more thing that the record now holds and that no earlier section could: **the before-window cannot be compared against a band measured before the conditional-read work reached production.** That band is retired here, on measurement, not on opinion.
