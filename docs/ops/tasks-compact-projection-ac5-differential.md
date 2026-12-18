@@ -11,11 +11,14 @@ omissions.
 
 **Scope of this document.** It closes **AC5**'s differential — the gate
 verdicts are unchanged, and that verdict is sound. It also measures **AC1**
-and **AC2**, and both of those readings are **negative** as production is
-shipped: the compact projection still carries tech-design comment prose
-(`techDesignRef`), and only 5 of 61 tasks clear AC2's 10x size bar. Both
-findings are measured below, with the population, and both name what would
-close them.
+and **AC2**. **AC1's reading is now positive**: the compact projection no
+longer carries tech-design comment prose — the trim shipped in PR #1251
+(`1b7b737d`) reached production on `2026-12-18T19:08:12Z`, and a live
+measurement of the same population finds **0 B** of comment prose in the
+compact payload. **AC2's reading is still negative**: 6 of 62 tasks clear the
+10x size bar and the aggregate is 6.27x. Both readings are measured below,
+with the population; the pre-trim measurement is retained as the dated record
+of what the trim removed.
 
 This is the AC5 differential the tech design names
 (`docs/specs/agent-compact-task-reads-tech-design.md`, slice 2 verification):
@@ -32,6 +35,11 @@ point.**
 |---|---|---|---|---|
 | **Run 1** | 2026-12-18, pre-deploy (server `016e8e84`) | queue reader only (54 tasks) | legacy projection — 61/61 on the union set | **no** — the client was not taking the path being measured |
 | **Run 2** | 2026-12-18T13:29:40Z, post-deploy (server `74867519`) | queue reader + pending-approval scanner + slice-3 fact reader | 61/61 **structured facts** | **yes** |
+| **Run 3** | 2026-12-18T19:29:42Z, post-trim (server `1b7b737d`) | queue reader + pending-approval scanner + slice-3 fact reader | 62/62 **structured facts** | **yes** |
+
+Run 3 is Run 2 on the **trim build** — the same three readers, the same own
+dispatch, the same admissibility trigger — and it is where the AC1 and AC2
+readings are taken. Run 2 is retained as the pre-trim record.
 
 Run 1 was correct and worthless: the compact route existed, but it did not yet
 carry the derived facts, so both sides of the comparison walked the legacy
@@ -41,7 +49,7 @@ and that only became true when the slice-3 build reached production.
 
 ---
 
-## Run 2 — production, post-deploy, three readers
+## Run 2 — production, pre-trim build (`74867519`), three readers
 
 ### Anchor
 
@@ -117,11 +125,20 @@ over the whole 61-task set on production at `2026-12-18T18:29:33Z`:
 
 | measure | value |
 |---|---|
-| tasks whose `techDesignRef` carries comment prose | **20 of 61** |
-| tasks whose `techDesignRef` is a URL only | 41 of 61 |
-| tasks whose `techDesignRef` is a repo path and no URL | 1 of 61 (`5279b310`) |
+| tasks whose `techDesignRef` carries comment prose | **20 of 61** (19 URL + prose, 1 path + prose) |
+| tasks whose `techDesignRef` is a URL only | 10 of 61 |
+| tasks whose `techDesignRef` is a repo path and no URL | 1 of 61 (`5279b310`, and it carries prose too) |
+| tasks with **no** `techDesignRef` at all | 31 of 61 |
+| **total** | **61** |
 | comment-prose bytes inside `techDesignRef`, all tasks | 81,081 B |
 | share of all projection bytes that is comment prose | **17.6%** |
+
+The four rows are mutually exclusive and sum to 61. An earlier revision of
+this document published "41 of 61 is a URL only" and so counted the **31
+tasks that have no `techDesignRef` at all** as if they carried a URL — the
+same defect this document corrects (an absent field read as a present one),
+carried into the fix. The 20 prose carriers are the 19 URL-carrying refs plus
+the one path row, whose 371 B of prose the path rule counts.
 
 **How the field is split — and the split this document used to use.** The
 reference and the prose are separated by the **first HTTP(S) URL token** in
@@ -166,15 +183,18 @@ changes the payload this document measures. The size numbers below are
 therefore stated for the payload **as shipped**, and the trimmed shape is
 carried as an arithmetic counterfactual, not as a measurement.
 
-**Status of that trim.** It shipped in PR #1251 (`1b7b737d`), merged
-`2026-12-18T18:04:25Z`, but production still serves `74867519` — so the trim
-is **merged and not yet deployed**, and the measurement above still shows the
-prose. The shipped rule is the first half of the corrected split:
-`techDesignRef` becomes the first HTTP(S) URL with trailing punctuation
-stripped, or `null` when the value holds no URL, and `hasTechDesign` is
-unchanged — so the path-only row (`5279b310`) projects `null`. After the
-deploy the exception is gone from the payload and this measurement has to be
-re-run; until then it stands as the record of the pre-trim payload.
+**Status of that trim — deployed.** It shipped in PR #1251 (`1b7b737d`),
+merged `2026-12-18T18:04:25Z`, and reached production on
+`2026-12-18T19:08:12Z`: deployment `8670880503` (sha `1b7b737d`, ref `main`,
+env `production`) went `waiting` → `queued` `19:04:24Z` → `success`
+`19:08:12Z`, and `GET /health` now returns
+`version: 1b7b737d77369451ef1c85b6cd7da53cca206182`. The shipped rule is the
+first half of the corrected split: `techDesignRef` becomes the first HTTP(S)
+URL with trailing punctuation stripped, or `null` when the value holds no URL,
+and `hasTechDesign` is unchanged — so the path-only row (`5279b310`) projects
+`null`. **Run 3 below re-measures the same population on that build**: the
+exception is gone from the payload, and this section stands as the dated
+record of the pre-trim payload the trim removed.
 
 ### Sizes (production, Run 2) — the whole distribution, sorted by detail bytes
 
@@ -269,7 +289,93 @@ tech-design prose.
 `/Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py`, output
 `/Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json`. It imports the
 readers' own modules and calls the readers' own `classify_task()` on both
-payloads; the summary block carries every number in the tables above.
+payloads; the summary block carries every number in the tables above. Run 3
+re-ran the same script against the trim build. Both scripts now live in this
+repository — `scripts/ac5-differential.py` and
+`scripts/ac5-tdref-prose-measurement.py` — with the prose measurement's
+artefact under `docs/ops/evidence/`.
+
+---
+
+## Run 3 — production, post-trim build (`1b7b737d`), three readers
+
+### Anchor
+
+- Production tasks-api `version` = `1b7b737d77369451ef1c85b6cd7da53cca206182`
+  (`GET /health`) — the trim build, deployed **2026-12-18T19:08:12Z**
+  (deployment `8670880503`, workflow run `50356353398`).
+- The same three readers as Run 2, run from the canonical checkout at head
+  `1b7b737d` — the readers' **own dispatch**, not an emulation of it.
+- Population: the union of the queue reader's task set (55) and the
+  pending-approval scanner's task set (62) = **62 tasks**, **0** fetch errors.
+  The population grew from 61 to 62 because a task was created in between.
+
+### Result — the same verdict, on the trimmed payload
+
+| gate | reader / comparison | before (detail) | after (projection) | mismatches |
+|---|---|---|---|---|
+| **R1** | queue classifier `classify_task()` over the queue set | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 4 | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 4 | **0** |
+| **R2** | pending tech-design approval scanner | pending set `{0d017d05}` | pending set `{0d017d05}` | **0** (set identity) |
+| **R3** | slice-3 linked-PR set | 13 task ids | the same 13 task ids | **0** |
+| **R4** | derived fact fields (`hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker`, `deliveryUrls`, `reportsMissingDelivery`) | — | — | **0** |
+
+Hydration: **62/62** from the projection route, **0** detail-route fallbacks,
+`clientFactsPath` = structured 62 / legacy-projection 0 / detail-thread 0,
+`distinctInputShapes` 62/62.
+
+**R2's set is identical; its emitted string is not, and that is the trim.**
+The scanner's legacy detail path still reads the first non-empty *tagged
+value* (URL + comment prose) while the projection now carries the URL alone,
+so the entry for `0d017d05` differs in the `techDesignUrl` **string** between
+the two hydration paths. The **real** scanner — which hydrates from the
+projection, exactly as it does in production — matches the projection side
+(`realScannerCount: 1`, same id), so the scanner a client actually runs is
+unaffected: what changed is that the value it prints no longer carries the
+comment body.
+
+### AC1 — the exception is closed
+
+| measure | pre-trim (Run 2, `74867519`) | post-trim (Run 3, `1b7b737d`) |
+|---|---|---|
+| tasks whose `techDesignRef` carries comment prose | 20 of 61 | **0 of 62** |
+| comment-prose bytes inside `techDesignRef` | 81,081 B | **0 B** |
+| share of all projection bytes that is comment prose | 17.6% | **0.0%** |
+| total projection bytes over the population | 460,871 B | **381,945 B** |
+
+The prose is gone from the compact payload: the 62 projections are **81,189 B**
+smaller than their pre-trim shape, every one of the **29** tasks that still
+projects a reference projects a **URL only** (0 B of prose), and the **33**
+tasks whose value holds no URL — `5279b310` among them — project `null`.
+
+### AC2 — the bar still is not met, and the prose was never the whole cause
+
+| measure | pre-trim (Run 2) | post-trim (Run 3) |
+|---|---|---|
+| total detail bytes over the population | 2,304,249 B | 2,396,365 B |
+| total projection bytes | 460,871 B | 381,945 B |
+| aggregate ratio | 5.0x | **6.27x** |
+| tasks at or above the 10x bar | 5 of 61 | **6 of 62** |
+
+The trim moved the aggregate from 5.0x to 6.27x and lifted exactly **one**
+more task over the bar — `e1fb80f5`, at **10.11x**, which sat at 5.95x before
+the trim. That is the counterfactual Run 2 carried as arithmetic, now
+measured. It is still **not sufficient**: 56 of 62 tasks stay below the bar,
+and the 38 below-bar tasks that carry no prose at all are low for a different
+reason — small detail payloads against the compact route's own floor (ratios
+1.15x–6.54x, median 1.48x). AC2's wording has to change to match what the
+shipped payload does, or the compact route has to shed more than the
+tech-design prose.
+
+### Script and artefact
+
+`scripts/ac5-tdref-prose-measurement.py` (in this repository) with its
+artefact `docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`
+— measured `2026-12-18T19:34:39Z` against server `1b7b737d`, population 62,
+0 fetch errors. The script measures **both** shapes in one run: the field as
+the projection ships it now, and the field as the projection shipped it
+before the trim (reconstructed from the detail payload with the reader's own
+legacy rule), so the pre-trim figures stay re-derivable after the trim
+deployed.
 
 ---
 
@@ -381,34 +487,35 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
 ## What this does and does not close
 
-**Run 2 (post-deploy, three readers) — what it closes:**
+**Run 3 (post-trim build, three readers) — what it closes:**
 
 - **AC5 is measured on the live path.** All three readers named by the tech
   design — the queue classifier, the pending-approval scanner, and the
   slice-3 fact reader — produce identical verdicts on the production task
-  set, with the client hydrating 61/61 tasks from the compact route and
-  taking the structured-facts path on 61/61. Nothing fell back to the detail
-  route, so the comparison is the one the client actually experiences.
-- **AC1's "no comment text" clause is measured, and it does not hold as
-  shipped.** The projection ships no comment-thread key, and the two
-  `latest*Comment` fields are fact objects with no `text` key at all — but
-  `techDesignRef`, a third comment-derived field, carries the **tech-design
-  comment body** on **20 of 61** tasks (17.6% of all projection bytes). AC1
-  asks for those facts *without receiving any comment text*; the exception is
-  named, bounded and measured, and closing it needs a server-side trim —
-  which shipped in PR #1251 (`1b7b737d`, merged `2026-12-18T18:04:25Z`) and is
-  **not yet deployed**, so the exception still holds in the payload measured
-  here.
+  set, with the client hydrating 62/62 tasks from the compact route and
+  taking the structured-facts path on 62/62. Nothing fell back to the detail
+  route, so the comparison is the one the client actually experiences. Run 2
+  established this on the pre-trim build; Run 3 re-established it on the
+  trim build, with the same verdict mix.
+- **AC1's "no comment text" clause is measured, and it holds as shipped.**
+  The projection ships no comment-thread key, the two `latest*Comment` fields
+  are fact objects with no `text` key at all, and `techDesignRef` — the third
+  comment-derived field — now carries a **URL only**: **0 B** of comment prose
+  across the 62-task population, measured on the trim build `1b7b737d`.
+  Before that trim it carried the tech-design comment body on **20 of 61**
+  tasks (81,081 B, 17.6% of all projection bytes); the exception was named,
+  bounded and measured, and the server-side trim that closes it shipped in PR
+  #1251 (`1b7b737d`) and reached production on `2026-12-18T19:08:12Z`.
 - **AC2's size bar does not hold as shipped, and the distribution is
-  published rather than summarised.** 5 of 61 tasks clear 10x, 56 do not, the
-  aggregate is 5.0x, and the 4th busiest task is at 5.9x. The `techDesignRef`
-  prose explains part of it — 0–4% of the projection on the tasks that clear
-  the bar, 25–53% on five of the seven below-bar tasks in the table (exact
-  shares; the other two sit just outside the band) — but not all of
-  it: **37 of the 56 below-bar tasks carry no prose at all**, and they are low
-  because the compact route's own floor dominates on small detail payloads.
-  Trimming the field is necessary but not sufficient — it moves the aggregate
-  to 6.07x and at most one more task over the bar.
+  published rather than summarised.** On the trim build, 6 of 62 tasks clear
+  10x and 56 do not; the aggregate is 6.27x. The trim moved the aggregate
+  from 5.0x to 6.27x and lifted exactly **one** task over the bar
+  (`e1fb80f5`, 5.95x → 10.11x) — the counterfactual Run 2 carried as
+  arithmetic, now measured. It is still not sufficient: **38 of the 56
+  below-bar tasks carry no prose at all**, and they are low because the
+  compact route's own floor dominates on small detail payloads. AC2's wording
+  has to change to match what the shipped payload does, or the compact route
+  has to shed more than the tech-design prose.
 
 **Still outstanding — not closed by this document:**
 
@@ -479,23 +586,41 @@ diff <(jq -S . detail.json) <(jq -S . projection.json)   # envelopes
 
 ```bash
 cd ~/.openclaw/workspace/codebases/sindustries
-python3 /Volumes/WD1/tmp/rowan/ac5_tdref_corrected_0727.py
-# -> /Volumes/WD1/tmp/rowan/ac5-tdref-corrected-2026-12-19-0727.json
+python3 scripts/ac5-tdref-prose-measurement.py --out docs/ops/evidence/ac5-tdref-prose-measurement-<timestamp>.json
 ```
 
-It re-reads the live projection for every task in the Run 2 set and splits
-`techDesignRef` at the **first HTTP(S) URL token** (trailing `.,);` stripped),
-with the leading single-token line treated as a path pointer where no URL is
-present; it then reports the population (20 of 61 tasks carry prose; 81,081 B;
-17.6% of all projection bytes), the rows the first-line split mis-files, and
-the URL-only counterfactual.
+The script is **in this repository**, and its artefact sits next to the
+document it supports: `docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`,
+measured `2026-12-18T19:34:39Z` against server `1b7b737d` (population 62,
+0 fetch errors). It implements the split rule **in code** — the first HTTP(S)
+URL token (trailing `.,);` stripped), the leading single-token line treated
+as a path pointer where no URL is present, and an empty value treated as an
+**absent** reference rather than a URL — and it writes `kind` and
+`ratioIfShipped` on every row, so an absent field is never counted as a
+present URL and the shipped-rule counterfactual stays reproducible.
 
-The earlier script `ac5_tdref_all_0340.py` splits at the first newline and is
-**superseded for the prose figures**; it remains the source of the size and
-counterfactual columns.
+It measures **both** shapes in one run: the field as the projection ships it
+now, and the field as the projection shipped it before the trim (reconstructed
+from the detail payload with the reader's own legacy rule). That is what keeps
+the pre-trim figures re-derivable after the trim deployed — the prose bytes
+(**81,081 B**) and the population (**20 of 62 carry prose**: 19 URL + prose,
+1 path + prose, 10 URL only, 32 absent) reproduce exactly; the share and the
+aggregate move with the payloads, which grow between measurements (17.5% and
+5.17x at this timestamp, against 17.6% and 5.0x at `2026-12-18T18:29:33Z`).
+
+The three-reader differential script now lives in this repository too —
+`scripts/ac5-differential.py` (same code path as the Run 2 script, with the
+output path overridable through `AC5_OUT`).
+
+The earlier scripts `ac5_tdref_all_0340.py` (first-newline split) and
+`ac5_tdref_corrected_0727.py` (prose only when a URL is present) are
+**superseded**. The second is the one an earlier revision of this document
+cited, and it did not implement the rule this document states — running it
+reproduces the *pre-correction* figures, not the published ones.
 
 Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
-post-deploy; `techDesignRef` measurement — 2026-12-18T18:29:33Z post-deploy,
-on the corrected split (the superseded first-line split was measured at
-`2026-12-18T14:33:33Z`).
+post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:29:42Z
+post-trim (build `1b7b737d`); `techDesignRef` measurement — 2026-12-18T18:29:33Z
+pre-trim and 2026-12-18T19:34:39Z post-trim, on the corrected split (the
+superseded first-line split was measured at `2026-12-18T14:33:33Z`).
 Production Tasks API, read-only.
