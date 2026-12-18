@@ -286,14 +286,16 @@ tech-design prose.
 
 ### Script
 
-`/Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py`, output
-`/Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json`. It imports the
-readers' own modules and calls the readers' own `classify_task()` on both
-payloads; the summary block carries every number in the tables above. Run 3
-re-ran the same script against the trim build. Both scripts now live in this
-repository — `scripts/ac5-differential.py` and
-`scripts/ac5-tdref-prose-measurement.py` — with the prose measurement's
-artefact under `docs/ops/evidence/`.
+The Run 2 script was `/Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py`
+(scratch), output `/Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json`.
+It imports the readers' own modules and calls the readers' own
+`classify_task()` on both payloads; the summary block carries every number in
+the tables above. Run 3 re-ran the same script against the trim build, and
+**overwrote that local output file**. Both scripts now live in this
+repository — `scripts/ac5-differential.py` (same code path, output path
+overridable with `AC5_OUT`) and `scripts/ac5-tdref-prose-measurement.py` —
+with the prose measurement's artefact under `docs/ops/evidence/`. The local
+files are working scratch; the committed ones are the durable record.
 
 ---
 
@@ -308,14 +310,18 @@ artefact under `docs/ops/evidence/`.
   `1b7b737d` — the readers' **own dispatch**, not an emulation of it.
 - Population: the union of the queue reader's task set (55) and the
   pending-approval scanner's task set (62) = **62 tasks**, **0** fetch errors.
-  The population grew from 61 to 62 because a task was created in between.
+  The population grew from 61 to 62 because a task was created in between:
+  the 62nd task is `37a00241` — it is in the scanner's candidate set but not
+  in the AC5 61-task population — and it is **below** the bar at 1.93x
+  (6,461 B detail / 3,347 B projection). The population growth therefore does
+  **not** explain the change in the count over the bar.
 
 ### Result — the same verdict, on the trimmed payload
 
 | gate | reader / comparison | before (detail) | after (projection) | mismatches |
 |---|---|---|---|---|
 | **R1** | queue classifier `classify_task()` over the queue set | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 4 | `WAITING_EXTERNAL` 56 / `BLOCKED` 2 / `ACTIONABLE` 4 | **0** |
-| **R2** | pending tech-design approval scanner | pending set `{0d017d05}` | pending set `{0d017d05}` | **0** (set identity) |
+| **R2** | pending tech-design approval scanner | pending set `{0d017d05}` | pending set `{0d017d05}` | **1** entry — the `techDesignUrl` **string**; pending-set identity **0** |
 | **R3** | slice-3 linked-PR set | 13 task ids | the same 13 task ids | **0** |
 | **R4** | derived fact fields (`hasTechDesign`, `hasTechDesignWaiver`, `hasDeliveryMarker`, `deliveryUrls`, `reportsMissingDelivery`) | — | — | **0** |
 
@@ -335,12 +341,18 @@ comment body.
 
 ### AC1 — the exception is closed
 
-| measure | pre-trim (Run 2, `74867519`) | post-trim (Run 3, `1b7b737d`) |
+| measure | pre-trim (Run 2, `74867519`, **61 tasks**) | post-trim (Run 3, `1b7b737d`, **62 tasks**) |
 |---|---|---|
 | tasks whose `techDesignRef` carries comment prose | 20 of 61 | **0 of 62** |
 | comment-prose bytes inside `techDesignRef` | 81,081 B | **0 B** |
 | share of all projection bytes that is comment prose | 17.6% | **0.0%** |
 | total projection bytes over the population | 460,871 B | **381,945 B** |
+
+**The two columns are measured on different populations** — 61 tasks in Run 2
+and 62 in Run 3 (`37a00241` joined the set) — and at different timestamps
+(Run 2 at `2026-12-18T18:29:33Z`, Run 3 at `2026-12-18T19:34:39Z`), so the
+byte totals are not a like-for-like subtraction. The prose **numerator** is
+like-for-like: 0 B either way.
 
 The prose is gone from the compact payload: the 62 projections are **81,189 B**
 smaller than their pre-trim shape, every one of the **29** tasks that still
@@ -349,12 +361,33 @@ tasks whose value holds no URL — `5279b310` among them — project `null`.
 
 ### AC2 — the bar still is not met, and the prose was never the whole cause
 
-| measure | pre-trim (Run 2) | post-trim (Run 3) |
+| measure | pre-trim (Run 2, **61 tasks**, `18:29:33Z`) | post-trim (Run 3, **62 tasks**, `19:34:39Z`) |
 |---|---|---|
 | total detail bytes over the population | 2,304,249 B | 2,396,365 B |
 | total projection bytes | 460,871 B | 381,945 B |
 | aggregate ratio | 5.0x | **6.27x** |
 | tasks at or above the 10x bar | 5 of 61 | **6 of 62** |
+
+**The baseline column is Run 2's own measurement**, quoted from the Run 2
+section above (detail 2,304,249 B / projection 460,871 B over the 61-task
+population at `2026-12-18T18:29:33Z`). It is not a separate reading. An
+earlier revision of this table carried a baseline (2,335,474 B /
+466,748 B) that appears in **no** artefact and in **no** other section of
+this document; it is 84,856 B larger than the entire post-trim 62-task
+projection total (381,892 B), so it cannot be a subset of the Run 3
+measurement either. That column has been restated on the numbers the
+document's own evidence supports.
+
+**Two Run 3 readings exist, both on the same build.** The reading in the
+table is the committed one —
+`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`,
+measured `2026-12-18T19:34:39Z`: detail 2,396,365 B, projection 381,945 B,
+aggregate 6.27x, 6 at or above 10x. The earlier Run 3 reading at
+`2026-12-18T19:09:08Z` — detail 2,390,662 B, projection 381,892 B, aggregate
+6.26x, 6 at or above 10x — is the one held by the local artefacts cited
+below. Both agree on every conclusion: 0 B of prose, 0 of 62 carrying prose,
+6 of 62 at or above the bar. Only the byte denominators moved, because the
+payloads grew in the 25 minutes between the two readings.
 
 The trim moved the aggregate from 5.0x to 6.27x and lifted exactly **one**
 more task over the bar — `e1fb80f5`, at **10.11x**, which sat at 5.95x before
@@ -366,16 +399,50 @@ reason — small detail payloads against the compact route's own floor (ratios
 shipped payload does, or the compact route has to shed more than the
 tech-design prose.
 
-### Script and artefact
+### Script, artefacts and provenance
 
-`scripts/ac5-tdref-prose-measurement.py` (in this repository) with its
-artefact `docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`
-— measured `2026-12-18T19:34:39Z` against server `1b7b737d`, population 62,
+**The committed artefact.** `scripts/ac5-tdref-prose-measurement.py` (in this
+repository) with its artefact
+`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json` —
+measured `2026-12-18T19:34:39Z` against server `1b7b737d`, population 62,
 0 fetch errors. The script measures **both** shapes in one run: the field as
 the projection ships it now, and the field as the projection shipped it
 before the trim (reconstructed from the detail payload with the reader's own
 legacy rule), so the pre-trim figures stay re-derivable after the trim
-deployed.
+deployed. Its `preTrim` block carries the pre-trim shape at that timestamp:
+**20 of 62** tasks carrying prose (19 URL + prose, 1 path + prose), 10 URL
+only, 32 with no reference at all, **81,081 B** of prose, 5 at or above 10x
+— and **6** under the shipped rule.
+
+**The pending-approval scanner, run live.** A separate live invocation of
+`pending_tech_design_approvals.py --json` returned one pending approval,
+task `0d017d05`, carrying the URL-only value
+`https://github.com/Stoffer-Industries/sindustries/blob/task-0d017d05-capacity-gate-doing-count/docs/specs/feature-task-capacity-gate-doing-count-tech-design.md`
+— so the reader still prints the design URL without receiving the prose that
+follows it on the detail route. Artefact:
+`/Volumes/WD1/tmp/rowan/projection-trim/pending-after.json`.
+
+**Two local artefacts were overwritten by Run 3, and only one overwrite was
+disclosed before.** Both local files cited by earlier revisions of this
+document were re-used for Run 3:
+
+- `/Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json` — Run 3
+  overwrote the fixed-name local artifact; its embedded `measuredAt` and
+  checkout SHA identify this run.
+- `/Volumes/WD1/tmp/rowan/ac5-tdref-all-2026-12-19-0340.json` — **also**
+  overwritten by Run 3. It now carries `measuredAt 2026-12-18T19:09:08Z` and
+  the Run 3 summary (62 tasks, 0 B of prose, 381,892 projection B, 6.26x, 6
+  at or above 10x). It no longer holds the Run 2 measurement.
+
+**Consequence, stated plainly.** The Run 2 section is **not** re-derivable
+from the local artefacts this document cites: running the Run 2 command today
+against production produces Run 3's numbers, because production has moved.
+Run 2 is a historical measurement. Its prose figures survive
+re-derivation through the committed artefact's `preTrim` block above
+(81,081 B; 20 of 62 carrying prose), but the byte **denominators** quoted in
+the Run 2 section were read at `2026-12-18T18:29:33Z` and are not
+recoverable from any current artefact. The committed artefact is the durable
+record; the local files are working scratch.
 
 ---
 
@@ -554,13 +621,19 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 
 ## Reproduce
 
-**Run 2 — the three-reader differential (admissible):**
+**The three-reader differential — Run 2 and Run 3, same script:**
 
 ```bash
 cd ~/.openclaw/workspace/codebases/sindustries
-python3 /Volumes/WD1/tmp/rowan/ac5_differential_v3_0227.py
-# -> /Volumes/WD1/tmp/rowan/ac5-differential-2026-12-19-0227.json
+python3 scripts/ac5-differential.py
+# -> <out>/ac5-differential.json   (override the path with AC5_OUT=...)
 ```
+
+The same script produced both runs, so **re-running it today reproduces Run
+3, not Run 2** — production now serves the trimmed build, and the script
+measures what production serves. Run 2's own numbers are the dated record in
+the Run 2 section above and are not recoverable from a re-run; the prose
+figures are re-derivable from the committed artefact's `preTrim` block.
 
 The script imports the readers' own modules (`agent_task_queue.py`,
 `pending_tech_design_approvals.py`) and calls the readers' own
