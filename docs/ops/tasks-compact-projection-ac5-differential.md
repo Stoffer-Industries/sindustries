@@ -104,7 +104,9 @@ The projection's key set (21 keys) contains **no comment-thread key**, and the
 two `latest*Comment` fields are **fact objects**, not prose:
 `latestDeliveryComment` and `latestProgressComment` each carry eight keys —
 `{author, createdAt, deliveryUrls, id, kind, markerClass,
-reportsMissingDelivery, updatedAt}`. Neither carries a `text` key **at all**;
+reportsMissingDelivery, updatedAt}` — **where the task has one**
+(`0d017d05` has no delivery comment yet, so its `latestDeliveryComment` is
+`null`). Neither carries a `text` key **at all**;
 an earlier revision of this document reported "`text` length 0", which was a
 defaulted value, not an empty field.
 
@@ -120,9 +122,9 @@ over the whole 61-task set on production at `2026-12-18T14:33:33Z`:
 | comment-prose bytes inside `techDesignRef`, all tasks | 80,435 B |
 | share of all projection bytes that is comment prose | **17.5%** |
 
-Worked examples: `0d017d05` → URL 159 B + prose 7,290 B (42% of that task's
+Worked examples: `0d017d05` → URL 159 B + prose 7,290 B (41% of that task's
 17,882 B projection); `e1fb80f5` → 148 B + 8,191 B (41% of 20,038 B);
-`a40542a6` → 170 B + 8,544 B (35% of 25,190 B). The prose is the comment body
+`a40542a6` → 170 B + 8,544 B (34% of 25,190 B). The prose is the comment body
 itself — `0d017d05`'s `techDesignRef` contains the comment's "**Measured this
 pass (production, not carried forward).**" prose and names an earlier design
 commit (`ba890d5e`, 16,780 B) than the current one on the branch (`953aa371`,
@@ -163,11 +165,17 @@ measured live at `2026-12-18T14:33:33Z`:
 | `feb028e2` (this task) | 110,462 | 9,857 | **11.2x** | 146 + 0 | 0% | 11.2x |
 | `564fbe70` | 85,038 | 21,594 | **3.9x** | 154 + 5,308 | 25% | 5.2x |
 | `55ac9240` | 80,020 | 4,237 | **18.9x** | 156 + 0 | 0% | 18.9x |
-| `0d017d05` | 69,153 | 17,882 | **3.9x** | 159 + 7,290 | 42% | 6.5x |
+| `0d017d05` | 69,153 | 17,882 | **3.9x** | 159 + 7,290 | 41% | 6.5x |
 | `4b6d901c` | 49,679 | 9,087 | **5.5x** | 129 + 2,486 | 27% | 7.5x |
 | `a40542a6` | 44,998 | 25,190 | **1.8x** | 170 + 8,544 | 34% | 2.7x |
 | `bd3fafe0` | 41,539 | 9,625 | **4.3x** | 176 + 5,104 | 53% | 9.2x |
 | `2d0911f2` | 38,163 | 18,264 | **2.1x** | 132 + 6,719 | 37% | 3.3x |
+
+Prose share is the comment-prose bytes divided by that task's projection bytes.
+The URL/prose split leaves a 2-byte separator between the URL and the comment
+body, so the two parts sum to 2 B short of the field's measured length
+(`0d017d05`: 159 + 7,290 + 2 = 7,451 B — what a direct read of
+`techDesignRef` returns).
 
 **AC2's bar is not met by production as shipped.** AC2 reads "for the busiest
 tasks on the production board, the compact task response is at least 10x
