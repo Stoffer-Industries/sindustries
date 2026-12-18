@@ -11,7 +11,8 @@ omissions.
 
 **Scope of this document.** It closes **AC5**'s differential — the gate
 verdicts are unchanged, and that verdict is sound. It also measures **AC1**
-and **AC2**. **AC1's reading is now positive**: the compact projection no
+and **AC2**, and — in the behavioural run below — **AC3** and **AC4**.
+**AC1's reading is now positive**: the compact projection no
 longer carries tech-design comment prose — the trim shipped in PR #1251
 (`1b7b737d`) reached production on `2026-12-18T19:08:12Z`, and a live
 measurement of the same population finds **0 B** of comment prose in the
@@ -573,6 +574,73 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
 | `e1fb80f5` | ready | 120,446 | 5,926 | 20.3x | `WAITING_EXTERNAL` | yes |
 | `eead5089` | ready | 16,659 | 3,157 | 5.3x | `WAITING_EXTERNAL` | yes |
 
+## Run 4 — behavioural measurement (AC3, AC4, and the AC6 board half)
+
+**When:** `2026-12-18T23:30:20Z` · **Build:** post-trim `1b7b737d` (unchanged
+since Run 3) · **Route:** `GET /tasks/:id/workflow-projection` on
+`https://tasks-api.sindustries.co.nz/api/v1` · **Credential:** Rowan's agent token ·
+**Population:** two live Rowan tasks — `feb028e2` (the task under measurement) and
+`3ce7d26e` as the control.
+
+AC5 is a differential claim about *verdicts*; AC3 and AC4 are behavioural claims
+about the *read path*, so they are measured by issuing reads and one write and
+watching the validators move. Nothing is simulated: every number below is a live
+HTTP response, and the raw responses ship with this document as
+`docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json`.
+
+### AC3 — an unchanged task's repeat read transfers no body
+
+| read | request | status | bytes | validator |
+|---|---|---|---|---|
+| fresh | `GET /tasks/feb028e2…/workflow-projection` | `200` | 9,857 | `W/"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| repeat | same + `If-None-Match: <validator>` | **`304`** | **0** | unchanged |
+
+The validator is matched **before** the projection query runs, so the `304` costs no
+projection read at all: the body is not merely truncated, it is never built.
+
+### AC4 — a write to one task does not invalidate another task's cached read
+
+| step | request | status | bytes | validator |
+|---|---|---|---|---|
+| control, fresh | `GET /tasks/3ce7d26e…/workflow-projection` | `200` | 10,405 | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| control, re-read before any write | same | `200` | 10,405 | unchanged — the control is stable, so a later `304` cannot be an unrelated bump in disguise |
+| **the write** | `POST /tasks/feb028e2…/comments` (one comment, `72091815-…`) | `201` | 478 | — |
+| control, cached read after the write | same + `If-None-Match: <control validator>` | **`304`** | **0** | unchanged |
+| control, fresh after the write | same | `200` | 10,405 | **unchanged** — the write left the control's revision at `1` |
+
+### AC3, second clause — a changed task's read returns the fresh content
+
+`feb028e2`'s revision moved **29 → 30** on that write, so its cached read answered
+`200` with the current projection instead of the stale body.
+
+The payload **fields** did not move: 9,857 B before and after, byte-identical. That
+is by design, not a miss. The projection exposes only marker-bearing comment facts —
+`latestProgressComment`, `latestDeliveryComment`, `hasDeliveryMarker`,
+`hasTechDesign` — so a comment that carries no marker is invisible to it, which is
+the same property AC1 rests on. The validator is a **durable per-task revision**,
+not a content hash: it moves when the task's write-visible state moves, and the
+read then returns the current projection.
+
+The write used for the scoped-invalidation test is a comment on the task under
+measurement — the only write available that is both real and semantically honest.
+The write that would move a payload *field* is a marker-bearing comment, and
+posting a false `[implementer-prs]` or `[feature-task-progress-checklist]` marker
+would have corrupted the very verdict the queue reads.
+
+### AC6 (board half) — first datapoint, and the claim is still open
+
+| read | status | bytes | validator | repeat |
+|---|---|---|---|---|
+| `GET /tasks?limit=100` | `200` | 54,556 | `W/"tasks-summary-v2-1356-…"` | **`304`**, 0 B |
+| `GET /tasks?limit=100&assignee=Rowan` | `200` | 54,734 | `W/"tasks-summary-v2-1356-…"` | **`304`**, 0 B |
+
+The board's list route answers with a list validator and a `304` on a matching one.
+Today's list response size is now on record as the baseline a pre/post comparison
+needs. **This does not close AC6's board half**: "unchanged" needs a *pre-change*
+list size, and the 20 %-of-108.8 MB egress bound needs a **closed** window — the
+same clock constraint AC6/AC7's egress half is under. The raw reads ship as
+`docs/ops/evidence/ac6-board-list-2026-12-18T2330Z.json`.
+
 ## What this does and does not close
 
 **Run 3 (post-trim build, three readers) — what it closes:**
@@ -687,9 +755,12 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   re-derived later. All twelve reads' per-bucket series ship with this
   document as `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`.
 
-- **AC6 (board half) and AC3/AC4** are behavioural claims about the board
-  list route, conditional reads and scoped invalidation; they are not
-  differential-verdict claims and are not measured here.
+- **AC3 and AC4 are measured on the live path** (Run 4 above): an unchanged
+  task's repeat read transfers no body (`304`, 0 B), and a write to one task
+  does not invalidate another task's cached compact read. **AC6 (board
+  half)** now has its first datapoint — today's board list response size and
+  validator behaviour — but the claim still needs a pre-change list size and
+  a closed egress window, so it stays open.
 
 **Run 1 (pre-deploy, queue reader only) — what it was worth:**
 
@@ -703,6 +774,31 @@ Verdict mix (identical on both sides): `ACTIONABLE` ×3, `BLOCKED` ×2, `WAITING
   here as the pre-deploy record, not as AC5 evidence.
 
 ## Reproduce
+
+**The AC3/AC4 behavioural measurement — Run 4 (one read sequence, one write):**
+
+```bash
+BASE=https://tasks-api.sindustries.co.nz/api/v1
+AUTH="Authorization: Bearer $ROWAN_TASKS_API_APPROVAL_TOKEN"
+A=feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c
+B=3ce7d26e-61cc-450b-ba07-9ddec8c64f47
+
+etag() { curl -sD- -o/dev/null -H "$AUTH" "$1" | awk '/^etag:/ {print $2}' | tr -d '\r'; }
+
+# 1. AC3, clause 1: an unchanged task's repeat read transfers no body.
+ETAG_A=$(etag "$BASE/tasks/$A/workflow-projection")
+curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" -H "If-None-Match: $ETAG_A" "$BASE/tasks/$A/workflow-projection"   # -> 304 0
+
+# 2. AC4: one write to A only, then the control B's cached read.
+ETAG_B=$(etag "$BASE/tasks/$B/workflow-projection")
+#    THE WRITE - posts a comment to A and nothing else:
+#    curl -s -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+#      -d '{"text":"[ac3-ac4-probe] deliberate single write"}' "$BASE/tasks/$A/comments"
+curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" -H "If-None-Match: $ETAG_B" "$BASE/tasks/$B/workflow-projection"   # -> 304 0
+etag "$BASE/tasks/$B/workflow-projection"                                       # -> unchanged
+```
 
 **The three-reader differential — Run 2 and Run 3, same script:**
 

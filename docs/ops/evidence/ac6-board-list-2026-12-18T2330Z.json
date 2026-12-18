@@ -1,0 +1,35 @@
+{
+ "measuredAt": "2026-12-18T23:30:33.339963+00:00",
+ "reads": [
+  {
+   "label": "board list, board-shaped query",
+   "path": "/tasks?limit=100",
+   "status": 200,
+   "etag": "W/\"tasks-summary-v2-1356-f10f9947294dd3d4-2bfe2fc0ba104119\"",
+   "bytes": 54556,
+   "sha256": "620fa90ea085183f",
+   "repeat_status": 304,
+   "repeat_bytes": 0
+  },
+  {
+   "label": "board list, status filter",
+   "path": "/tasks?limit=100&status=active",
+   "status": 400,
+   "etag": "W/\"4c-KC1PbdpdFvG5EFHgkAOZ4X0h91I\"",
+   "bytes": 76,
+   "sha256": "e4716bfb28551563",
+   "repeat_status": 400,
+   "repeat_bytes": 76
+  },
+  {
+   "label": "queue reader's own query (assignee=Rowan)",
+   "path": "/tasks?limit=100&assignee=Rowan",
+   "status": 200,
+   "etag": "W/\"tasks-summary-v2-1356-f10f9947294dd3d4-b92b67770dc7ffe5\"",
+   "bytes": 54734,
+   "sha256": "f9078967a95ca7d3",
+   "repeat_status": 304,
+   "repeat_bytes": 0
+  }
+ ]
+}

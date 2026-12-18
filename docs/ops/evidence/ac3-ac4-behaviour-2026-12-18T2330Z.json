@@ -1,0 +1,130 @@
+{
+ "measuredAt": "2026-12-18T23:30:20.582493+00:00",
+ "base": "https://tasks-api.sindustries.co.nz/api/v1",
+ "steps": [
+  {
+   "label": "A1 GET projection (fresh)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 9857,
+   "contentLength": "9857",
+   "sha256": "83f1cb2709c1ac8b",
+   "bodyPreview": null
+  },
+  {
+   "label": "A2 GET projection, If-None-Match (unchanged task)",
+   "status": 304,
+   "etag": "W/\"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 0,
+   "contentLength": null,
+   "sha256": null,
+   "bodyPreview": null
+  },
+  {
+   "label": "B1 GET projection (fresh)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 10405,
+   "contentLength": "10405",
+   "sha256": "f056f8deaef15267",
+   "bodyPreview": null
+  },
+  {
+   "label": "B2 GET projection (re-read, no write yet)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 10405,
+   "contentLength": "10405",
+   "sha256": "f056f8deaef15267",
+   "bodyPreview": null
+  },
+  {
+   "label": "W1 POST comment to A (the write)",
+   "status": 201,
+   "etag": "W/\"1de-OZohxUhJFj3q70QjIXLpk51b7V8\"",
+   "bytes": 478,
+   "contentLength": "478",
+   "sha256": "58819a09c5563ebd",
+   "bodyPreview": null
+  },
+  {
+   "label": "B3 GET projection, If-None-Match AFTER write to A",
+   "status": 304,
+   "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 0,
+   "contentLength": null,
+   "sha256": null,
+   "bodyPreview": null
+  },
+  {
+   "label": "B4 GET projection (fresh, after write to A)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 10405,
+   "contentLength": "10405",
+   "sha256": "f056f8deaef15267",
+   "bodyPreview": null
+  },
+  {
+   "label": "A3 GET projection, If-None-Match AFTER write to A (changed task)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-30-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 9857,
+   "contentLength": "9857",
+   "sha256": "83f1cb2709c1ac8b",
+   "bodyPreview": null
+  },
+  {
+   "label": "A4 GET projection (fresh, after write to A)",
+   "status": 200,
+   "etag": "W/\"tasks-projection-v1-30-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "bytes": 9857,
+   "contentLength": "9857",
+   "sha256": "83f1cb2709c1ac8b",
+   "bodyPreview": null
+  }
+ ],
+ "verdicts": {
+  "ac3_clause1_unchanged_read_304_no_body": {
+   "read": "A2 GET projection, If-None-Match (unchanged task)",
+   "status": 304,
+   "bytes": 0,
+   "body_bytes_when_fresh": 9857,
+   "validator_unchanged_between_reads": true
+  },
+  "ac4_write_to_A_did_not_invalidate_B": {
+   "control_task": "3ce7d26e-61cc-450b-ba07-9ddec8c64f47",
+   "control_validator_before_write": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "control_validator_after_write": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "control_validator_unchanged": true,
+   "control_validator_stable_before_write": true,
+   "control_cached_read_after_write_to_A": {
+    "status": 304,
+    "bytes": 0
+   },
+   "write": {
+    "label": "W1 POST comment to A (the write)",
+    "status": 201,
+    "comment_id": "72091815-ced5-4767-8c6f-6f7a4bd8b973"
+   }
+  },
+  "ac3_clause2_changed_task_returns_fresh_content": {
+   "task": "feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c",
+   "validator_before_write": "W/\"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "validator_after_write": "W/\"tasks-projection-v1-30-f10f9947294dd3d4-78c3d40614e7ab92\"",
+   "validator_moved": true,
+   "cached_read_after_write": {
+    "status": 200,
+    "bytes": 9857
+   },
+   "fresh_read_after_write": {
+    "status": 200,
+    "bytes": 9857
+   },
+   "payload_byte_identical_before_and_after": true,
+   "payload_fields_that_changed": [],
+   "why_payload_did_not_move": "the projection exposes only marker-bearing comment facts (latestProgressComment, latestDeliveryComment, hasDeliveryMarker, hasTechDesign), so the probe comment - which carries no marker - is invisible to it; the validator is a durable per-task revision, not a content hash"
+  }
+ },
+ "note": "AC3 and AC4 measured on the production compact projection route at 2026-12-18T23:30:20Z with Rowan's agent credential. Every entry in `steps` is one live HTTP response; the verdicts above are read off those responses, not asserted."
+}
