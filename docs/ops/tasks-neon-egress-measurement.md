@@ -638,7 +638,7 @@ The band's break-even is **2.74 advances/hour** at 8 h/day.
 
 ### 4.7 The two rates are separable per advance — and the first window read with that method (2026-12-19)
 
-> **Corrected by §4.8.** QA pass 233 (2026-12-19) found two defects in this section's *method* — a misnamed bucket that admits agent traffic, and a subtraction in mismatched units — and Quinn's review of PR #1269 (2026-12-19) added a third: the rows term cannot see a `Task` statement whose row the list does not return. The measured figures below are unaffected; four of this section's *claims* do not stand. Read §4.8 with this section, and treat §4.8's corrected method as the one on the record.
+> **Corrected by §4.8.** QA pass 233 (2026-12-19) found two defects in this section's *method* — a misnamed bucket that admits agent traffic, and a subtraction in mismatched units — and Quinn's review of PR #1269 (2026-12-19) added a third: the rows term cannot see a `Task` statement whose row the list does not return. QA pass 234 (2026-12-19) added a fourth: the second refusal condition — no row was written twice — cannot be established from the rows that moved, so the split is establishable only where the rows term is 0 or the advance equals the rows term. The measured figures below are unaffected; **five** of this section's *claims* do not stand. Read §4.8 with this section, and treat §4.8's corrected method as the one on the record.
 
 **What §4.5 said it could not do.** §4.5: *"the window's write rate is dominated by the fleet's own writes, and the record cannot separate fleet writes from board traffic without a window in which the two are separable."* This section records a way to separate them that does **not** depend on finding such a window, and the first window read with it.
 
@@ -699,13 +699,15 @@ jq -r '.data[] | [.updatedAt, .id] | @tsv' /tmp/board.json | sort -r | head -5
 # 4. Repeat 2 and 3 at the window's close. The counter's advance over the window
 #    minus the number of rows whose updatedAt moved inside it is the non-Task
 #    write count (comments, approvals, attention owners, tags, dependencies).
+#    UPPER BOUND ONLY — see §4.8 Defect 4: do not split unless the rows term
+#    is 0 or the advance equals the rows term.
 ```
 
 **What this section does not do.** It does not tick AC6, does not post a verdict, and does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published. It records a method and one window read with it.
 
-### 4.8 Three defects in §4.7's method, and the corrected method (2026-12-19)
+### 4.8 Four defects in §4.7's method, and the corrected method (2026-12-19)
 
-Defects 1 and 2 were found by QA pass 233 (comment `7daf4768-2c54-4b41-9451-d326cb3329f2` on task `feb028e2`, `2026-12-19T18:17:41Z`); Defect 3 was found by Quinn's review of PR #1269 (`2026-12-19T18:50:39Z`). All three are in the **method**, not in the arithmetic. Every claim below was re-verified against `main` at `d1836819c41a4c2ba13a6604297cc9f7dbd50f58` before this section was written.
+Defects 1 and 2 were found by QA pass 233 (comment `7daf4768-2c54-4b41-9451-d326cb3329f2` on task `feb028e2`, `2026-12-19T18:17:41Z`); Defect 3 was found by Quinn's review of PR #1269 (`2026-12-19T18:50:39Z`); Defect 4 was found by QA pass 234 (`2026-12-19T19:15:04Z`), after PR #1269 merged. All four are in the **method**, not in the arithmetic. Every claim below was re-verified against `main` at `d1836819c41a4c2ba13a6604297cc9f7dbd50f58` (Defects 1–3) and at `d71d1eea28384fae5f27abc8f43e183a03c080bd` (Defect 4) before this section was written.
 
 #### Defect 1 — the section separates by *table*, but the two categories it must separate are separated by *cause*, and the scope ruling puts agent traffic out of scope
 
@@ -740,14 +742,28 @@ Found by Quinn's review of PR #1269 (2026-12-19, `CHANGES_REQUESTED`). Like Defe
   3. **§4.7's "7 advances" window has the identical blind spot**, so it is corrected here rather than left standing on an unestablished cause.
 - **The blind spot is closable by measurement.** The list payload already carries `archivedAt` on every row, and `includeArchived=true` returns the archived rows as well, so the third condition is **checkable** with one additional read: read the archived set and confirm that no archived row's `archivedAt` falls inside the window, and confirm the row count is below `limit` (no truncation). The record of that scan is below.
 
+#### Defect 4 — the second refusal condition cannot be established from the data the method collects
+
+Found by QA pass 234 (comment `2026-12-19T19:15:04Z` on task `feb028e2`), after PR #1269 merged. Like Defects 1–3 it is in the **method**, not in the arithmetic: no published figure changes, and both published windows survive intact.
+
+- **The claim that fails.** This section's corrected method states that the split is valid only if, inside the window, *every `Task` statement touched exactly one row*, *no row was written twice*, and *no `Task` statement touched a row the list does not return* — and then says that "the first two conditions are checkable from the rows that moved". That is true of the **first** condition and **false of the second**.
+- **A repeat write is invisible to the rows term.** A row written twice inside the window leaves exactly **one** row in the list response, so the rows term counts it once and the second write leaves no trace in any read the list route supports. It contributes **2** to the counter's advance and **1** to the rows term.
+- **The error runs the way Defect 2 already named, and it is the direction that looks safe.** A repeat write can never drive the subtraction negative — it drives it the **other way**: it files a `Task`-row write as non-`Task` traffic and **undercounts** the `Task`-row term. The reported non-`Task` count is therefore an **upper bound** on the non-`Task` statements, never an estimate of them.
+- **So the method licensed a split on a condition it could not verify.** "No row was written twice" is not checkable from the rows that moved, so the guardrail asserted it instead of establishing it — and the assertion can be false while every published check passes.
+- **The two published windows are unaffected, and the surviving derivation is sound.** In both windows the rows term is **0**, so condition 2 is **vacuous** there: no listed row moved at all, so nothing could have been written twice. With the archival scan's 0 archives inside each window, no `Task` statement touched an unlisted row either; and because a `Task` UPDATE always moves the row's `updatedAt`, no `Task` statement touched a listed row. So the `Task` statement count is **0**, and the whole advance — **7** in window 1, **2** in window 2 — was non-`Task` statements. That is a **derivation, not an assumption**, and it holds.
+- **The general case does not.** The split is establishable only in the two degenerate cases the record already contains: the rows term is **0**, or the advance **equals** the rows term — then the `Task` statement count is bounded below by the rows term and above by the advance, so it equals the rows term, which means no repeat write occurred and the non-`Task` count is 0. For any window whose rows term lies strictly between 0 and the advance, a repeat write is invisible and the split must be **refused** — and the section did not say so.
+- **The observation that makes it live.** Pass 234 read the board at `2026-12-19T19:15Z` and found the newest row write of any kind to be `2026-12-19T18:54:41.943Z`, on task `3ce7d26e`, whose `statusChangedAt` is `2026-12-19T18:54:38.551Z` — the task-lobster's `doing → acceptance` reconciliation. That is the **first `Task`-table row write in four hours**, it is **agent** traffic, and the next window containing it has a rows term of **1** — a window in which the split cannot be made. (§4.7's fourth-read line "the newest row write of any kind is still `2026-12-19T14:47:50.191Z`" was true at its closing read at `18:28:48Z`; the board has since moved, and that movement is the evidence.)
+- **Fix (bounded, no new measurement).** State the split as valid **only** where the rows term is **0** or the advance **equals** the rows term, and **refuse every other window**; or count the non-`Task` statements directly from the detail routes — a comment, an approval, an attention owner and a dependency are one statement each — and compare that count with the **advance** instead of with the rows; or expose the actor and statement dimension, the capability extension this section already names as the only thing that settles the cause. The first is what this section now says.
+
 #### What changes in the published figures, and what does not
 
-The measured numbers stand — body size, row count, counter values, the advance of 7 over 0.8928 h, and the 0 row writes are unaffected, and QA re-measured every one of them on an independent instrument. **Four claims do not stand:**
+The measured numbers stand — body size, row count, counter values, the advance of 7 over 0.8928 h, and the 0 row writes are unaffected, and QA re-measured every one of them on an independent instrument. **Five claims do not stand:**
 
 1. **"non-`Task` writes = the counter's advance minus that count"** — the subtraction is unit-mismatched; the result is not a count of writes.
 2. **"7 advances, 0 board-traffic writes … the fleet-caused rate is 7.84/hour"** and **"100 % of the advances were fleet-caused"** — every advance was a non-`Task`-table **statement**, which is either agent traffic or a board-side tag/dependency edit. The window does not separate them, and §4.7's own caveat says so. "Fleet-caused" is **not established** by this window.
 3. **"it cannot be manufactured"** — it can. An agent edit to any task row manufactures a row write, which is precisely the misclassification in Defect 1.
 4. **"2 non-`Task` statements" (the fourth read) and "every advance was a non-`Task`-table statement"** — these are **not established by the two reads alone** (Defect 3): a `Task` statement on an archived row advances the counter without moving any listed row. The archival scan below closes the blind spot for both published windows and the claim is **recoverable** — but it was not established by the two reads as published.
+5. **"the first two conditions are checkable from the rows that moved"** — the second one is not (Defect 4): a row written twice inside the window leaves exactly one row, so the repeat write is invisible to the rows term, and the reported non-`Task` count is an **upper bound** rather than an estimate. The split is therefore establishable only where the rows term is 0 or the advance equals the rows term.
 
 #### The corrected method
 
@@ -755,9 +771,9 @@ Read the board list twice against the same build, with the **same request parame
 
 - **rows touched** = the number of rows **in the list response** whose `updatedAt` falls inside the window — a count of **rows**, not of writes, and a count of the rows the list returns: **non-archived, within `limit`**.
 - **`Task`-table statements** = not directly observable from the list route. The counter's advance is a statement count across **all** triggered tables.
-- Therefore the two are **not subtractable**. The split is valid only if, inside the window, **every `Task` statement touched exactly one row, no row was written twice, and no `Task` statement touched a row the list does not return.** The first two conditions are checkable from the rows that moved; the third is checkable from the **archival scan** below. **The split must be refused if any of the three fails.**
+- Therefore the two are **not subtractable**. The split is valid only if, inside the window, **every `Task` statement touched exactly one row, no row was written twice, and no `Task` statement touched a row the list does not return.** The **first** condition is checkable from the rows that moved and the **third** from the **archival scan** below; the **second is not checkable from any read the list route supports** (Defect 4), because a row written twice leaves one row and the repeat write leaves no trace. **The split must be refused if any of the three fails — and in the general case it must be refused even when all three hold.** Concretely: **the split is establishable only where the rows term is 0, or where the advance equals the rows term** (then the `Task` statement count is bounded below by the rows term and above by the advance, so it equals the rows term — no repeat write occurred and the non-`Task` count is 0). **Every window whose rows term lies strictly between 0 and the advance must be refused**, because a repeat write is invisible to the rows term and the reported non-`Task` count is an upper bound, not an estimate.
 - The bucket is **`Task`-table row writes**. Attributing those writes to the board rather than to the fleet needs an **actor dimension**, which `TaskChangeEvent` holds and no route exposes — and it must cover **archived** rows to close Defect 3's blind spot at the source. The archive's actor is already written (`kind: 'archived'`, `tasks.ts:1304-1308`).
-- **What the third condition buys.** With the third condition satisfied, a `Task` statement *must* have moved a listed row, so **0 rows moved ⇒ 0 `Task` statements** — and the whole advance is non-`Task` statements. That is a derivation, not an assumption. It still does not separate agent traffic from a board-side tag/dependency edit: both are non-`Task` statements, and only the actor dimension does that.
+- **What the third condition buys.** With the third condition satisfied, a `Task` statement *must* have moved a listed row, so **0 rows moved ⇒ 0 `Task` statements** — and the whole advance is non-`Task` statements. That is a derivation, not an assumption, and it is the **rows-term-0 case** — which is why both published windows survive Defect 4 unchanged. It still does not separate agent traffic from a board-side tag/dependency edit: both are non-`Task` statements, and only the actor dimension does that.
 
 #### The fourth read — request parameters held fixed (2026-12-19T18:28:48Z)
 
@@ -808,7 +824,7 @@ curl -s -H "$AUTH" "$BASE/tasks?limit=400" | jq '.data | length'
 
 #### What this section does not do
 
-It does not tick AC6 or AC7, does not post a verdict, does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published, and does not change §4.7's measured numbers. It corrects §4.7's method, records the fourth read and the archival scan, and leaves the open item open — with the open item now stated correctly: AC6's egress half needs a window whose `Task`-table row writes are attributable to **human board use**, and that attribution needs the actor dimension no route exposes.
+It does not tick AC6 or AC7, does not post a verdict, does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published, and does not change §4.7's measured numbers. It corrects §4.7's method, records the fourth read and the archival scan, adds Defect 4's guardrail correction (which narrows the split to two degenerate cases and leaves both published windows' derivation intact), and leaves the open item open — with the open item now stated correctly: AC6's egress half needs a window whose `Task`-table row writes are attributable to **human board use**, and that attribution needs the actor dimension no route exposes.
 
 ## 5. Task `feb028e2` AC7 — the compact projection's production 24-hour A/B
 
