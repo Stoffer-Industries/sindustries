@@ -348,11 +348,11 @@ every card state and every content length.
 5. Card content is legible at phone widths:
    * The priority badge and every tag stay on **one line**. A tag that does
      not fit truncates with an ellipsis instead of breaking into a vertical
-     strip of single letters, and the tag's full text stays reachable on the
-     badge itself (hover or tap).
+     strip of single letters, and the tag's full text stays reachable from the
+     badge on hover (desktop) or in the task detail view (touch devices).
    * A badge never paints outside its card. Truncation is the worst case,
      never overflow.
-   * Below 260px of card width the card footer is **two rows** — tags
+   * Below 300px of card content width the card footer is **two rows** — tags
      above, then avatars, date and identifier — because the metadata row
      cannot share a row with the tags when the card is that narrow. The
      footer follows the *card's* width rather than the viewport's: a card's
@@ -361,9 +361,10 @@ every card state and every content length.
 6. Card metadata has a fixed hierarchy: avatars, then the date, then the
    identifier. The identifier is the trailing affordance because it is the
    least frequently read item.
-7. Tablet and desktop layouts are unchanged. The phone column sizing and
-   snapping apply only at phone widths; the board card's badge truncation
-   applies to the board card at any width, because a narrow card can arise
+7. Layouts wider than 768px are unchanged. The narrow-layout breakpoint is
+   inclusive, so a 768px-wide tablet or embedded panel gets the same snapped
+   strip as a phone; wider tablet and desktop boards keep the desktop grid.
+   The board card's badge truncation applies at any width, because a narrow card can arise
    on a desktop board too. The backlog (list) view's badge rendering is
    unchanged.
 
@@ -381,6 +382,7 @@ every card state and every content length.
 | Task dependencies UI | `test/e2e/dependency-ui.spec.js` |
 | Markdown checkbox toggle + description wrapping | `apps/tasks/src/components/TaskEditor.test.jsx`, `apps/tasks/src/utils/markdown.test.js` |
 | Task card containment (a card and its content stay inside the board column, collapsed and expanded, at desktop and narrow widths, with long content on every card surface) | `test/e2e/card-overflow.spec.js` |
+| Phone and narrow-panel board layout (snapped status columns, one-line ellipsis labels, footer hierarchy, filters, fixed navigation, and page containment at 320/375/390/430/768/1024px) | `test/e2e/board-mobile-layout.spec.js` |
 | Description hit targets (AC row toggles, modifier-click opens the URL, plain text still edits) | `apps/tasks/src/components/MarkdownContent.test.jsx`, `apps/tasks/src/components/TaskEditor.test.jsx`, `apps/tasks/test/e2e/description-edit-targets.spec.js` |
 | Filter by priority | `test/e2e/priority-filter.spec.js` |
 | Backlog default view — no ownership filter on load; `MY GATES` / `NEEDS MY ATTENTION` apply only when explicitly selected | `apps/tasks/src/App.test.jsx` (`default backlog view`) |

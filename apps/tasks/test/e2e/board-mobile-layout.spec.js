@@ -10,7 +10,8 @@ const LONG_TAGS = [
   'mobile-experience',
   'responsive-layout',
   'task-board-navigation',
-  'acceptance-evidence'
+  'acceptance-evidence',
+  'one-uninterrupted-tag-label-that-cannot-fit-on-a-phone-card'
 ];
 
 function makeTask(status, index) {
@@ -160,16 +161,21 @@ for (const width of ALL_VIEWPORTS) {
         badges: badges.map((badge) => {
           const style = getComputedStyle(badge);
           const rect = badge.getBoundingClientRect();
+          const label = badge.querySelector('.task-card-badge-label');
+          const labelStyle = getComputedStyle(label);
           const range = document.createRange();
-          range.selectNodeContents(badge);
+          range.selectNodeContents(label);
+          const fragmentTops = [...range.getClientRects()].map((fragment) => fragment.top);
           return {
-            lines: range.getClientRects().length,
+            labelLineSpread: Math.max(...fragmentTops) - Math.min(...fragmentTops),
             left: rect.left,
             right: rect.right,
             tagsLeft: tagsRect.left,
             tagsRight: tagsRect.right,
             overflowX: style.overflowX,
-            whiteSpace: style.whiteSpace
+            whiteSpace: style.whiteSpace,
+            labelOverflow: label.scrollWidth - label.clientWidth,
+            labelTextOverflow: labelStyle.textOverflow
           };
         })
       };
@@ -180,11 +186,15 @@ for (const width of ALL_VIEWPORTS) {
     expect(measurement.cardOverflow).toBeLessThanOrEqual(1);
     expect(measurement.trailingSpace).toBeLessThan(40);
     for (const badge of measurement.badges) {
-      expect(badge.lines).toBe(1);
+      expect(badge.labelLineSpread).toBeLessThan(5);
       expect(badge.left).toBeGreaterThanOrEqual(badge.tagsLeft - 1);
       expect(badge.right).toBeLessThanOrEqual(badge.tagsRight + 1);
       expect(badge.overflowX).toBe('hidden');
       expect(badge.whiteSpace).toBe('nowrap');
+      expect(badge.labelTextOverflow).toBe('ellipsis');
+    }
+    if (width !== 768) {
+      expect(measurement.badges.some((badge) => badge.labelOverflow > 1)).toBe(true);
     }
 
     const owners = meta.getByRole('group', { name: /Task ownership/ });
@@ -229,6 +239,11 @@ for (const width of [320, 375, 390, 430]) {
       });
       expect(hit).toBe(true);
     }
+
+    const card = page.getByTestId(`card-${TASK_ID}`);
+    await card.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    const [cardBox, navBox] = await Promise.all([card.boundingBox(), nav.boundingBox()]);
+    expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(navBox.y + 1);
 
     if (width === 375) {
       await page.screenshot({

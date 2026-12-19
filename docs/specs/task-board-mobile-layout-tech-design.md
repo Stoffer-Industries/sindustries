@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 task_id: 3ce7d26e-61cc-450b-ba07-9ddec8c64f47
 product_spec: n/a
 shipped_pr: null
@@ -204,11 +204,16 @@ Two changes, both scoped to the board card:
   container-type: inline-size;
 }
 
-@container task-card (max-width: 260px) {
+@container task-card (max-width: 300px) {
   .task-card-footer {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .task-card-footer-tags {
+    align-self: stretch;
+    width: 100%;
   }
 
   .task-card-footer-meta {
@@ -218,37 +223,40 @@ Two changes, both scoped to the board card:
 }
 ```
 
-   At a 240px column the card's content box is 176px; below a 260px card the footer becomes
-   **two rows** — badges/tags on the first, avatars/date/ID on the second — so the tags row
-   gets the full card width instead of 26px. The threshold 260px is the card's *outer* width
-   at which 176px of content still cannot hold a meta row and a tag row side by side; at the
-   new phone column width (~88vw = 330px at 375px) the card is 330px wide and the footer
-   stays on one row with ~166px for tags. The query therefore engages for **narrow desktop
-   columns and old phone widths**, and disengages for the new phone width — which is the
-   correct behaviour: wide cards do not need the stacked layout.
+   The query measures the `.board-card` content box, not the grid track. At a 375px viewport,
+   the 330px track loses the column and card padding and leaves roughly 266px of card content,
+   so the 300px threshold correctly stacks the footer into **two rows** — badges/tags first,
+   avatars/date/ID second. Stretching the tags row gives it the full content width instead of
+   letting its intrinsic width escape the card. The same rule engages for narrow desktop
+   columns; genuinely wide cards keep the single-row footer.
 
 2. **Badges truncate instead of exploding into letter strips.**
 
 ```css
 .board-card .task-card-footer-tags .si-badge {
+  max-width: 100%;
+  overflow: hidden;
   overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.board-card .task-card-badge-label {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 ```
 
-   `white-space: nowrap` + `text-overflow: ellipsis` + the existing `max-width: 100%` keeps
-   the badge on **one** line and inside its box. `max-width: 100%` (already present at
-   `task.css:81`) is what preserves the card-containment guarantee in `apps/tasks/SPEC.md:44`
-   — a badge can never paint outside the card, and the worst case is a truncated tag rather
-   than a vertical strip of letters. `overflow-wrap: normal` replaces `anywhere` so a word is
-   never broken mid-character in this context; the rule at `task.css:80-83` is *overridden*
-   for board cards only, so the list view keeps its current behaviour until it needs the same
-   treatment.
+   `text-overflow` lives on a real child label because Chromium does not render an ellipsis
+   for the badge's anonymous flex text item. `min-width: 0` lets that child shrink, while the
+   badge's `max-width: 100%` and hidden overflow preserve the card-containment guarantee in
+   `apps/tasks/SPEC.md:44`. `overflow-wrap: normal` replaces `anywhere`, so a word is never
+   broken mid-character. The override remains board-only; the list view is unchanged.
 
-   Tags that do truncate get a `title` attribute (the tag's full text) so the information is
-   still reachable on tap — see §5.2.
+   Tag badges keep `title={tag}` for desktop hover, and the full tag list remains available
+   in the task detail view on touch devices — see §5.2.
 
 3. **Metadata hierarchy (AC3).** The meta row order becomes deliberate:
    **avatars → date → ID button**, with the ID button last because it is the least
@@ -296,18 +304,20 @@ the board's *data* contract, not its layout).
 | AC | Claim | Verification layer | Where |
 |---|---|---|---|
 | **AC1** | Each status column occupies the viewport width or slightly less; consistent gutters; horizontal navigation between columns; snapping into place | **E2E (Playwright)** | `board-mobile-layout.spec.js`: for each phone viewport, assert `column.getBoundingClientRect().width` is within `[0.8, 1.0] × viewport width`; assert the gutter (gap between adjacent columns) is the same for every pair; assert `getComputedStyle(board).scrollSnapType` contains `x`; scroll the board by one column width and assert the settled column's `left` equals the board's `left` within 2px |
-| **AC2** | Titles stay readable; urgency badges/tags never become one-letter-per-line vertical strips; metadata wraps without overlap or clipping | **E2E + unit** | E2E: every badge in a card has `getBoundingClientRect().height ≤ 1.6 × line-height` (a multi-line badge fails) and `scrollWidth ≤ clientWidth + 1`; the title element's `height` is within a bounded multiple of its line-height; the tags row and meta row rectangles do not intersect. Unit: `TaskCardSummary.test.jsx` — the `title` attribute is present for a tag |
+| **AC2** | Titles stay readable; urgency badges/tags never become one-letter-per-line vertical strips; metadata wraps without overlap or clipping | **E2E + unit** | E2E: each badge label's text fragments share one vertical line, the label uses `text-overflow: ellipsis`, an intentionally oversized tag has `scrollWidth > clientWidth`, and every badge stays inside the tags row; the title stays bounded and the tags/meta rectangles do not intersect. Unit: `TaskCardSummary.test.jsx` — the `title` attribute is present for a tag |
 | **AC3** | Cards size to their content without excessive empty vertical space; assignee/avatar, date, identifier have a clear, consistent hierarchy | **E2E** | E2E: a card's height is bounded by (title lines + badges row + meta row + paddings) × 1.3, using the same content in the old and new layout as the comparison; assert the meta order is avatars → date → ID by comparing `boundingBox().x` of the three children |
 | **AC4** | Filters and the fixed bottom nav remain usable and do not obscure card content; no page-level horizontal overflow outside the board | **E2E** | E2E: `document.documentElement.scrollWidth ≤ document.documentElement.clientWidth + 1` at every phone viewport; the filter row's bounding box is within the viewport; the bottom nav's top edge is below the last card's bottom edge (or the last card is scrolled above it) and the nav's buttons are hit-testable (`elementFromPoint` returns the button) |
-| **AC5** | Verified at 320/375/390/430 with long titles and multiple tags; tablet/desktop still usable; before/after mobile screenshots in the PR | **E2E + manual evidence** | The suite runs at 320/375/390/430/768/1024 with a long-title, multi-tag fixture; the **existing** `card-overflow.spec.js` suite is re-run unchanged as the desktop/containment regression; before/after screenshots are captured by the same spec at 375px from two builds (below) and attached to the PR body |
+| **AC5** | Verified at 320/375/390/430 with long titles and multiple tags; tablet/desktop still usable; before/after mobile screenshots in the PR | **E2E + manual evidence** | The suite runs at 320/375/390/430/768/1024 with a long-title, multi-tag fixture; the **existing** `card-overflow.spec.js` suite is re-run unchanged as the desktop/containment regression; before/after screenshots use the same seeded fixture at 375px against two builds (below) and attached to the PR body |
 
 ### 5.1 Before/after screenshots (AC5)
 
-There is no screenshot tooling in `apps/tasks` today. The plan is a script, not a manual
-screenshot, so the evidence is reproducible:
+Before this task there was no screenshot tooling in `apps/tasks`. The evidence uses the
+seeded browser fixture rather than an ad-hoc manual screenshot, so it is reproducible:
 
-- `apps/tasks/test/e2e/board-mobile-layout.spec.js` writes `artifacts/board-mobile-{before,after}-375.png`
-  from the same seeded fixture.
+- `apps/tasks/test/e2e/board-mobile-layout.spec.js` writes
+  `artifacts/board-mobile-after-375.png` from the seeded fixture. The baseline
+  is captured by running that same fixture against `origin/main` and saved as
+  `docs/assets/task-board-mobile-layout/before-375.png`.
 - The **before** build is `origin/main` checked out in a second worktree
   (`/Volumes/WD1/worktrees/rowan/task-3ce7d26e-board-mobile-before`), built and served on a
   second port; the **after** build is this branch. One script, one fixture, two builds —
@@ -339,7 +349,7 @@ suite. This is deliberate: a jsdom layout assertion would be a fake.
 
 | Slice | Files | ACs | Notes |
 |---|---|---|---|
-| **S1** | `apps/tasks/src/styles/task.css` (badge truncation + container query footer) | AC2, AC3 | Pure CSS, no DOM change. Fixes the letter-strip bug at **any** narrow column, including today's 1024px desktop. Landable on its own. |
+| **S1** | `apps/tasks/src/styles/task.css` + `TaskCardSummary.jsx` (real badge label box + truncation + container-query footer) | AC2, AC3 | The child label is required for Chromium to render the ellipsis; scoped to task cards. Fixes the letter-strip bug at **any** narrow column, including today's 1024px desktop. |
 | **S2** | `apps/tasks/src/styles/task.css` (phone column width + snap) | AC1, AC4 | Touches the same file as S1 but different rules. Mergeable independently of S1. |
 | **S3** | `apps/tasks/src/components/TaskCardSummary.jsx` + `TaskCardSummary.test.jsx` | AC2 (title attr), test hooks | Required by S4's assertions. |
 | **S4** | `apps/tasks/test/e2e/board-mobile-layout.spec.js` + `apps/tasks/SPEC.md` | AC1-AC5 | The evidence and the contract. |
@@ -378,14 +388,13 @@ in the same PR as the code.
 6. **Open question for Tom (non-blocking):** on a phone, should the status column order be
    the same as desktop, or should the board open on the column of the task Tom last touched?
    Out of scope here; the change is purely visual.
-7. **Open question for Quinn (blocking for S2 only):** the board's phone layout is a
-   *visual* change, but the board is embedded in Mission Control
-   (`apps/tasks/src/embeddingPolicy.test.js`). Does the embedded Tasks view get the same
-   phone treatment, or does it keep the desktop layout? The change is in `apps/tasks`' own
-   stylesheet and applies to both — that is the correct default, but it should be confirmed
-   rather than assumed.
+7. **Decision approved by Quinn:** the embedded Mission Control Tasks view gets the same
+   narrow-panel treatment. Media queries inside the iframe evaluate against the iframe's
+   CSS-pixel viewport, and Mission Control embeds the app 1:1 at the panel width, so the
+   standalone 375px fixture is a faithful proxy for a 375px embedded panel. A transformed
+   or scaled embed would change that CSS-pixel viewport and is explicitly out of scope.
 8. **Truncation is lossy.** A truncated tag is no longer fully readable on the card. The
-   `title` attribute recovers it on hover/tap, and the full tag list is in the task detail
+   `title` attribute recovers it on desktop hover, and the full tag list is in the task detail
    view. This is the trade for the SPEC.md containment guarantee (`SPEC.md:44`), which is
    not negotiable.
 
