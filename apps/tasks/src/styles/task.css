@@ -82,6 +82,28 @@
   overflow-wrap: anywhere;
 }
 
+/* On a board card a badge stays on ONE line. The badge bounds the flex item;
+   its child label owns text-overflow so Chromium can render the ellipsis
+   instead of hard-clipping an anonymous flex item mid-glyph. The card's
+   containment guarantee (max-width: 100%) still holds, and tag badges expose
+   the full text through title. The list view keeps its current behaviour. */
+.board-card .task-card-footer-tags .si-badge {
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.board-card .task-card-badge-label {
+  display: block;
+  flex: 1 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-card-footer-meta {
   align-items: center;
   display: flex;
@@ -200,6 +222,38 @@
   min-width: 0;
 }
 
+/* A card's width is a function of its column, which is a function of the
+   viewport AND of how many statuses are selected - so the footer rule is a
+   container query on the card, not a viewport media query. */
+.board-card {
+  container-name: task-card;
+  container-type: inline-size;
+}
+
+/* Below 300px of card content width the meta row and the tags row cannot sit
+   side by side: the meta row is flex-shrink: 0, so it takes its width first
+   and starves the tags row down to a few pixels - which is what turned a tag
+   into a vertical letter strip. The query measures the .board-card content
+   box, not the 330px grid track: after column and card padding a 375px
+   viewport leaves roughly 266px here, so the phone layout needs two rows. */
+@container task-card (max-width: 300px) {
+  .task-card-footer {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .task-card-footer-tags {
+    align-self: stretch;
+    width: 100%;
+  }
+
+  .task-card-footer-meta {
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+}
+
 /* Create card */
 .create-card {
   border-color: var(--si-color-bg-canvas);
@@ -249,9 +303,28 @@
 }
 
 @media (max-width: 768px) {
+  /* The board is the single horizontal scroller at phone widths. The wrap is
+     clipped so it can never become a second one: nested scrollers make
+     "what is scrolling?" ambiguous and leak page-level overflow on iOS. */
+  .board-wrap {
+    overflow-x: clip;
+  }
+
+  /* One status column per screen: the track is the viewport width less a
+     gutter, so the next column peeks and the gutter stays consistent. The
+     column count no longer has to be known by CSS to size the tracks. */
   .board {
-    grid-template-columns: repeat(var(--visible-columns, 5), minmax(240px, 1fr));
+    grid-auto-columns: min(88vw, 100%);
+    grid-auto-flow: column;
+    grid-template-columns: none;
     overflow-x: auto;
+    scroll-padding-inline: 0;
+    scroll-snap-type: x mandatory;
+  }
+
+  .board .si-card-container--column {
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
   }
 }
 

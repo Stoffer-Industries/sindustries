@@ -326,6 +326,50 @@ conditional read* (task `f597a4a3`).
 8. A list refresh never strips the fields the open editor needs: the detail
    of every opened task is cached and merged over the summary row.
 
+### 14. Phone board layout: one status column per screen (3ce7d26e)
+At phone widths the Kanban board is a horizontal strip of status columns,
+one column per screen, with a readable card inside it. This is a
+behavioural contract, not an implementation note: it holds for every task,
+every card state and every content length.
+
+1. At phone widths each status column occupies the available viewport width
+   or slightly less, with a consistent gutter between columns and the next
+   column visibly peeking, so the board reads as a sequence of columns
+   rather than a squeezed desktop grid.
+2. Horizontal navigation between columns is snapped: when a swipe finishes,
+   the status column snaps neatly into place, and one swipe advances
+   exactly one column.
+3. The board is the only horizontal scrolling surface at phone widths. The
+   board's wrapper cannot become a second scroller, and the board never
+   causes page-level horizontal overflow: everything outside the board
+   scrolls vertically.
+4. The filter row and the fixed bottom navigation remain usable at phone
+   widths and never obscure card content.
+5. Card content is legible at phone widths:
+   * The priority badge and every tag stay on **one line**. A tag that does
+     not fit truncates with an ellipsis instead of breaking into a vertical
+     strip of single letters, and the tag's full text stays reachable from the
+     badge on hover (desktop) or in the task detail view (touch devices).
+   * A badge never paints outside its card. Truncation is the worst case,
+     never overflow.
+   * Below 300px of card content width the card footer is **two rows** — tags
+     above, then avatars, date and identifier — because the metadata row
+     cannot share a row with the tags when the card is that narrow. The
+     footer follows the *card's* width rather than the viewport's: a card's
+     width depends on its column, on how many statuses are selected and on
+     the viewport, so a viewport rule alone cannot express it.
+6. Card metadata has a fixed hierarchy: avatars, then the date, then the
+   identifier. The identifier is the trailing affordance because it is the
+   least frequently read item.
+7. Layouts wider than 768px are unchanged. The narrow-layout breakpoint is
+   inclusive, so a 768px-wide tablet or embedded panel gets the same snapped
+   strip as a phone; wider tablet and desktop boards keep the desktop grid.
+   The board card's badge truncation applies at any width, because a narrow card can arise
+   on a desktop board too. The backlog (list) view's badge rendering is
+   unchanged.
+
+---
+
 ## E2e coverage
 
 | Flow | Spec file |
@@ -338,6 +382,7 @@ conditional read* (task `f597a4a3`).
 | Task dependencies UI | `test/e2e/dependency-ui.spec.js` |
 | Markdown checkbox toggle + description wrapping | `apps/tasks/src/components/TaskEditor.test.jsx`, `apps/tasks/src/utils/markdown.test.js` |
 | Task card containment (a card and its content stay inside the board column, collapsed and expanded, at desktop and narrow widths, with long content on every card surface) | `test/e2e/card-overflow.spec.js` |
+| Phone and narrow-panel board layout (snapped status columns, one-line ellipsis labels, footer hierarchy, filters, fixed navigation, and page containment at 320/375/390/430/768/1024px) | `test/e2e/board-mobile-layout.spec.js` |
 | Description hit targets (AC row toggles, modifier-click opens the URL, plain text still edits) | `apps/tasks/src/components/MarkdownContent.test.jsx`, `apps/tasks/src/components/TaskEditor.test.jsx`, `apps/tasks/test/e2e/description-edit-targets.spec.js` |
 | Filter by priority | `test/e2e/priority-filter.spec.js` |
 | Backlog default view — no ownership filter on load; `MY GATES` / `NEEDS MY ATTENTION` apply only when explicitly selected | `apps/tasks/src/App.test.jsx` (`default backlog view`) |
