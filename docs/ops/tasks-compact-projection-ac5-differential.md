@@ -24,8 +24,10 @@ of what the trim removed. **The aggregate is a dated reading, not a standing
 number**: the detail side of the ratio carries the comment trail and the
 compact side does not, so the ratio rises as comments land. The same 62-task
 population read live at `2026-12-19T04:07:59Z` is **6.58x** — 2,514,916 B of
-detail against **381,945 B** of projection, the compact side unchanged to the
-byte — so every reading below is stated with its instant.
+detail against **381,945 B** of projection — and again live at
+`2026-12-19T07:59:58Z` at **6.72x** — 2,564,962 B of detail against the same
+**381,945 B** of projection, the compact side unchanged to the byte across both
+reads — so every reading below is stated with its instant.
 
 This is the AC5 differential the tech design names
 (`docs/specs/agent-compact-task-reads-tech-design.md`, slice 2 verification):
@@ -428,9 +430,11 @@ The trim moved the aggregate from 5.0x to 6.27x and lifted exactly **one**
 more task over the bar — `e1fb80f5`, at **10.11x**, which sat at 5.95x before
 the trim. That is the counterfactual Run 2 carried as arithmetic, now
 measured. It is still **not sufficient**: 56 of 62 tasks stay below the bar,
-and the 38 below-bar tasks that carry no prose at all are low for a different
-reason — small detail payloads against the compact route's own floor (ratios
-1.15x–6.54x, median 1.48x). AC2's wording has to change to match what the
+and the **32** below-bar tasks that carry **no `techDesignRef` at all** are low
+for a different reason — small detail payloads against the compact route's own
+floor (ratios 1.15x–6.54x, median **1.28x** at `2026-12-19T07:59:58Z`; the
+range reproduces against the committed artefact, the median does not — it
+measured 1.48x pre-trim). AC2's wording has to change to match what the
 shipped payload does, or the compact route has to shed more than the
 tech-design prose.
 
@@ -456,16 +460,42 @@ pricing is reproducible from the committed script
 `scripts/ac5-note-pricing-measurement.py` and its artefact
 `docs/ops/evidence/ac5-note-pricing-2026-12-19T040759Z.json` (measured
 `2026-12-19T04:07:59Z`, server `1b7b737d`), which carries byte counts only —
-no comment text.
+no comment text. A second pair of artefacts re-measures the same population
+with the same two scripts at `2026-12-19T07:59:58Z` (server `1b7b737d`, 62
+tasks, 0 fetch errors, projection side byte-identical at 381,945 B):
+`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T075958Z.json` and
+`docs/ops/evidence/ac5-note-pricing-2026-12-19T075958Z.json`. The population
+counts and the median corrected above are read from the second artefact's own
+summary fields — `neitherCarrierCount` 28, `belowBarNoFreeTextProseCount` 31,
+`belowBarNoFreeTextProseNotNeitherCarrier` (`1d2143a2`, `37f4d7d2`,
+`95545741`), `belowBarNoProseRatioMedian` 1.28 — not from QA's comment.
 
-**"No prose at all" is 28 of the 56 below-bar tasks payload-wide, not 38.**
-The 38 counts the reference carrier only. Of those 38, ten carry
-approval-note prose, so **28 of the 56** below-bar tasks carry **neither**
-carrier; the other 25 carry 48,649 B of note prose and **five of the six**
-over-bar tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B
-total) — the sixth over-bar task, `e1fb80f5`, carries no note at all. The
-next slice is scoped by the 28, not by the prose: they are low because of the
-compact route's own floor, which the trim does not touch.
+**"No prose at all" needs its population named: 28 or 31, and they are
+different sets.** Both counts are read from the shipped script's own summary
+fields at `2026-12-19T07:59:58Z` — `neitherCarrierCount` **28** and
+`belowBarNoFreeTextProseCount` **31** — and they are not the same population:
+
+- **28 of the 56** below-bar tasks carry **neither** carrier — no
+  `techDesignRef` field and no approval note. The next slice is scoped by this
+  set: they are low because of the compact route's own floor, which the trim
+  does not touch.
+- **31 of the 56** below-bar tasks carry **no free-text prose at all** — the
+  same 28 plus three tasks that keep a **URL-only** reference and no note
+  (`1d2143a2`, `37f4d7d2`, `95545741`), which project a reference but no prose.
+
+The earlier sentence quoted **38** and **ten**. Both were pre-trim readings and
+neither reproduces: with the shipped script at `2026-12-19T07:59:58Z` the
+below-bar set carrying **no `techDesignRef` at all** is **32**, of which **4**
+carry approval-note prose (`0a3661f1`, `1b46d99a`, `eead5089`, `437930ac`) —
+32 − 4 = the same 28. A below-bar no-reference count of 38 was never
+reconcilable with this document's own committed artefact, which records
+`tasksNoRef` **33** across the 62-task population. Payload-wide, the
+no-free-text-prose count is **32** — the 28, plus the three URL-only reference
+carriers, plus the one over-bar task that carries no note.
+
+The other 25 below-bar tasks carry 48,649 B of note prose and **five of the
+six** over-bar tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B
+total) — the sixth over-bar task, `e1fb80f5`, carries no note at all.
 
 ### Script, artefacts and provenance
 
@@ -938,16 +968,20 @@ window, the same clock constraint AC6/AC7's egress half is under.
   #1251 (`1b7b737d`) and reached production on `2026-12-18T19:08:12Z`.
 - **AC2's size bar does not hold as shipped, and the distribution is
   published rather than summarised.** On the trim build, 6 of 62 tasks clear
-  10x and 56 do not; the aggregate is 6.27x. The trim moved the aggregate
+  10x and 56 do not; the aggregate is **6.27x at Run 3's instant
+  (`2026-12-18T19:34:39Z`)**. The trim moved the aggregate
   from 5.0x to 6.27x and lifted exactly **one** task over the bar
   (`e1fb80f5`, 5.95x → 10.11x) — the counterfactual Run 2 carried as
-  arithmetic, now measured. It is still not sufficient: **38 of the 56
-  below-bar tasks carry no `techDesignRef` prose**, and they are low because the
-  compact route's own floor dominates on small detail payloads — payload-wide,
-  with the approval notes counted as prose too, the count of below-bar tasks
-  carrying no prose at all is **28** (see the AC2 section above). AC2's wording
-  has to change to match what the shipped payload does, or the compact route
-  has to shed more than the tech-design prose.
+  arithmetic, now measured. It is still not sufficient: **32 of the 56
+  below-bar tasks carry no `techDesignRef` at all**, and they are low because the
+  compact route's own floor dominates on small detail payloads — and the count
+  depends on the population named: with the approval notes counted as prose
+  too, **28** of the 56 below-bar tasks carry **neither** carrier, while **31**
+  carry **no free-text prose at all** (the 28 plus three URL-only reference
+  carriers — `1d2143a2`, `37f4d7d2`, `95545741`; see the AC2 section above).
+  AC2's wording has to change to match what the
+  shipped payload does, or the compact route has to shed more than the
+  tech-design prose.
 
 **Still outstanding — not closed by this document:**
 
