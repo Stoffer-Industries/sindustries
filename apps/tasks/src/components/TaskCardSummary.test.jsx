@@ -224,7 +224,8 @@ describe('TaskCardSummary — board card footer (3ce7d26e)', () => {
       />
     );
 
-    expect(screen.getByText('production').getAttribute('title')).toBe('production');
+    expect(screen.getByText('production').closest('.si-badge')).toHaveAttribute('title', 'production');
+    expect(screen.getByText('production')).toHaveClass('task-card-badge-label');
   });
 
   it('marks the two footer rows so the layout can be measured, not guessed', () => {

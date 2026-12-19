@@ -82,15 +82,24 @@
   overflow-wrap: anywhere;
 }
 
-/* On a board card a badge stays on ONE line: it truncates with an ellipsis
-   instead of exploding into a vertical strip of single letters. The card's
-   containment guarantee (max-width: 100%) still holds, so the worst case is a
-   truncated tag, and the tag's full text is on the badge's title attribute.
-   The list view keeps its current behaviour until it needs the same
-   treatment. */
+/* On a board card a badge stays on ONE line. The badge bounds the flex item;
+   its child label owns text-overflow so Chromium can render the ellipsis
+   instead of hard-clipping an anonymous flex item mid-glyph. The card's
+   containment guarantee (max-width: 100%) still holds, and tag badges expose
+   the full text through title. The list view keeps its current behaviour. */
 .board-card .task-card-footer-tags .si-badge {
+  max-width: 100%;
   overflow: hidden;
   overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.board-card .task-card-badge-label {
+  display: block;
+  flex: 1 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -221,17 +230,22 @@
   container-type: inline-size;
 }
 
-/* Below 260px of card width the meta row and the tags row cannot sit side by
-   side: the meta row is flex-shrink: 0, so it takes its width first and
-   starves the tags row down to a few pixels - which is what turned a tag into
-   a vertical letter strip. Two rows instead: tags above, avatars/date/ID
-   below. At the new phone column width (~88vw = 330px at 375px) the card is
-   wide enough to keep the single-row footer. */
-@container task-card (max-width: 260px) {
+/* Below 300px of card content width the meta row and the tags row cannot sit
+   side by side: the meta row is flex-shrink: 0, so it takes its width first
+   and starves the tags row down to a few pixels - which is what turned a tag
+   into a vertical letter strip. The query measures the .board-card content
+   box, not the 330px grid track: after column and card padding a 375px
+   viewport leaves roughly 266px here, so the phone layout needs two rows. */
+@container task-card (max-width: 300px) {
   .task-card-footer {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .task-card-footer-tags {
+    align-self: stretch;
+    width: 100%;
   }
 
   .task-card-footer-meta {

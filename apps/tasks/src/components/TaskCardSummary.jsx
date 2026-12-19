@@ -58,14 +58,18 @@ export function TaskCardSummary({ task, hasDraft, onTitleClick, showCopyId = tru
       <div className="task-card-footer">
         <div className="task-card-footer-tags" data-testid="card-footer-tags">
           <Badge variant={priorityVariant(task.priority)} tone="pulse">
-            {task.priority}
+            <span className="task-card-badge-label">{task.priority}</span>
           </Badge>
           {tags.map((tag) => (
             <Badge key={tag} variant="tag" tone="pulse" title={tag}>
-              {tag}
+              <span className="task-card-badge-label">{tag}</span>
             </Badge>
           ))}
-          {hasDraft ? <Badge variant="draft" tone="pulse">Unsaved</Badge> : null}
+          {hasDraft ? (
+            <Badge variant="draft" tone="pulse">
+              <span className="task-card-badge-label">Unsaved</span>
+            </Badge>
+          ) : null}
         </div>
         <div className="task-card-footer-meta" data-testid="card-footer-meta">
           <StackedAvatarGroup task={task} />
