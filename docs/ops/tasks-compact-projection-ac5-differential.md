@@ -617,15 +617,19 @@ The payload **fields** did not move: 9,857 B before and after, byte-identical. T
 is by design, not a miss. The projection exposes only marker-bearing comment facts —
 `latestProgressComment`, `latestDeliveryComment`, `hasDeliveryMarker`,
 `hasTechDesign` — so a comment that carries no marker is invisible to it, which is
-the same property AC1 rests on. The validator is a **durable per-task revision**,
-not a content hash: it moves when the task's write-visible state moves, and the
-read then returns the current projection.
+the same property AC1 rests on. The validator's **revision** component is a
+durable per-task counter: it moves when the task's write-visible state moves, and
+the read then returns the current projection. The validator's *last* component is
+**not** a content hash — it is a shared constant across tasks and revisions, which
+Run 5 measures directly.
 
 The write used for the scoped-invalidation test is a comment on the task under
 measurement — the only write available that is both real and semantically honest.
 The write that would move a payload *field* is a marker-bearing comment, and
 posting a false `[implementer-prs]` or `[feature-task-progress-checklist]` marker
-would have corrupted the very verdict the queue reads.
+would have corrupted the very verdict the queue reads. **Run 5 below uses the
+marker-bearing write the ordinary delivery flow had already made**, so the payload
+is measured moving at byte level without any marker being invented.
 
 ### AC6 (board half) — first datapoint, and the claim is still open
 
@@ -633,6 +637,11 @@ would have corrupted the very verdict the queue reads.
 |---|---|---|---|---|
 | `GET /tasks?limit=100` | `200` | 54,556 | `W/"tasks-summary-v2-1356-…"` | **`304`**, 0 B |
 | `GET /tasks?limit=100&assignee=Rowan` | `200` | 54,734 | `W/"tasks-summary-v2-1356-…"` | **`304`**, 0 B |
+| `GET /tasks?limit=100&status=active` | **`400`** | 76 | `W/"4c-KC1PbdpdFvG5EFHgkAOZ4X0h91I"` | **`400`**, 76 B |
+
+The third read is recorded because it happened: `status=active` is not a filter the
+list route accepts, and it answers `400` on every attempt. It is in the shipped
+artefact, so it is in the table.
 
 The board's list route answers with a list validator and a `304` on a matching one.
 Today's list response size is now on record as the baseline a pre/post comparison
@@ -640,6 +649,132 @@ needs. **This does not close AC6's board half**: "unchanged" needs a *pre-change
 list size, and the 20 %-of-108.8 MB egress bound needs a **closed** window — the
 same clock constraint AC6/AC7's egress half is under. The raw reads ship as
 `docs/ops/evidence/ac6-board-list-2026-12-18T2330Z.json`.
+
+## Run 5 — the marker write, the validator's components, and the board list across the window
+
+**When:** `2026-12-19T00:32:24Z`, with the byte-level re-measurement at
+`2026-12-19T00:03:00Z` · **Build:** post-trim `1b7b737d` (unchanged since Runs 3
+and 4) · **Routes:** `GET /tasks/:id/workflow-projection` and `GET /tasks`, both on
+`https://tasks-api.sindustries.co.nz/api/v1` · **Credential:** Rowan's agent token
+· **Population:** `feb028e2` (the task under measurement) plus seven other live
+tasks · **Writes:** none. The run is read-only.
+
+Run 4 left AC3's second clause **exercised but not byte-distinguishable**: the
+write it used carried no marker, so the payload could not move and the clause was
+not proven at byte level. This run closes that clause with the write the ordinary
+delivery flow had already made, settles what the validator's components are, and
+takes a second AC6 board datapoint. The raw responses ship as
+`docs/ops/evidence/ac3-clause2-marker-write-2026-12-19T0032Z.json`.
+
+**How to read the digests.** Every `sha256` in the Run 5 artefact is the
+**SHA-256 of the raw response body**, recorded in full (64 hex characters), so a
+reader with a saved body can re-derive it:
+
+```bash
+shasum -a 256 saved-body.json        # or: openssl dgst -sha256 saved-body.json
+```
+
+The Run 4 artefact's `sha256` field is the same digest truncated to its first 16
+hex characters. The digest is **not** the validator's last component — see below.
+
+### AC3, second clause — a marker-bearing write changes the bytes, and a stale validator gets the fresh body
+
+| read | revision | status | bytes | body sha256 (first 16) | validator |
+|---|---|---|---|---|---|
+| `2026-12-18T23:30:20Z`, before the marker | 29 | `200` | 9,857 | `83f1cb2709c1ac8b` | `W/"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| the same read, `If-None-Match: <that validator>` | 29 | **`304`** | **0** | — | unchanged |
+| `2026-12-19T00:03:00Z`, after the marker | 32 | `200` | 9,857 | **`f4c0208ea9032709`** | `W/"tasks-projection-v1-32-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| **the same read, `If-None-Match: <the 23:30:20Z validator>`** | 32 | **`200`** | **9,857** | **`f4c0208ea9032709`** | unchanged — **not** a `304` |
+| `2026-12-19T00:32:24Z`, live | 34 | `200` | 9,857 | `f4c0208ea9032709` | `W/"tasks-projection-v1-34-f10f9947294dd3d4-78c3d40614e7ab92"` |
+
+The write that moved it was **the delivery marker the ordinary flow had already
+made**: the `[implementer-prs]` comment `4721f2b7-…` at `2026-12-18T23:34:41Z`,
+carrying PR #1256's URL. It is a marker-bearing write by design. **No marker was
+fabricated, and none was needed** — the honest probe was already in the delivery
+path.
+
+- **Same length, different bytes.** 9,857 B before and after; the SHA-256 of the
+  body moved `83f1cb27…` → `f4c0208e…`. **Length equality says nothing here** —
+  the delivery URL and the marker class have the same shape, so only the digest
+  tells the two bodies apart.
+- **A stale validator gets the fresh body.** A client still holding the
+  `2026-12-18T23:30:20Z` validator received `200` with 9,857 B of fresh content —
+  not `304`, and not the stale body. That is AC3's second clause, at byte level.
+- **The non-marker control moves the revision and leaves the payload alone.** A
+  comment carrying no marker moved the revision 32 → 33 and the payload digest
+  did not move (`f4c0208e…` on both sides). The payload changes **only** when a
+  marker-bearing fact changes; the revision moves on **any** write.
+- **AC4 held across the window.** The control `3ce7d26e` carried the same
+  validator before the marker write and after it (revision `1`, same components),
+  and its cached read still answers `304` with 0 B.
+
+### The validator's last component is a shared constant, not a digest of the body
+
+Eight live tasks, eight different bodies, one identical last component:
+
+| task | revision | bytes | body sha256 (first 16) | validator |
+|---|---|---|---|---|
+| `feb028e2…` | 34 | 9,857 | `f4c0208ea9032709` | `W/"tasks-projection-v1-34-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `3ce7d26e…` | 1 | 10,405 | `f056f8deaef15267` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `e1fb80f5…` | 1 | 11,737 | `a537adb014a11327` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `a40542a6…` | 1 | 16,507 | `2b6a5d6166e6e685` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `bd3fafe0…` | 1 | 4,443 | `b4f26f2dd0a2b392` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `a610bbf9…` | 1 | 13,765 | `89e5de319e3099b4` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `7ef87027…` | 1 | 5,678 | `11a4b903b48881ce` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+| `1d343dca…` | 1 | 8,171 | `7ae019c740895126` | `W/"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92"` |
+
+- The last component is **identical across all eight** — so it is **not
+  task-specific**, and it cannot be a digest of any one task's body.
+- It is also **unchanged when the body changed**: `feb028e2`'s body moved at
+  revision 32 (`83f1cb27…` → `f4c0208e…`) while the last component stayed
+  `78c3d40614e7ab92`, exactly as it was at revision 29.
+- The second component, `f10f9947294dd3d4`, is the **same value on the list
+  route** (`tasks-summary-v2-1360-f10f9947294dd3d4-…`), so it identifies the
+  build, not the task.
+
+**So the projection validator reads as `tasks-projection-v1-<revision>-<build>-<shared
+constant>`, and the revision is the only per-task, per-write content signal.**
+The last component is not a content hash, and it is not "a projection digest"
+either: a digest of the projection would differ between these eight bodies, and
+would have moved when `feb028e2`'s body moved. A reader who re-derives the last
+component from the body with SHA-256 will mismatch — correctly — and should read
+the **revision** as the content signal.
+
+### One observation that does not reproduce
+
+A live read recorded in the review thread of PR #1256 at `2026-12-18T23:53:24Z`
+reported the projection validator's last component as `ef926406831221e6` at
+revision 32. Three independent reads since — `2026-12-19T00:03:00Z` (revision 32),
+`2026-12-19T00:32:24Z` (revision 34), and the seven other tasks above — return
+`78c3d40614e7ab92`. **The value does not reproduce.** Because the component is
+identical across eight tasks with eight different bodies, it cannot be a per-task
+digest, so a content difference does not explain the gap. It is recorded here as
+an unreproduced observation, not as a mechanism, and it does not affect any claim
+in this document.
+
+### The board list — second datapoint, and the claim is still open
+
+| read | `2026-12-18T23:30:33Z` | `2026-12-19T00:32:24Z` | verdict |
+|---|---|---|---|
+| `GET /tasks?limit=100` | `200`, 54,556 B, sha `620fa90ea085183f` | `200`, **54,556 B**, sha **`620fa90ea085183f`** | **byte-identical body** |
+| `GET /tasks?limit=100&assignee=Rowan` | `200`, 54,734 B, sha `f9078967a95ca7d3` | `200`, **54,734 B**, sha **`f9078967a95ca7d3`** | **byte-identical body** |
+
+- The board's list response is **byte-identical across the window**, and the
+  list validator's last component is unchanged for both queries (`2bfe2fc0ba104119`
+  and `b92b67770dc7ffe5`).
+- The **count-like component moved** `1356` → `1360` across the same window
+  while the body stayed byte-identical, so it is **not** a count of the rows
+  returned. It is not asserted to be anything.
+- On the list route the last component **does** vary with the query — `limit=1`
+  answers `5f9f752df23070a5` where `limit=100` answers `2bfe2fc0ba104119` at the
+  same instant — and it is **not** the SHA-256 of the response body either
+  (`limit=1`: body sha `4b8bb04e9e5309a8…`).
+
+**This still does not close AC6's board half.** "Unchanged" is now measured
+across a 29-minute post-change window, but AC6 asks for the board's list
+response and request pattern to be **unchanged by this change** — which needs a
+*pre-change* list size — and the 20 %-of-108.8 MB egress bound needs a **closed**
+window, the same clock constraint AC6/AC7's egress half is under.
 
 ## What this does and does not close
 
@@ -755,12 +890,15 @@ same clock constraint AC6/AC7's egress half is under. The raw reads ship as
   re-derived later. All twelve reads' per-bucket series ship with this
   document as `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`.
 
-- **AC3 and AC4 are measured on the live path** (Run 4 above): an unchanged
-  task's repeat read transfers no body (`304`, 0 B), and a write to one task
-  does not invalidate another task's cached compact read. **AC6 (board
-  half)** now has its first datapoint — today's board list response size and
-  validator behaviour — but the claim still needs a pre-change list size and
-  a closed egress window, so it stays open.
+- **AC3 and AC4 are measured on the live path** (Runs 4 and 5 above): an
+  unchanged task's repeat read transfers no body (`304`, 0 B), and a write to one
+  task does not invalidate another task's cached compact read. **AC3's second
+  clause is now proven at byte level** — a marker-bearing write moved the payload
+  from `83f1cb27…` to `f4c0208e…` at the same length, and a client holding the
+  stale validator got `200` with the fresh body rather than `304`. **AC6 (board
+  half)** now has two datapoints — the board's list response is byte-identical
+  across a 29-minute window — but the claim still needs a pre-change list size
+  and a closed egress window, so it stays open.
 
 **Run 1 (pre-deploy, queue reader only) — what it was worth:**
 
@@ -798,6 +936,50 @@ ETAG_B=$(etag "$BASE/tasks/$B/workflow-projection")
 curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
   -H "$AUTH" -H "If-None-Match: $ETAG_B" "$BASE/tasks/$B/workflow-projection"   # -> 304 0
 etag "$BASE/tasks/$B/workflow-projection"                                       # -> unchanged
+```
+
+**The Run 5 reads — the marker write, the validator's components, the board list:**
+
+```bash
+BASE=https://tasks-api.sindustries.co.nz/api/v1
+AUTH="Authorization: Bearer $ROWAN_TASKS_API_APPROVAL_TOKEN"
+A=feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c
+B=3ce7d26e-61cc-450b-ba07-9ddec8c64f47
+
+# 0. AC3, clause 2: a client holding the OLD validator gets the FRESH body.
+#    (After the delivery marker 4721f2b7 landed at 2026-12-18T23:34:41Z, the
+#    revision moved 29 -> 32 and the payload bytes moved 83f1cb27... -> f4c0208e...
+#    while the length stayed 9,857 B.)
+OLD='W/"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92"'
+curl -s -o /tmp/a.json -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" -H "If-None-Match: $OLD" "$BASE/tasks/$A/workflow-projection"   # -> 200 9857
+shasum -a 256 /tmp/a.json | cut -c1-16                                      # -> f4c0208ea9032709
+
+# 1. AC4: the control's cached read still answers 304 with 0 B.
+ETAG_B=$(curl -sD- -o/dev/null -H "$AUTH" "$BASE/tasks/$B/workflow-projection" | awk '/^etag:/ {print $2}' | tr -d '\r')
+curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" -H "If-None-Match: $ETAG_B" "$BASE/tasks/$B/workflow-projection"   # -> 304 0
+
+# 2. The board list (AC6's board half). The list size is the datapoint.
+curl -s -o /tmp/board.json -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" "$BASE/tasks?limit=100"                                             # -> 200 54556
+shasum -a 256 /tmp/board.json | cut -c1-16                                       # -> 620fa90ea085183f
+#    The count-like component is not the row count: it moves while the body stays
+#    byte-identical, so do not read a task count out of it.
+#    'status=active' is not a filter the list route accepts - it answers 400:
+curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
+  -H "$AUTH" "$BASE/tasks?limit=100&status=active"                               # -> 400 76
+
+# 3. The validator's last component is shared, not a body digest: read a few
+#    tasks and compare their last component with their own body digest.
+for T in feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c 3ce7d26e-61cc-450b-ba07-9ddec8c64f47 \
+         e1fb80f5-01cd-4cd4-9abc-348e5499a02c a40542a6-b868-4224-bb4e-54b7c31a7cc6; do
+  curl -sD /tmp/h.txt -o /tmp/b.json -H "$AUTH" "$BASE/tasks/$T/workflow-projection"
+  printf '%s %s %s\n' "${T:0:8}" \
+    "$(awk '/^etag:/ {print $2}' /tmp/h.txt | tr -d '\r')" \
+    "$(shasum -a 256 /tmp/b.json | cut -c1-16)"
+done
+#    -> every task's last component is 78c3d40614e7ab92 while every body digest differs
 ```
 
 **The three-reader differential — Run 2 and Run 3, same script:**
@@ -873,11 +1055,18 @@ reproduces the *pre-correction* figures, not the published ones.
 
 Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
 post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:29:42Z
-post-trim (build `1b7b737d`); `techDesignRef` measurement — 2026-12-18T18:29:33Z
+post-trim (build `1b7b737d`); Run 4 — 2026-12-18T23:30:20Z (one write to
+`feb028e2`, one control task); Run 5 — 2026-12-19T00:32:24Z (read-only: eight
+projection reads across eight tasks, three board-list reads), with the
+byte-level re-measurement at 2026-12-19T00:03:00Z;
+`techDesignRef` measurement — 2026-12-18T18:29:33Z
 pre-trim and 2026-12-18T19:34:39Z post-trim, on the corrected split (the
 superseded first-line split was measured at `2026-12-18T14:33:33Z`).
 Neon egress band reads — 2026-12-18T21:30Z (six closed 24-hour windows on
 the pre-change build, each read at the 13:00Z and 19:00Z clock slices —
 twelve reads, every one exit 0 / 24 buckets / no dropped tail; per-bucket
 series in `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`).
+Evidence artefacts: `docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json`,
+`docs/ops/evidence/ac6-board-list-2026-12-18T2330Z.json`,
+`docs/ops/evidence/ac3-clause2-marker-write-2026-12-19T0032Z.json`.
 Production Tasks API, read-only.

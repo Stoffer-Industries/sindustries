@@ -1,0 +1,272 @@
+{
+  "measuredAt": "2026-12-19T00:32:24.954717+00:00",
+  "base": "https://tasks-api.sindustries.co.nz/api/v1",
+  "build": "1b7b737d (production deployment 8670880503, live since 2026-12-18T19:08:12Z)",
+  "credential": "Rowan's agent token",
+  "readOnly": true,
+  "digestFunction": "sha256",
+  "digestScope": "the raw response body bytes exactly as sent on the wire; recorded here in full (64 hex characters). The Run 4 artefact's `sha256` field is the same digest truncated to its first 16 hex characters.",
+  "purpose": "Run 5: (1) close AC3's second clause at byte level using the marker-bearing write the ordinary delivery flow had already made, (2) establish what the projection validator's components are, and (3) take a second AC6 board datapoint.",
+  "priorRuns": {
+    "run4": "docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json (measured 2026-12-18T23:30:20Z)",
+    "run4Board": "docs/ops/evidence/ac6-board-list-2026-12-18T2330Z.json (measured 2026-12-18T23:30:33Z)",
+    "clause2Recheck": "measured 2026-12-19T00:03:00Z (task-thread evidence, comment 3ea1c35c on feb028e2)"
+  },
+  "projectionReads": [
+    {
+      "label": "GET /tasks/feb028e2/workflow-projection",
+      "task": "feb028e2",
+      "status": 200,
+      "bytes": 9857,
+      "sha256": "f4c0208ea903270944409d92b33e6cca9befa422e24c90ddaa529ef02f32051f",
+      "etag": "W/\"tasks-projection-v1-34-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "34",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/3ce7d26e/workflow-projection",
+      "task": "3ce7d26e",
+      "status": 200,
+      "bytes": 10405,
+      "sha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/e1fb80f5/workflow-projection",
+      "task": "e1fb80f5",
+      "status": 200,
+      "bytes": 11737,
+      "sha256": "a537adb014a1132764f572bdc02f1a6dc13612fc770bca0d5887296357cc398d",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/a40542a6/workflow-projection",
+      "task": "a40542a6",
+      "status": 200,
+      "bytes": 16507,
+      "sha256": "2b6a5d6166e6e685b6ecf609bfe74ae9619753d27a1c2982a24857f2cf12ec33",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/bd3fafe0/workflow-projection",
+      "task": "bd3fafe0",
+      "status": 200,
+      "bytes": 4443,
+      "sha256": "b4f26f2dd0a2b39246fa97cda547ece98c86780394d41a995ee619d2fbdd8f90",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/a610bbf9/workflow-projection",
+      "task": "a610bbf9",
+      "status": 200,
+      "bytes": 13765,
+      "sha256": "89e5de319e3099b46d8db15e138560abd7dbe181fb1a8e4aa50952d1655ee3ee",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/7ef87027/workflow-projection",
+      "task": "7ef87027",
+      "status": 200,
+      "bytes": 5678,
+      "sha256": "11a4b903b48881ce43cee1ff62c5cd5d93f6500aa315ce06c5592850bfbdae55",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    },
+    {
+      "label": "GET /tasks/1d343dca/workflow-projection",
+      "task": "1d343dca",
+      "status": 200,
+      "bytes": 8171,
+      "sha256": "7ae019c74089512608946f554337664fdcf2e32017a749025f045ed2b543b66d",
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "revision": "1",
+      "component2": "f10f9947294dd3d4",
+      "component3": "78c3d40614e7ab92"
+    }
+  ],
+  "listReads": [
+    {
+      "label": "GET /tasks?limit=100",
+      "query": "limit=100",
+      "status": 200,
+      "bytes": 54556,
+      "sha256": "620fa90ea085183f76ce55f8e34fb00daa6fb31a46f92d43212b3a6686f4854b",
+      "etag": "W/\"tasks-summary-v2-1360-f10f9947294dd3d4-2bfe2fc0ba104119\"",
+      "component2": "1360",
+      "component3": "f10f9947294dd3d4"
+    },
+    {
+      "label": "GET /tasks?limit=1",
+      "query": "limit=1",
+      "status": 200,
+      "bytes": 697,
+      "sha256": "4b8bb04e9e5309a8307eba02dc8cbb4b9b3faacf122d6f4cfd577a5e5adb2b9d",
+      "etag": "W/\"tasks-summary-v2-1360-f10f9947294dd3d4-5f9f752df23070a5\"",
+      "component2": "1360",
+      "component3": "f10f9947294dd3d4"
+    },
+    {
+      "label": "GET /tasks?limit=100&assignee=Rowan",
+      "query": "limit=100&assignee=Rowan",
+      "status": 200,
+      "bytes": 54734,
+      "sha256": "f9078967a95ca7d3171f9ee0b99cfa444c76117a5120d40aa93f0b5eea801317",
+      "etag": "W/\"tasks-summary-v2-1360-f10f9947294dd3d4-b92b67770dc7ffe5\"",
+      "component2": "1360",
+      "component3": "f10f9947294dd3d4"
+    }
+  ],
+  "crossRunComparisons": {
+    "feb028e2_payload_before_and_after_the_marker_write": {
+      "before": {
+        "at": "2026-12-18T23:30:20Z",
+        "revision": 29,
+        "status": 200,
+        "bytes": 9857,
+        "sha256_prefix16": "83f1cb2709c1ac8b",
+        "etag": "W/\"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92\"",
+        "source": "docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json"
+      },
+      "after": {
+        "at": "2026-12-19T00:03:00Z",
+        "revision": 32,
+        "status": 200,
+        "bytes": 9857,
+        "sha256_prefix16": "f4c0208ea9032709",
+        "etag": "W/\"tasks-projection-v1-32-f10f9947294dd3d4-78c3d40614e7ab92\"",
+        "source": "task-thread evidence, comment 3ea1c35c on feb028e2"
+      },
+      "same_length": true,
+      "different_bytes": true,
+      "marker_write": {
+        "comment_id": "4721f2b7-f284-4d9d-a86d-f20252a25990",
+        "createdAt": "2026-12-18T23:34:41.568Z",
+        "marker_class": "[implementer-prs]",
+        "delivery_urls": [
+          "https://github.com/Stoffer-Industries/sindustries/pull/1256"
+        ],
+        "fabricated": false,
+        "note": "the ordinary delivery notice for this task's own PR; no marker was invented"
+      }
+    },
+    "board_list_body_across_the_window": {
+      "at_2026_12_18T23_30_33Z": {
+        "limit=100": {
+          "bytes": 54556,
+          "sha256_prefix16": "620fa90ea085183f",
+          "etag": "W/\"tasks-summary-v2-1356-f10f9947294dd3d4-2bfe2fc0ba104119\""
+        },
+        "limit=100&assignee=Rowan": {
+          "bytes": 54734,
+          "sha256_prefix16": "f9078967a95ca7d3",
+          "etag": "W/\"tasks-summary-v2-1356-f10f9947294dd3d4-b92b67770dc7ffe5\""
+        }
+      },
+      "at_2026_12_19T00_32_24Z": {
+        "limit=100": {
+          "bytes": 54556,
+          "sha256_prefix16": "620fa90ea085183f",
+          "etag": "W/\"tasks-summary-v2-1360-f10f9947294dd3d4-2bfe2fc0ba104119\""
+        },
+        "limit=100&assignee=Rowan": {
+          "bytes": 54734,
+          "sha256_prefix16": "f9078967a95ca7d3",
+          "etag": "W/\"tasks-summary-v2-1360-f10f9947294dd3d4-b92b67770dc7ffe5\""
+        }
+      },
+      "body_byte_identical": true,
+      "last_component_unchanged": true,
+      "count_like_component_moved": "1356 -> 1360 while the body stayed byte-identical"
+    }
+  },
+  "verdicts": {
+    "ac3_clause2_a_stale_validator_gets_the_fresh_body": {
+      "stale_validator": "W/\"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "status": 200,
+      "bytes": 9857,
+      "payload_sha256_prefix16": "f4c0208ea9032709",
+      "not_304": true,
+      "fresh_content": true
+    },
+    "ac3_clause2_the_payload_moves_only_on_a_marker_bearing_write": {
+      "marker_write_moved_revision": "29 -> 32",
+      "marker_write_moved_payload_sha256": "83f1cb2709c1ac8b -> f4c0208ea9032709",
+      "non_marker_write_moved_revision": "32 -> 33",
+      "non_marker_write_moved_payload_sha256": false,
+      "non_marker_write_payload_sha256_before": "f4c0208ea9032709",
+      "non_marker_write_payload_sha256_after": "f4c0208ea9032709"
+    },
+    "ac4_control_task_unchanged_across_the_window": {
+      "control": "3ce7d26e",
+      "revision": 1,
+      "etag": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "cached_read_status": 304,
+      "cached_read_bytes": 0,
+      "payload_sha256_prefix16": "f056f8deaef15267"
+    },
+    "the_validators_last_component_is_not_a_digest_of_the_body": {
+      "distinct_bodies_across_the_eight_projection_reads": 8,
+      "distinct_last_components_across_the_eight_projection_reads": 1,
+      "shared_last_component": "78c3d40614e7ab92",
+      "shared_second_component": "f10f9947294dd3d4",
+      "second_component_is_the_same_value_on_the_list_route": true,
+      "last_component_changed_when_the_body_changed": false,
+      "body_changed_at_revision_32_but_the_last_component_did_not": true,
+      "conclusion": "the projection validator's last component is a shared constant across tasks and revisions; it is neither task-specific nor a digest of the body. The revision component is the only per-task, per-write content signal."
+    },
+    "the_list_validators_last_component_is_not_the_body_digest_either": {
+      "limit=100": {
+        "bytes": 54556,
+        "body_sha256_prefix16": "620fa90ea085183f",
+        "last_component": "2bfe2fc0ba104119"
+      },
+      "limit=1": {
+        "bytes": 697,
+        "body_sha256_prefix16": "4b8bb04e9e5309a8",
+        "last_component": "5f9f752df23070a5"
+      },
+      "limit=100&assignee=Rowan": {
+        "bytes": 54734,
+        "body_sha256_prefix16": "f9078967a95ca7d3",
+        "last_component": "b92b67770dc7ffe5"
+      },
+      "conclusion": "the list route's last component varies with the query and is not the SHA-256 of the response body; it was stable for the same query across a 29-minute window while the count-like component moved."
+    },
+    "ac6_board_half_second_datapoint": {
+      "board_list_body_byte_identical_across_the_window": true,
+      "still_open": "a pre-change list size is still missing, and the 20%-of-108.8 MB egress bound needs a closed egress window"
+    }
+  },
+  "unreproducedObservation": {
+    "reported_at": "2026-12-18T23:53:24Z",
+    "reported_in": "the review thread of PR #1256",
+    "value": "ef926406831221e6",
+    "claimed_position": "the projection validator's last component at revision 32",
+    "reads_since": [
+      "2026-12-19T00:03:00Z (revision 32) -> 78c3d40614e7ab92",
+      "2026-12-19T00:32:24Z (revision 34) -> 78c3d40614e7ab92",
+      "seven other live tasks at 2026-12-19T00:32:24Z -> 78c3d40614e7ab92"
+    ],
+    "reproduces": false,
+    "note": "recorded as an unreproduced observation, not a mechanism. Because the component is identical across eight tasks with eight different bodies, a content difference does not explain the gap."
+  },
+  "note": "Every entry is one live read of the production Tasks API at 2026-12-19T00:32:24Z with Rowan's agent credential; the run is read-only and no marker was fabricated. The byte-level before/after comparison of the marker-bearing write is carried from the Run 4 artefact and the task thread."
+}
