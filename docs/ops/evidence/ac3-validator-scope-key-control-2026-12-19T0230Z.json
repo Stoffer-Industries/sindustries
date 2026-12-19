@@ -20,7 +20,7 @@
       "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
       "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
       "scopeKey": "service|Rowan|",
-      "scopeKeyHash16": "78c3d40614e7ab92"
+      "scopeDigest16": "78c3d40614e7ab92"
     },
     {
       "credential": "the shared service token (TASKS_API_APPROVAL_TOKEN)",
@@ -30,7 +30,7 @@
       "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
       "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-ef926406831221e6\"",
       "scopeKey": "service|Quinn|tech_design",
-      "scopeKeyHash16": "ef926406831221e6"
+      "scopeDigest16": "ef926406831221e6"
     },
     {
       "credential": "QA's agent token (Ash, task comment 03c0a170-705a-41e1-b703-4c302d302439, pass 217)",
@@ -40,7 +40,7 @@
       "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
       "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-635574c6750412ed\"",
       "scopeKey": "service|Ash|qa_agent",
-      "scopeKeyHash16": "635574c6750412ed"
+      "scopeDigest16": "635574c6750412ed"
     }
   ],
   "invariantAcrossReads": {
