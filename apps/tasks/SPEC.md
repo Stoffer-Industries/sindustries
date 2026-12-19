@@ -326,6 +326,49 @@ conditional read* (task `f597a4a3`).
 8. A list refresh never strips the fields the open editor needs: the detail
    of every opened task is cached and merged over the summary row.
 
+### 14. Phone board layout: one status column per screen (3ce7d26e)
+At phone widths the Kanban board is a horizontal strip of status columns,
+one column per screen, with a readable card inside it. This is a
+behavioural contract, not an implementation note: it holds for every task,
+every card state and every content length.
+
+1. At phone widths each status column occupies the available viewport width
+   or slightly less, with a consistent gutter between columns and the next
+   column visibly peeking, so the board reads as a sequence of columns
+   rather than a squeezed desktop grid.
+2. Horizontal navigation between columns is snapped: when a swipe finishes,
+   the status column snaps neatly into place, and one swipe advances
+   exactly one column.
+3. The board is the only horizontal scrolling surface at phone widths. The
+   board's wrapper cannot become a second scroller, and the board never
+   causes page-level horizontal overflow: everything outside the board
+   scrolls vertically.
+4. The filter row and the fixed bottom navigation remain usable at phone
+   widths and never obscure card content.
+5. Card content is legible at phone widths:
+   * The priority badge and every tag stay on **one line**. A tag that does
+     not fit truncates with an ellipsis instead of breaking into a vertical
+     strip of single letters, and the tag's full text stays reachable on the
+     badge itself (hover or tap).
+   * A badge never paints outside its card. Truncation is the worst case,
+     never overflow.
+   * Below 260px of card width the card footer is **two rows** — tags
+     above, then avatars, date and identifier — because the metadata row
+     cannot share a row with the tags when the card is that narrow. The
+     footer follows the *card's* width rather than the viewport's: a card's
+     width depends on its column, on how many statuses are selected and on
+     the viewport, so a viewport rule alone cannot express it.
+6. Card metadata has a fixed hierarchy: avatars, then the date, then the
+   identifier. The identifier is the trailing affordance because it is the
+   least frequently read item.
+7. Tablet and desktop layouts are unchanged. The phone column sizing and
+   snapping apply only at phone widths; the board card's badge truncation
+   applies to the board card at any width, because a narrow card can arise
+   on a desktop board too. The backlog (list) view's badge rendering is
+   unchanged.
+
+---
+
 ## E2e coverage
 
 | Flow | Spec file |
