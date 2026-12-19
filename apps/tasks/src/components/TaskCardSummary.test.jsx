@@ -209,3 +209,60 @@ describe('TaskCardSummary', () => {
     });
   });
 });
+
+describe('TaskCardSummary — board card footer (3ce7d26e)', () => {
+  it('keeps the full tag text reachable when the badge truncates', () => {
+    render(
+      <TaskCardSummary
+        task={{
+          id: 'task-tags',
+          title: 'Tagged task',
+          priority: 'urgent',
+          status: 'doing',
+          tags: ['production', 'egress-measurement']
+        }}
+      />
+    );
+
+    expect(screen.getByText('production').getAttribute('title')).toBe('production');
+  });
+
+  it('marks the two footer rows so the layout can be measured, not guessed', () => {
+    render(
+      <TaskCardSummary
+        task={{
+          id: 'task-hooks',
+          title: 'Hooked task',
+          priority: 'medium',
+          status: 'ready',
+          tags: []
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('card-footer-tags')).not.toBeNull();
+    expect(screen.getByTestId('card-footer-meta')).not.toBeNull();
+  });
+
+  it('orders the meta row avatars, then date, then the ID button', () => {
+    render(
+      <TaskCardSummary
+        task={{
+          id: 'task-order',
+          title: 'Ordered task',
+          priority: 'medium',
+          status: 'ready',
+          assignee: 'Quinn',
+          dueAt: '2026-12-19T00:00:00.000Z',
+          tags: []
+        }}
+      />
+    );
+
+    const children = Array.from(screen.getByTestId('card-footer-meta').children);
+    expect(children.length).toBe(3);
+    expect(children[0].className).toContain('task-owner-stack');
+    expect(children[1].tagName.toLowerCase()).toBe('time');
+    expect(children[2].className).toContain('task-id-copy-btn');
+  });
+});
