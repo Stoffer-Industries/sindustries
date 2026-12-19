@@ -620,8 +620,10 @@ is by design, not a miss. The projection exposes only marker-bearing comment fac
 the same property AC1 rests on. The validator's **revision** component is a
 durable per-task counter: it moves when the task's write-visible state moves, and
 the read then returns the current projection. The validator's *last* component is
-**not** a content hash — it is a shared constant across tasks and revisions, which
-Run 5 measures directly.
+**not** a content hash — it is the hash of the **caller's authorization scope**
+(`projectionScopeKey()` in `services/tasks-api/src/routes/tasks/_etag.ts`), so it
+is constant across tasks **only for one caller**. Run 5's eight-task table
+measured one credential; the three-credential control below measures three.
 
 The write used for the scoped-invalidation test is a comment on the task under
 measurement — the only write available that is both real and semantically honest.
@@ -746,7 +748,7 @@ bodies.
   validator before the marker write and after it (revision `1`, same components),
   and its cached read still answers `304` with 0 B.
 
-### The validator's last component is a shared constant, not a digest of the body
+### The validator's last component is the caller's scope hash, not a digest of the body
 
 Eight live tasks, eight different bodies, one identical last component:
 
@@ -766,29 +768,71 @@ Eight live tasks, eight different bodies, one identical last component:
 - It is also **unchanged when the body changed**: `feb028e2`'s body moved at
   revision 32 (`83f1cb27…` → `f4c0208e…`) while the last component stayed
   `78c3d40614e7ab92`, exactly as it was at revision 29.
+- **Both of those hold because all eight reads used one credential.** The last
+  component is `sha256(scopeKey)[:16]` over the caller's scope key, so one
+  caller gets one value across every task — and a second caller gets a
+  different one. See the three-credential control below.
 - The second component, `f10f9947294dd3d4`, is the **same value on the list
-  route** (`tasks-summary-v2-1360-f10f9947294dd3d4-…`), so it identifies the
-  build, not the task.
+  route** (`tasks-summary-v2-1360-f10f9947294dd3d4-…`) because it is the
+  **required-approvals policy fingerprint** on both routes
+  (`loadRequiredApprovalsConfig().hash` →
+  `canonicalConfigFingerprint(version, source, mappings, owners)`), **not** a
+  build id: a policy change moves it and a rebuild does not.
 
-**So the projection validator reads as `tasks-projection-v1-<revision>-<build>-<shared
-constant>`, and the revision is the only per-task, per-write content signal.**
-The last component is not a content hash, and it is not "a projection digest"
-either: a digest of the projection would differ between these eight bodies, and
-would have moved when `feb028e2`'s body moved. A reader who re-derives the last
-component from the body with SHA-256 will mismatch — correctly — and should read
-the **revision** as the content signal.
+**So the projection validator reads as
+`tasks-projection-v1-<revision>-<policy-hash>-<caller-scope-hash>`, and the
+revision is the only per-task, per-write content signal.** The last component is
+not a content hash, and it is not "a projection digest" either: a digest of the
+projection would differ between these eight bodies, and would have moved when
+`feb028e2`'s body moved. A reader who re-derives the last component from the
+body with SHA-256 will mismatch — correctly — and should read the **revision** as
+the content signal. A reader who re-derives it from **their own** scope key will
+match — also correctly — because that is what it is.
 
-### One observation that does not reproduce
+### The observation that did not reproduce now reproduces — it was a different credential
 
 A live read recorded in the review thread of PR #1256 at `2026-12-18T23:53:24Z`
 reported the projection validator's last component as `ef926406831221e6` at
-revision 32. Three independent reads since — `2026-12-19T00:03:00Z` (revision 32),
-`2026-12-19T00:32:24Z` (revision 34), and the seven other tasks above — return
-`78c3d40614e7ab92`. **The value does not reproduce.** Because the component is
-identical across eight tasks with eight different bodies, it cannot be a per-task
-digest, so a content difference does not explain the gap. It is recorded here as
-an unreproduced observation, not as a mechanism, and it does not affect any claim
-in this document.
+revision 32, while the reads in this document return `78c3d40614e7ab92`. **That
+gap reproduces, and it is not a content difference.** It is a **caller**
+difference: the last component is the hash of the caller's authorization scope,
+so two credentials reading the same task at the same revision get two different
+validators over a byte-identical body.
+
+The control below is one row, three credentials, one task, one revision, one
+policy component — and three different last components over the same body bytes.
+
+| credential | scope key | last component | status | bytes | body sha256 (first 16) |
+|---|---|---|---|---|---|
+| Rowan's agent token | `service\|Rowan\|` | `78c3d40614e7ab92` | `200` | 10,405 | `f056f8deaef15267` |
+| the shared service token | `service\|Quinn\|tech_design` | `ef926406831221e6` | `200` | 10,405 | `f056f8deaef15267` |
+| QA's agent token (QA pass 217) | `service\|Ash\|qa_agent` | `635574c6750412ed` | `200` | 10,405 | `f056f8deaef15267` |
+
+Task `3ce7d26e-61cc-450b-ba07-9ddec8c64f47`, revision `1`, second component
+`f10f9947294dd3d4` on all three reads. The body is **byte-identical** across the
+three; only the last component moves. `ef926406831221e6` is therefore **not** an
+unreproduced observation — it is the shared service token's scope hash, and it
+reproduces exactly.
+
+Each value is derivable from the shipped source with no request at all. The
+route calls `buildProjectionEtag(revisionRow.revision,
+loadRequiredApprovalsConfig().hash, projectionScopeKey(req.user))`, and
+`projectionScopeKey()` returns `service|<actor>|<approvalTypes>` for a service
+principal, so the last component is `sha256(scopeKey)[:16]`:
+
+```console
+$ printf '%s' 'service|Rowan|' | shasum -a 256 | cut -c1-16
+78c3d40614e7ab92
+$ printf '%s' 'service|Quinn|tech_design' | shasum -a 256 | cut -c1-16
+ef926406831221e6
+$ printf '%s' 'service|Ash|qa_agent' | shasum -a 256 | cut -c1-16
+635574c6750412ed
+```
+
+So the "shared constant" this document previously published was a
+**caller-scoped** value that happened to be shared across eight reads made with
+one credential. The evidence is in
+`docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json`.
 
 ### The board list — second datapoint, and the claim is still open
 
@@ -1009,8 +1053,9 @@ shasum -a 256 /tmp/board.json | cut -c1-16                                      
 curl -s -o/dev/null -w '%{http_code} %{size_download}\n' \
   -H "$AUTH" "$BASE/tasks?limit=100&status=active"                               # -> 400 76
 
-# 3. The validator's last component is shared, not a body digest: read a few
-#    tasks and compare their last component with their own body digest.
+# 3. The validator's last component is the CALLER'S scope hash, not a body digest:
+#    read a few tasks with ONE credential and compare their last component with
+#    their own body digest.
 for T in feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c 3ce7d26e-61cc-450b-ba07-9ddec8c64f47 \
          e1fb80f5-01cd-4cd4-9abc-348e5499a02c a40542a6-b868-4224-bb4e-54b7c31a7cc6; do
   curl -sD /tmp/h.txt -o /tmp/b.json -H "$AUTH" "$BASE/tasks/$T/workflow-projection"
@@ -1019,7 +1064,22 @@ for T in feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c 3ce7d26e-61cc-450b-ba07-9ddec8c64f
     "$(shasum -a 256 /tmp/b.json | cut -c1-16)"
 done
 #    -> every task's last component is 78c3d40614e7ab92 while every body digest differs
+#    (one credential -> one scope key -> one last component, on every task)
+
+# 3b. The last component is NOT fleet-wide: read the SAME task with a second
+#     credential. The body is byte-identical; only the last component moves.
+curl -sD /tmp/h2.txt -o /tmp/b2.json -H "Authorization: Bearer $OTHER_TOKEN" \
+  "$BASE/tasks/$B/workflow-projection"
+awk '/^etag:/ {print $2}' /tmp/h2.txt | tr -d '\r'   # -> ...-ef926406831221e6 (not 78c3d40614e7ab92)
+shasum -a 256 /tmp/b2.json | cut -c1-16              # -> f056f8deaef15267 (byte-identical body)
 ```
+
+**The last component is caller-specific.** Every command above runs with
+`$ROWAN_TASKS_API_APPROVAL_TOKEN`, so it publishes Rowan's scope hash
+(`78c3d40614e7ab92`). Run the same commands with your own token and the **last
+component will differ** — it is `sha256(scopeKey)[:16]` over your own principal
+— while the body, the revision and the second component stay the same. That is
+the correct behaviour, not a drift.
 
 **The three-reader differential — Run 2 and Run 3, same script:**
 

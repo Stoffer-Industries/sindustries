@@ -1,0 +1,94 @@
+{
+  "artefact": "ac3-validator-scope-key-control",
+  "task": "feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c",
+  "claimUnderTest": "The projection validator's last component is a shared constant across tasks and revisions.",
+  "verdict": "REFUTED",
+  "measuredAt": "2026-12-19T02:32:11Z",
+  "measuredBy": "Rowan",
+  "deployedBuild": "1b7b737d77369451ef1c85b6cd7da53cca206182",
+  "controlTask": {
+    "id": "3ce7d26e-61cc-450b-ba07-9ddec8c64f47",
+    "revision": 1,
+    "route": "GET /api/v1/tasks/3ce7d26e-61cc-450b-ba07-9ddec8c64f47/workflow-projection"
+  },
+  "reads": [
+    {
+      "credential": "Rowan's agent token (ROWAN_TASKS_API_APPROVAL_TOKEN)",
+      "readAt": "2026-12-19T02:32:11Z",
+      "status": 200,
+      "bytes": 10405,
+      "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
+      "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-78c3d40614e7ab92\"",
+      "scopeKey": "service|Rowan|",
+      "scopeKeyHash16": "78c3d40614e7ab92"
+    },
+    {
+      "credential": "the shared service token (TASKS_API_APPROVAL_TOKEN)",
+      "readAt": "2026-12-19T02:32:12Z",
+      "status": 200,
+      "bytes": 10405,
+      "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
+      "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-ef926406831221e6\"",
+      "scopeKey": "service|Quinn|tech_design",
+      "scopeKeyHash16": "ef926406831221e6"
+    },
+    {
+      "credential": "QA's agent token (Ash, task comment 03c0a170-705a-41e1-b703-4c302d302439, pass 217)",
+      "readAt": "2026-12-19T02:14:29Z",
+      "status": 200,
+      "bytes": 10405,
+      "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
+      "validator": "W/\"tasks-projection-v1-1-f10f9947294dd3d4-635574c6750412ed\"",
+      "scopeKey": "service|Ash|qa_agent",
+      "scopeKeyHash16": "635574c6750412ed"
+    }
+  ],
+  "invariantAcrossReads": {
+    "taskId": "3ce7d26e-61cc-450b-ba07-9ddec8c64f47",
+    "revision": 1,
+    "secondComponent": "f10f9947294dd3d4",
+    "bytes": 10405,
+    "bodySha256": "f056f8deaef15267bfb4ae519404f95ce2247e33235577b018db1f6f3fea8c7f",
+    "movedAcrossReads": "only the last component of the validator"
+  },
+  "mechanism": {
+    "source": "services/tasks-api/src/routes/tasks/_etag.ts",
+    "call": "buildProjectionEtag(revisionRow.revision, loadRequiredApprovalsConfig().hash, projectionScopeKey(req.user))",
+    "callSite": "services/tasks-api/src/routes/tasks.ts",
+    "format": "W/\"tasks-projection-v1-<revision>-<sha256(representationHash)[:16]>-<sha256(scopeKey)[:16]>\"",
+    "component2": {
+      "value": "f10f9947294dd3d4",
+      "is": "the required-approvals POLICY fingerprint — canonicalConfigFingerprint(version, source, mappings, owners) from loadRequiredApprovalsConfig().hash",
+      "isNot": "a build id; a policy change moves it and a rebuild does not",
+      "sameOnListRoute": "tasks-summary-v2-<revision>-f10f9947294dd3d4-<query-hash>"
+    },
+    "component3": {
+      "is": "the CALLER's authorization scope hash — sha256(projectionScopeKey(req.user))[:16]",
+      "scopeKeyShape": "service|<actor>|<sorted approvalTypes> | clerk|<actor>|<clerkUserId> | anonymous",
+      "reproduction": [
+        "printf '%s' 'service|Rowan|' | shasum -a 256 | cut -c1-16 -> 78c3d40614e7ab92",
+        "printf '%s' 'service|Quinn|tech_design' | shasum -a 256 | cut -c1-16 -> ef926406831221e6",
+        "printf '%s' 'service|Ash|qa_agent' | shasum -a 256 | cut -c1-16 -> 635574c6750412ed"
+      ]
+    }
+  },
+  "whyThisMatters": [
+    "The merged document published 'a shared constant' and a heading that read as though the validator is caller-independent. A reader running the document's reproduce commands with their own credential gets a different last component and, if the document says the value is constant, concludes the API drifted.",
+    "The document's own 'observation that does not reproduce' (ef926406831221e6, from the PR #1256 review thread) reproduces exactly, as the shared service token's scope hash. It was never an anomaly.",
+    "None of this touches AC3 clause 2, AC4 or AC5: the revision is still the only per-task, per-write content signal, and the bodies are byte-identical across all three credentials."
+  ],
+  "correctionScope": {
+    "file": "docs/ops/tasks-compact-projection-ac5-differential.md",
+    "corrected": [
+      "the AC3 clause 2 paragraph's 'shared constant across tasks and revisions'",
+      "the heading 'The validator's last component is a shared constant, not a digest of the body'",
+      "the bullet claiming the second component 'identifies the build, not the task'",
+      "the reading 'tasks-projection-v1-<revision>-<build>-<shared constant>'",
+      "the section 'One observation that does not reproduce'",
+      "the reproduce block's step 3 and the added step 3b, plus the caller-specific caveat"
+    ],
+    "notCorrected": [
+      "QA's three wording fixes on the note-text accounting (the '28 of the 56' count, the 'six over-bar tasks' count, and the 15.48 % share) remain OPEN: they rest on QA's note-pricing measurement, which is not in a committed artefact, and this correction does not re-measure it."
+    ]
+  }
+}
