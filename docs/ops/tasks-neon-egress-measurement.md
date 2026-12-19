@@ -638,6 +638,8 @@ The band's break-even is **2.74 advances/hour** at 8 h/day.
 
 ### 4.7 The two rates are separable per advance — and the first window read with that method (2026-12-19)
 
+> **Corrected by §4.8.** QA pass 233 (2026-12-19) found two defects in this section's *method* — a misnamed bucket that admits agent traffic, and a subtraction in mismatched units. The measured figures below are unaffected; three of this section's *claims* do not stand. Read §4.8 with this section, and treat §4.8's corrected method as the one on the record.
+
 **What §4.5 said it could not do.** §4.5: *"the window's write rate is dominated by the fleet's own writes, and the record cannot separate fleet writes from board traffic without a window in which the two are separable."* This section records a way to separate them that does **not** depend on finding such a window, and the first window read with it.
 
 **The method.** The board's own list response carries each task row's `updatedAt`. A `Task`-table write moves it (Prisma's `@updatedAt` — `services/tasks-api/prisma/schema.prisma:39`); a write to any of the other tables the revision counter is triggered on does **not**. The counter is bumped by statement triggers on `Task`, `TaskTag` and `Tag` (`services/tasks-api/prisma/migrations/20261210110000_add_task_list_revision/migration.sql`, `20261211010000_add_tag_list_revision_trigger/migration.sql`) and on `TaskApproval`, `TaskAttentionOwner`, `TaskComment` and `TaskDependency` (`20261214010000_card_projection_revision_triggers/migration.sql`). So over any window:
@@ -700,6 +702,64 @@ jq -r '.data[] | [.updatedAt, .id] | @tsv' /tmp/board.json | sort -r | head -5
 ```
 
 **What this section does not do.** It does not tick AC6, does not post a verdict, and does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published. It records a method and one window read with it.
+
+### 4.8 Two defects in §4.7's method, and the corrected method (2026-12-19)
+
+Found by QA pass 233 (comment `7daf4768-2c54-4b41-9451-d326cb3329f2` on task `feb028e2`, `2026-12-19T18:17:41Z`). Both defects are in the **method**, not in the arithmetic. Every claim below was re-verified against `main` at `d1836819c41a4c2ba13a6604297cc9f7dbd50f58` before this section was written.
+
+#### Defect 1 — the section separates by *table*, but the two categories it must separate are separated by *cause*, and the scope ruling puts agent traffic out of scope
+
+- **The ruling binds the number.** §4 opens with the ruling it answers: Quinn's decision on task `f597a4a3` scopes the measurement to **visible Tasks-board traffic only**, with agent and API tooling traffic — heartbeats, crons, lobster passes — explicitly out of scope. AC6's band is anchored on the number that ruling produced, so the scope binds what AC6's number may count.
+- **§4.7's bucket admits the excluded traffic.** §4.7 defines "board-traffic writes" as the number of rows whose `updatedAt` falls inside the window. Agent traffic writes `Task` rows. A `Task`-row write by the fleet therefore lands in the bucket §4.7 calls board traffic — which the ruling excludes.
+- **The board's own most recent row write is the evidence.** `3ce7d26e`'s row reads `updatedAt 2026-12-19T14:47:50.191Z` while its `statusChangedAt` is still `2026-12-17T20:53:17.471Z`, so it was not a status change. It cannot be a comment, approval, attention-owner or dependency write: those sit on other tables and provably do not move a row — `feb028e2`'s row still reads `2026-12-17T20:52:31.657Z` after four later comments. The only board activity within 300 ms of the write is the delivering agent's own marker comment on that same task (`14:47:50.475Z`, 284 ms later). The API exposes no read of the change events that record the actor, so the attribution can be **bounded** but not **named**.
+- **"It cannot be manufactured" is wrong.** One agent edit to any task row manufactures a row write; if that write falls inside the measured window, §4.7 reads it as board traffic, and the board-traffic rate is then **agent traffic wearing the board's name**. §4.7's caveat records only the inverse misclassification — a tag or dependency edit bumps the counter without moving a row, so it lands in the non-`Task` bucket and is counted as fleet traffic — and the **mirror entry was missing**.
+- **Fix.** Name the bucket for what it measures: **`Task`-table row writes**, not board traffic, until an actor dimension exists. The database already holds one: `TaskChangeEvent` records `taskId`, `kind`, `actor`, `changedAt` (`services/tasks-api/prisma/schema.prisma:295-303`); `recordTaskChange` writes the actor (`services/tasks-api/src/lib/changeCursor.ts:67-77`) and `readAfter` returns it (`changeCursor.ts:145-158`). **No route exposes it for measurement** — the change cursor's reads serve the SSE hub, and the SSE wire payload carries only `taskId`, `kind` and `seq` (`services/tasks-api/src/lib/sseConnection.ts:38-47`), not `actor`. Exposing it is the capability extension, and it is what makes the cause-level split possible.
+
+#### Defect 2 — the two terms of the subtraction are in different units: rows against statements
+
+- **The counter counts statements.** Every revision trigger is statement-level. `services/tasks-api/prisma/migrations/20261210110000_add_task_list_revision/migration.sql` creates them as `AFTER INSERT OR UPDATE OR DELETE ON "Task" FOR EACH STATEMENT`, and its own comment says *"STATEMENT-level triggers call it once per statement, not once per row, so a bulk update costs a single revision write."* The same holds for `TaskTag`/`Tag` (`20261211010000_add_tag_list_revision_trigger/migration.sql`) and for `TaskApproval`, `TaskAttentionOwner`, `TaskDependency` and `TaskComment` (`20261214010000_card_projection_revision_triggers/migration.sql`) — all `FOR EACH STATEMENT`.
+- **The other term counts rows.** §4.7's own definition — "a row written twice still leaves one" — is a count of *rows*, not of writes.
+- **So the subtraction is a statement count minus a row count**, and the row count is always at least the number of `Task` statements. Two consequences:
+  1. A row written by two `Task` statements inside the window contributes **2** to the counter and **1** to the rows term. One `Task` write is filed as non-`Task` traffic, and the `Task`-write term undercounts.
+  2. A single statement touching N rows contributes **1** to the counter and **N** to the rows term, so the subtraction can go **negative**. This is not reachable through the shipped API for the `Task` table today (`git grep updateMany -- services/tasks-api/src` finds nothing at `main`), but the trigger is written for it, and §4.7's claim that "any future window, busy or idle, can be split into its two components with two reads" asserts a generality the arithmetic does not have.
+- **The error is not neutral.** Repeat writes are what a busy board window contains, and the shortfall **overstates** non-`Task` traffic and **understates** `Task`-row writes — both push the reading towards "no board traffic", which is exactly what keeps AC6 open.
+- **One agent action can be several statements.** The task PATCH route replaces a task's tags with a delete and a create (`services/tasks-api/src/routes/tasks.ts:1153-1165`), so one PATCH that also updates the task advances the counter **three** times for one agent action.
+- **Fix.** The decomposition is exact only when every `Task` statement touches exactly one row **and** no row is written twice inside the window. **Assert both in the window and refuse to split if either fails**, or count statements rather than rows.
+
+#### What changes in the published figures, and what does not
+
+The measured numbers stand — body size, row count, counter values, the advance of 7 over 0.8928 h, and the 0 row writes are unaffected, and QA re-measured every one of them on an independent instrument. **Three claims do not stand:**
+
+1. **"non-`Task` writes = the counter's advance minus that count"** — the subtraction is unit-mismatched; the result is not a count of writes.
+2. **"7 advances, 0 board-traffic writes … the fleet-caused rate is 7.84/hour"** and **"100 % of the advances were fleet-caused"** — every advance was a non-`Task`-table **statement**, which is either agent traffic or a board-side tag/dependency edit. The window does not separate them, and §4.7's own caveat says so. "Fleet-caused" is **not established** by this window.
+3. **"it cannot be manufactured"** — it can. An agent edit to any task row manufactures a row write, which is precisely the misclassification in Defect 1.
+
+#### The corrected method
+
+Read the board list twice against the same build, with the **same request parameters** on both sides. Hold `limit` fixed: the validator's query hash hashes it and the response echoes it, so a changed `limit` changes both the ETag and the body bytes **without the board changing**.
+
+- **rows touched** = the number of rows whose `updatedAt` falls inside the window — a count of **rows**, not of writes.
+- **`Task`-table statements** = not directly observable from the list route. The counter's advance is a statement count across **all** triggered tables.
+- Therefore the two are **not subtractable**. The split is valid only if, inside the window, **every `Task` statement touched exactly one row and no row was written twice**. Both conditions are checkable from the rows that moved, and **the split must be refused if either fails.**
+- The bucket is **`Task`-table row writes**. Attributing those writes to the board rather than to the fleet needs an **actor dimension**, which `TaskChangeEvent` holds and no route exposes.
+
+#### The fourth read — request parameters held fixed (2026-12-19T18:28:48Z)
+
+§4.7's read table mixed request parameters: the first two reads used `limit=10000`, the third used `limit=400`, so the byte comparison in that table was a claim about the request as well as the payload. With the parameters fixed at `limit=400` on both sides, the comparison is clean:
+
+| read at | status | body | rows | counter | policy hash | query hash | md5 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `2026-12-19T17:59:05Z` | 200 | 198 272 B | 384 | **1425** | `f10f9947294dd3d4` | `b3f7ffd3422d3da8` | `bc9bfc04…` |
+| `2026-12-19T18:28:48Z` | 200 | 198 272 B | 384 | **1427** | `f10f9947294dd3d4` | `b3f7ffd3422d3da8` | `bc9bfc04…` |
+
+- Both reads: **198 272 B**, 384 rows, **md5 identical**, policy hash unchanged, **query hash unchanged** (the same `limit`), and the counter advanced **1425 → 1427**.
+- Over **0.49528 h**: 2 advances, **0** rows whose `updatedAt` moved → the same shape as §4.7's window: 2 non-`Task` statements, 0 `Task`-table row writes, **4.04 advances/hour**, **0.00 `Task`-row writes/hour**.
+- The newest row write of any kind is still `2026-12-19T14:47:50.191Z`, now **3.68 h** before the closing read.
+- This is the first window in the record in which the request parameters were held fixed **and** the payload was proven byte-identical while the counter advanced — so the separation method is demonstrated with no request confound. It does **not** close AC6: the board is idle, so 0.00/hour is a zero over an **idle** board and not a measurement of the board's monthly egress; the actor dimension is still missing; and by Defect 2 the 2 advances are statements, not writes.
+
+#### What this section does not do
+
+It does not tick AC6 or AC7, does not post a verdict, does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published, and does not change §4.7's measured numbers. It corrects §4.7's method, records the fourth read, and leaves the open item open — with the open item now stated correctly: AC6's egress half needs a window whose `Task`-table row writes are attributable to **human board use**, and that attribution needs the actor dimension no route exposes.
 
 ## 5. Task `feb028e2` AC7 — the compact projection's production 24-hour A/B
 
