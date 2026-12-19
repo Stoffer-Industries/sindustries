@@ -12,23 +12,25 @@ superseded_by:
   shipped_date: 2026-12-18
   rationale: >
     Slice 3(c) of the projection implementation stopped shipping the comment
-    BODY. The response shape in this document (L110-L111, L123, L127) still
-    describes the projection as carrying "text" on latestProgressComment and
-    latestDeliveryComment, with a 16 KB cap and a `truncated` flag. The shipped
-    contract carries facts, not prose: each slot has eight keys (id, author,
-    createdAt, updatedAt, kind, markerClass, deliveryUrls,
-    reportsMissingDelivery) and no body at all - the contract test asserts
-    `text` is undefined. The task comment on f597a4a3 records the same
-    supersession.
+    BODY. The response shape in this document still describes the projection
+    as carrying "text" on latestProgressComment and latestDeliveryComment,
+    with a 16 KB cap and a `truncated` flag - in the "### Response" example
+    (the latestProgressComment / latestDeliveryComment rows), in semantics
+    item 1 ("the server returns the comment *text*"), and in semantics item 5
+    ("No unbounded field"). The shipped contract carries facts, not prose:
+    each slot has eight keys (id, author, createdAt, updatedAt, kind,
+    markerClass, deliveryUrls, reportsMissingDelivery) and no body at all -
+    the contract tests assert `text` is undefined. The task comment on
+    f597a4a3 records the same supersession.
 ---
 
 # Compact workflow projection for automation clients — tech design (slice 2)
 
 > **Superseded by task `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c`** (2026-12-18), slice 3(c) — PR [#1247](https://github.com/Stoffer-Industries/sindustries/pull/1247).
 >
-> The response shape described below is **not** the shipped contract. Slice 3(c) stopped the comment **body** from crossing the wire: `latestProgressComment` and `latestDeliveryComment` now carry eight facts — `id`, `author`, `createdAt`, `updatedAt`, `kind`, `markerClass`, `deliveryUrls`, `reportsMissingDelivery` — and **no `text`** (the contract test asserts `text` is `undefined`). The 16 KB cap and the `truncated` flag described at L127 have no counterpart, because there is no body to truncate.
+> The response shape described below is **not** the shipped contract. Slice 3(c) stopped the comment **body** from crossing the wire: `latestProgressComment` and `latestDeliveryComment` now carry eight facts — `id`, `author`, `createdAt`, `updatedAt`, `kind`, `markerClass`, `deliveryUrls`, `reportsMissingDelivery` — and **no `text`** (the contract tests assert `text` is `undefined`). The 16 KB cap and the `truncated` flag described in semantics item 5 (`No unbounded field`) have no counterpart, because there is no body to truncate.
 >
-> The replacement design is [`docs/specs/agent-compact-task-reads-tech-design.md`](./agent-compact-task-reads-tech-design.md) (shape table at its L426); the live contract is `docs/systems/tasks.md` (derived comment facts).
+> The replacement design is [`docs/specs/agent-compact-task-reads-tech-design.md`](./agent-compact-task-reads-tech-design.md) (the response-shape table under `### GET /tasks/:id/workflow-projection — response shape`, row `latestProgressComment` / `latestDeliveryComment`); the live contract is `docs/systems/tasks.md` (derived comment facts).
 >
 > This doc's body remains below for historical reference; it is no longer the source of truth for the compact projection's comment slots.
 
