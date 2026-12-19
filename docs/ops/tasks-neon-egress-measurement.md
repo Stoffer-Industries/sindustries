@@ -636,6 +636,71 @@ The band's break-even is **2.74 advances/hour** at 8 h/day.
 
 **What this section does not change.** The counter arithmetic is untouched by this finding and stands: **1 254 advances over 131.71 h = 9.5208 per hour, 4.04x** the recorded 2.356/hour, **453.0 MB/month** at 8 visible hours/day, outside AC6's band, with the break-even at 2.74 per hour against the band as currently anchored — all of which are independent of the baseline's byte count. The causal probe stands too: one agent task comment moved the counter by exactly one (1398 → 1399), so the measured rate is an upper bound on a busy week, not a long-run rate. This section does **not** tick AC6, does **not** post a verdict, and does **not** change §4.5's finding that **AC6's egress half is not satisfied by the record as it stands** — it adds a second reason the record is not yet sufficient.
 
+### 4.7 The two rates are separable per advance — and the first window read with that method (2026-12-19)
+
+**What §4.5 said it could not do.** §4.5: *"the window's write rate is dominated by the fleet's own writes, and the record cannot separate fleet writes from board traffic without a window in which the two are separable."* This section records a way to separate them that does **not** depend on finding such a window, and the first window read with it.
+
+**The method.** The board's own list response carries each task row's `updatedAt`. A `Task`-table write moves it (Prisma's `@updatedAt` — `services/tasks-api/prisma/schema.prisma:39`); a write to any of the other tables the revision counter is triggered on does **not**. The counter is bumped by statement triggers on `Task`, `TaskTag` and `Tag` (`services/tasks-api/prisma/migrations/20261210110000_add_task_list_revision/migration.sql`, `20261211010000_add_tag_list_revision_trigger/migration.sql`) and on `TaskApproval`, `TaskAttentionOwner`, `TaskComment` and `TaskDependency` (`20261214010000_card_projection_revision_triggers/migration.sql`). So over any window:
+
+- **board-traffic writes** = the number of rows whose `updatedAt` falls inside the window — any `Task`-table write leaves one, and a row written twice still leaves one, so this is a count of *rows written*, not of writes;
+- **non-`Task` writes** = the counter's advance minus that count.
+
+Both halves come from reads of the same endpoint: the body carries the rows *and* the counter.
+
+**The evidence that a comment does not move the row.** `feb028e2`'s row reads `updatedAt 2026-12-17T20:52:31.657Z` although **four** comments were added to that task after that instant — `13:35:12.079Z`, `14:00:10.279Z` and `15:03:33.035Z` (Rowan) and `15:13:57.687Z` (Ash). `3ce7d26e`'s row reads `updatedAt 2026-12-19T14:47:50.191Z` although Rowan's merge-confirmation comment on that task landed at about `16:05Z` the same day. §4.5's causal probe already measures the other half of the pair: **one agent task comment moves the counter by exactly one** (`1398 → 1399`).
+
+**The first attributable window.** Two reads of the board list against the **same** deployed build (`/health` reports `version 1b7b737d77369451ef1c85b6cd7da53cca206182` at both):
+
+| read at | status | body | rows | counter | build |
+| --- | --- | --- | --- | --- | --- |
+| `2026-12-19T16:35:25Z` | 200 | 198 274 B | 384 | **1417** | `1b7b737d` |
+| `2026-12-19T17:28:59Z` | 200 | 198 274 B | 384 | **1424** | `1b7b737d` |
+
+- **counter advance: 7** over **0.8928 h** → **7.84 advances/hour**;
+- **rows whose `updatedAt` falls inside the window: 0** — the board's most recent row write of any kind is `2026-12-19T14:47:50.191Z`, **2.685 h** before the closing read;
+- **so: 7 advances, 0 board-traffic writes.** Every advance in this window is a non-`Task`-table write — comments, approvals, attention owners, tags or dependencies — which is the agent fleet's own traffic. The board-traffic advance rate over the window is **0.00/hour**; the fleet-caused rate is **7.84/hour**.
+
+**The body did not change.** Both reads return **198 274 B over 384 rows**: the fleet's seven writes cost every open board client a full body re-send and changed nothing in the body. (The list validator's two hash components are **not** a body digest — `_etag.ts:127` builds `W/"<contract>-<revision>-<policy-hash>-<query-hash>"` — so their being unchanged proves the policy hash and the query hash are unchanged. The body is unchanged because no `Task` row changed, which is what the `updatedAt` column says.)
+
+**What this does to AC6.** It does **not** close AC6's egress half, and it says so plainly.
+
+1. The window's board-traffic rate is **0.00/hour**, which projects to **0 MB/month** — *below* the ±20 % band (87.0–130.6 MB on the published figure; 63.9–95.8 MB at the low end of §4.6's bracket). A zero is not a measurement of the board's monthly egress; it is a measurement of an **idle** board. The window is **not** representative of board use, so it cannot be the window AC6 asks for.
+2. What it does establish is that **the two rates are separable per advance, not only per window.** §4.5's blocker — "the record cannot separate fleet writes from board traffic" — is discharged as a *method*: any future window, busy or idle, can be split into its two components with two reads.
+3. It confirms §4.5's own reading of its number. In a window containing seven fleet writes and zero board writes, **100 %** of the advances were fleet-caused. The **453.0 MB/month** figure is confirmed as an artefact of fleet write traffic rather than board traffic, and remains an upper bound rather than the board's egress.
+4. It sharpens what the long-run rate the band is anchored on actually is. The **2.356/hour** figure the band is anchored on was measured over windows that (per QA's pass-228 evidence, §4.6) **provably include fleet `TaskComment` bumps** — so it is a **mixture** rate, and §4.6's bracket (79.8–108.9 MB) is a bracket over **mixture** rates, not over board-traffic rates. The board-traffic-only rate is **not measured at all** yet, and it is the number AC6 asks for.
+
+**The honest open item — unchanged in substance, now with a method.** AC6's egress half needs a **closed window that contains board traffic**: a window in which at least one row's `updatedAt` moves, so that the board-traffic advance rate can be read directly and projected. Such a window is a property of when the board is used; it cannot be manufactured, and an idle window cannot stand in for it. **The method is now in place; the window is not.**
+
+**One caveat on the separation.** A board-side *tag* or *dependency* edit writes `TaskTag` / `TaskDependency` and bumps the counter without moving a `Task` row's `updatedAt`, so such an edit lands in the non-`Task` bucket and is counted here as fleet traffic. No such edit occurred in this window — the board's row writes and the fleet's writes are the only candidates for the seven advances, and no `Task` row moved — but the method would misclassify a tag edit if one occurred.
+
+**Reproduce.**
+
+```bash
+BASE=https://tasks-api.sindustries.co.nz/api/v1
+AUTH="Authorization: Bearer $ROWAN_TASKS_API_APPROVAL_TOKEN"
+
+# 1. Name the build the read is taken against. A read without it is not reproducible.
+curl -s https://tasks-api.sindustries.co.nz/health | jq -r .version
+#    -> 1b7b737d77369451ef1c85b6cd7da53cca206182
+
+# 2. The board list: body size, rows, and the revision counter (component 2 of the validator).
+curl -s -D /tmp/h.txt -o /tmp/board.json -H "$AUTH" "$BASE/tasks?sort=priority&limit=10000"
+awk '/^etag:/ {print $2}' /tmp/h.txt | tr -d '\r'
+#    -> W/"tasks-summary-v2-<revision>-<policy-hash>-<query-hash>"
+wc -c < /tmp/board.json
+
+# 3. The board-traffic half: every row's last write, newest first. The newest
+#    updatedAt is the board's most recent row write; nothing above it means no
+#    Task-table write since.
+jq -r '.data[] | [.updatedAt, .id] | @tsv' /tmp/board.json | sort -r | head -5
+
+# 4. Repeat 2 and 3 at the window's close. The counter's advance over the window
+#    minus the number of rows whose updatedAt moved inside it is the non-Task
+#    write count (comments, approvals, attention owners, tags, dependencies).
+```
+
+**What this section does not do.** It does not tick AC6, does not post a verdict, and does not change §4.5's or §4.6's arithmetic or any byte or rate figure already published. It records a method and one window read with it.
+
 ## 5. Task `feb028e2` AC7 — the compact projection's production 24-hour A/B
 
 **This section is task `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c`'s AC7 record.** AC7 asks for "a closed 24-hour UTC window read from the same Neon route/metric/length, per-bucket series retained, compared against the baseline band (−25.6 % / +29.5 %) and against the 10 GB/month ceiling, with the method recorded". The **method** is §3's; the **window** is this task's own, for two reasons that are facts rather than choices:
