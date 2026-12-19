@@ -289,12 +289,24 @@
     "the_validators_last_component_is_not_a_digest_of_the_body": {
       "distinct_bodies_across_the_eight_projection_reads": 8,
       "distinct_last_components_across_the_eight_projection_reads": 1,
-      "shared_last_component": "78c3d40614e7ab92",
-      "shared_second_component": "f10f9947294dd3d4",
+      "last_component": "78c3d40614e7ab92",
+      "second_component": "f10f9947294dd3d4",
       "second_component_is_the_same_value_on_the_list_route": true,
       "last_component_changed_when_the_body_changed": false,
       "body_changed_at_revision_32_but_the_last_component_did_not": true,
-      "conclusion": "the projection validator's last component is a shared constant across tasks and revisions; it is neither task-specific nor a digest of the body. The revision component is the only per-task, per-write content signal."
+      "conclusion": "SUPERSEDED. The projection validator's last component is the CALLER's authorization-scope digest - sha256(projectionScopeKey(req.user))[:16] - so it is constant across tasks and revisions for ONE caller only; it is neither task-specific nor a digest of the body. The revision component is the only per-task, per-write content signal.",
+      "supersession": {
+        "status": "superseded",
+        "superseded_at": "2026-12-19T03:02:37Z",
+        "superseded_by": "docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json",
+        "reason": "All eight projection reads above used ONE credential (Rowan's agent token), so the last component was constant across those eight tasks for that caller only. A three-credential control on ONE task, ONE revision and ONE policy component returns a byte-identical body (10405 B, sha256 f056f8deaef15267...) under three DIFFERENT last components: 78c3d40614e7ab92 (scope service|Rowan|), ef926406831221e6 (scope service|Quinn|tech_design), 635574c6750412ed (scope service|Ash|qa_agent). The measured values in this artefact are unchanged; the interpretation of the last component was wrong.",
+        "measurements_unchanged": true,
+        "renamed_fields": {
+          "shared_last_component": "last_component",
+          "shared_second_component": "second_component"
+        },
+        "rename_reason": "the 'shared_' prefix asserted the refuted claim. The values are byte-identical to the original fields; only the field names changed. The original names are recorded here so the pre-correction naming stays discoverable."
+      }
     },
     "the_list_validators_last_component_is_not_the_body_digest_either": {
       "limit=100": {
@@ -330,7 +342,19 @@
       "seven other live tasks at 2026-12-19T00:32:24Z -> 78c3d40614e7ab92"
     ],
     "reproduces": false,
-    "note": "recorded as an unreproduced observation, not a mechanism. Because the component is identical across eight tasks with eight different bodies, a content difference does not explain the gap."
+    "note": "recorded as an unreproduced observation, not a mechanism. Because the component is identical across eight tasks with eight different bodies, a content difference does not explain the gap.",
+    "supersession": {
+      "status": "resolved",
+      "resolved_at": "2026-12-19T03:02:37Z",
+      "resolved_by": "docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json",
+      "reproduces": true,
+      "resolution": "The value DOES reproduce: ef926406831221e6 is sha256('service|Quinn|tech_design')[:16] - the shared service token's scope hash. The reads recorded above were made with Rowan's agent token, so they returned Rowan's own scope hash 78c3d40614e7ab92 = sha256('service|Rowan|')[:16]. The gap is a CREDENTIAL difference, not a content difference, so the original inference - that a content difference cannot explain it - was itself wrong.",
+      "offline_reproduction": [
+        "printf '%s' 'service|Rowan|' | shasum -a 256 | cut -c1-16 -> 78c3d40614e7ab92",
+        "printf '%s' 'service|Quinn|tech_design' | shasum -a 256 | cut -c1-16 -> ef926406831221e6",
+        "printf '%s' 'service|Ash|qa_agent' | shasum -a 256 | cut -c1-16 -> 635574c6750412ed"
+      ]
+    }
   },
   "note": "Every entry is one live read of the production Tasks API at 2026-12-19T00:32:24Z with Rowan's agent credential; the run is read-only and no marker was fabricated. The byte-level before/after comparison of the marker-bearing write is carried from the Run 4 artefact and the task thread."
 }

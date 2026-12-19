@@ -668,6 +668,17 @@ delivery flow had already made, settles what the validator's components are, and
 takes a second AC6 board datapoint. The raw responses ship as
 `docs/ops/evidence/ac3-clause2-marker-write-2026-12-19T0032Z.json`.
 
+> **Superseded in part.** In that artefact the measurements stand, but two
+> interpretations do not: the verdict
+> `the_validators_last_component_is_not_a_digest_of_the_body` (whose conclusion
+> called the last component "a shared constant across tasks and revisions", and
+> whose field names carried that `shared_` prefix) and the
+> `unreproducedObservation` block. Both are **superseded by
+> `docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json`**,
+> which measures one task under three credentials and shows the last component
+> is the caller's authorization-scope digest. Both artefacts are edited in place
+> to carry that supersession; no measured value was changed.
+
 **How to read the digests.** Every `sha256` in the Run 5 artefact is the
 **SHA-256 of the raw response body**, recorded in full (64 hex characters), so a
 reader with a saved body can re-derive it:
@@ -1167,5 +1178,10 @@ twelve reads, every one exit 0 / 24 buckets / no dropped tail; per-bucket
 series in `docs/ops/evidence/neon-egress-band-2026-12-18T2130Z.json`).
 Evidence artefacts: `docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json`,
 `docs/ops/evidence/ac6-board-list-2026-12-18T2330Z.json`,
-`docs/ops/evidence/ac3-clause2-marker-write-2026-12-19T0032Z.json`.
+`docs/ops/evidence/ac3-clause2-marker-write-2026-12-19T0032Z.json`
+(**partly superseded** - see
+`docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json`, which
+supersedes that artefact's last-component verdict and its
+`unreproducedObservation` block), and
+`docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z.json`.
 Production Tasks API, read-only.
