@@ -153,6 +153,40 @@ id = "generic-api-key"
 # a commit-scoped exception can never match both the pull-request commit and
 # its merge-group copy. A different value in either file, and any value in
 # any other file, is still scanned.
+  # PR #1258's control artefact publishes three authorization-scope digests
+  # as JSON fields. The first read's field was named `scopeKeyHash16`, and the
+  # `generic-api-key` rule matches a keyword-bearing field name together with
+  # a high-entropy value, so it was the field NAME that tripped the rule. The
+  # value is a truncated SHA-256 of an authorization-scope descriptor, not a
+  # credential, and the same literal already ships on main under a field that
+  # carries no keyword.
+  #
+  # The field was renamed in the follow-up commit, so the tracked tree no
+  # longer carries a keyword-bearing name at all. The change scope still reads
+  # the ORIGINAL commit in the pull-request range, and gitleaks `git` mode
+  # re-scans every commit in that range, so a fix-forward commit cannot clear
+  # it - the same trap the stripe-access-token entry below records. An
+  # explicit exception is required.
+  #
+  # The exception is scoped to the VALUE rather than to a commit, because the
+  # merge queue rebases the pull request and rewrites commit SHAs before
+  # scanning, so a commit-scoped exception could never match both the
+  # pull-request commit and its merge-group copy. It is also the narrower of
+  # the two: it names the one exact literal that trips the rule instead of
+  # suppressing a whole file at a whole commit.
+  #
+  # Under `condition = "AND"` the finding must match BOTH the exact path AND
+  # the exact anchored value, so a different value in this file - and any value
+  # in any other file - is still scanned.
+  [[rules.allowlists]]
+  description = "False positive: the authorization-scope digest published as a field of the projection validator's control artefact. The rule matched the field's keyword-bearing name together with a high-entropy value; the value is a truncated SHA-256 of an authorization-scope descriptor, not a credential, and the field has since been renamed so the tracked tree carries no keyword-bearing name. The exact rule, path and anchored value are allowlisted together, so a different value in this file - and any value in any other file - is still scanned."
+  condition = "AND"
+  regexTarget = "secret"
+  regexes = [
+    '''^78c3d40614e7ab92$''',
+  ]
+  paths = ['''docs/ops/evidence/ac3-validator-scope-key-control-2026-12-19T0230Z\.json$''']
+
 [[rules]]
 id = "stripe-access-token"
 
