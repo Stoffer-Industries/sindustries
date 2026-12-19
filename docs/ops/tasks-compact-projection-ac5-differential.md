@@ -17,9 +17,15 @@ longer carries tech-design comment prose — the trim shipped in PR #1251
 (`1b7b737d`) reached production on `2026-12-18T19:08:12Z`, and a live
 measurement of the same population finds **0 B** of comment prose in the
 compact payload. **AC2's reading is still negative**: 6 of 62 tasks clear the
-10x size bar and the aggregate is 6.27x. Both readings are measured below,
+10x size bar and the aggregate is **6.27x at Run 3's instant
+(`2026-12-18T19:34:39Z`)**. Both readings are measured below,
 with the population; the pre-trim measurement is retained as the dated record
-of what the trim removed.
+of what the trim removed. **The aggregate is a dated reading, not a standing
+number**: the detail side of the ratio carries the comment trail and the
+compact side does not, so the ratio rises as comments land. The same 62-task
+population read live at `2026-12-19T04:07:59Z` is **6.58x** — 2,514,916 B of
+detail against **381,945 B** of projection, the compact side unchanged to the
+byte — so every reading below is stated with its instant.
 
 This is the AC5 differential the tech design names
 (`docs/specs/agent-compact-task-reads-tech-design.md`, slice 2 verification):
@@ -122,7 +128,9 @@ defaulted value, not an empty field.
 There is a **third** comment-derived field, and it is not prose-free:
 `techDesignRef`. Its value is the tech-design **URL followed by the body of
 the `[tech-design]` comment** — not the design document, the comment. Measured
-over the whole 61-task set on production at `2026-12-18T18:29:33Z`:
+over the whole 61-task set on production — the detail bytes are Run 2's, at
+`2026-12-18T13:29:40Z` (post-deploy on the pre-trim build `74867519`), and
+the `techDesignRef` split was measured live at `2026-12-18T18:29:33Z`:
 
 | measure | value |
 |---|---|
@@ -208,8 +216,10 @@ record of the pre-trim payload the trim removed.
 | tasks below the 10x bar | **56 of 61** |
 | smallest ratio (`dd239173`, a near-empty 7 kB task) | 7,163 B → 6,206 B (1.15x) |
 
-The 12 busiest tasks, sorted by detail bytes, with the `techDesignRef` split
-measured live at `2026-12-18T18:29:33Z`:
+The 12 busiest tasks, sorted by detail bytes — **the detail-bytes column is
+Run 2's, at `2026-12-18T13:29:40Z`** (post-deploy on the pre-trim build
+`74867519`) — with the `techDesignRef` split measured live at
+`2026-12-18T18:29:33Z`:
 
 | task | detail B | projection B | ratio | `techDesignRef` (url + prose) | prose share | ratio if the field were URL-only |
 |---|---|---|---|---|---|---|
@@ -239,10 +249,18 @@ projects `null` for it and drops the whole 444 B field, taking that task to
 
 **AC2's bar is not met by production as shipped.** AC2 reads "for the busiest
 tasks on the production board, the compact task response is at least 10x
-smaller than the full task detail". The 4th busiest task (`e1fb80f5`) is at
+smaller than the full task detail". **At Run 2's instant
+(`2026-12-18T13:29:40Z`)** the 4th busiest task (`e1fb80f5`) is at
 **5.9x** and is busier than `feb028e2` (11.2x), which does clear the bar — so
 "the busiest tasks" cannot mean "the tasks that clear the bar". Over the whole
 set, 5 of 61 tasks clear 10x and 56 do not; the aggregate is 5.0x.
+**The ranking moves with the board.** The detail side of the ratio carries the
+comment trail and the compact side does not, so a task's rank and ratio change
+as comments land: the same 62-task population read live at
+`2026-12-19T04:07:59Z` ranks `7f3ba2e1` first (579,313 B, 94.74x),
+`feb028e2` second (286,678 B, 29.08x), `536e04fc` third (248,298 B, 27.86x),
+`5279b310` fourth (139,264 B, 16.74x) and `e1fb80f5` fifth (118,657 B,
+10.11x). Read the ranking and the table above as dated readings.
 
 This is a **regression the structured facts introduced**, and Run 1's own
 table shows it: `e1fb80f5` was 20.3x pre-deploy and is 5.9x now; `0d017d05`
@@ -407,17 +425,29 @@ measurement script does not price it. Measured by QA over the same 62-task
 population (comment `183279a3`, pass 211; corrected in comment `5f6f7f0e`,
 pass 212), the notes are **59,120 B across 30 of 62 tasks** — **15.48 %** of
 the compact bytes — and replacing every non-null note with `null` in the raw
-projection bytes gives **322,661 B**, aggregate **7.45x**, with **7 of 62** at
+projection bytes gives **322,661 B**, aggregate **7.43x** by the document's own
+Run 3 detail total (2,396,365 B / 322,661 B — the 7.45x quoted here previously
+did not reconcile with it) and **7.79x** on the live read at
+`2026-12-19T04:07:59Z` (2,514,916 B / 322,661 B), with **7 of 62** at
 or above the bar (one added, none dropped: `bd3fafe0` moves 9.35x → 13.16x on
 one 1,285 B note). Shedding the notes is therefore the second lever, not the
 whole one, and an AC2 byte budget that prices the reference field alone
-leaves 15.48 % of the compact bytes unpriced.
+leaves **15.52 %** of the compact bytes unpriced — **59,284 B**, the note text
+plus the JSON quoting and escaping around it. The **15.48 %** above names a
+different quantity: the note **text** alone, 59,120 B, without the quoting.
+Nulling a note removes both, which is why the two shares differ. The note
+pricing is reproducible from the committed script
+`scripts/ac5-note-pricing-measurement.py` and its artefact
+`docs/ops/evidence/ac5-note-pricing-2026-12-19T040759Z.json` (measured
+`2026-12-19T04:07:59Z`, server `1b7b737d`), which carries byte counts only —
+no comment text.
 
 **"No prose at all" is 28 of the 56 below-bar tasks payload-wide, not 38.**
 The 38 counts the reference carrier only. Of those 38, ten carry
 approval-note prose, so **28 of the 56** below-bar tasks carry **neither**
-carrier; the other 25 carry 48,649 B of note prose and the six over-bar
-tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B total). The
+carrier; the other 25 carry 48,649 B of note prose and **five of the six**
+over-bar tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B
+total) — the sixth over-bar task, `e1fb80f5`, carries no note at all. The
 next slice is scoped by the 28, not by the prose: they are low because of the
 compact route's own floor, which the trim does not touch.
 
