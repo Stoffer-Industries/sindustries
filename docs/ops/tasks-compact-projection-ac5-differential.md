@@ -693,16 +693,54 @@ carrying PR #1256's URL. It is a marker-bearing write by design. **No marker was
 fabricated, and none was needed** — the honest probe was already in the delivery
 path.
 
+**The revision ladder — one write, one step.** The revision is a durable
+per-task counter (`TaskProjectionRevision`), so it advances once per write. Over
+the measured window the writes on `feb028e2` were:
+
+| write | at | marker? | revision after |
+|---|---|---|---|
+| `72091815` — the Run 4 probe | `2026-12-18T23:30:21.210Z` | no | 29 → **30** |
+| `021d4b8d` — the AC3/AC4 measurement note | `2026-12-18T23:33:02.173Z` | no | 30 → **31** |
+| `4721f2b7` — the delivery marker | `2026-12-18T23:34:41.568Z` | **yes** | 31 → **32** |
+| `c99b7943` — the non-marker control | `2026-12-19T00:03:41.433Z` | no | 32 → **33** |
+| `3ea1c35c` — the timestamp correction | `2026-12-19T00:04:46.368Z` | no | 33 → **34** |
+
+So the marker write moved the revision **31 → 32** — one step, like every other
+write. The **29 → 32** span in the table above is the *window* between the two
+reads that bracket the marker, and it covers **three writes**, not one. Every
+step is derivable from the artefacts already shipped: the Run 4 artefact's `A3`/`A4`
+reads are at revision 30 with the payload digest still `83f1cb2709c1ac8b`, and
+the `2026-12-19T00:03:00Z` read answers revision 32 with the marker as the last
+write before it.
+
+**Why `021d4b8d` is not a marker-bearing write, even though its prose quotes
+`[implementer-prs]`.** The marker class is a **prefix** match on the trimmed
+comment body: `loadWorkflowFacts` selects the delivery comment with
+`starts_with(btrim(body), '[implementer-prs]' | '[rowan-prs]')`
+(`services/tasks-api/src/routes/tasks/_workflowProjection.ts`). `021d4b8d`
+mentions the token inside a sentence — it does not start with it — so it is an
+ordinary comment: it moves the revision and leaves the payload alone. A marker
+quoted in prose is not a marker.
+
+**Why the payload's byte length never moves.** The projection comment carries
+facts, not prose — `projectionComment()` emits no `text` key — so swapping the
+delivery comment changes the payload's bytes while its length stays constant at
+9,857 B. Length equality says nothing here; only the digest separates two
+bodies.
+
 - **Same length, different bytes.** 9,857 B before and after; the SHA-256 of the
   body moved `83f1cb27…` → `f4c0208e…`. **Length equality says nothing here** —
-  the delivery URL and the marker class have the same shape, so only the digest
-  tells the two bodies apart.
+  the projection comment carries facts, not prose, so swapping the delivery
+  comment changes the bytes and not the length; only the digest tells the two
+  bodies apart.
 - **A stale validator gets the fresh body.** A client still holding the
   `2026-12-18T23:30:20Z` validator received `200` with 9,857 B of fresh content —
   not `304`, and not the stale body. That is AC3's second clause, at byte level.
 - **The non-marker control moves the revision and leaves the payload alone.** A
   comment carrying no marker moved the revision 32 → 33 and the payload digest
-  did not move (`f4c0208e…` on both sides). The payload changes **only** when a
+  did not move (`f4c0208e…` on both sides). That write is `c99b7943` at
+  `2026-12-19T00:03:41Z`; the next write, `3ea1c35c`, took the revision to 34
+  with the digest still `f4c0208e…`. The payload changes **only** when a
   marker-bearing fact changes; the revision moves on **any** write.
 - **AC4 held across the window.** The control `3ce7d26e` carried the same
   validator before the marker write and after it (revision `1`, same components),
@@ -948,8 +986,9 @@ B=3ce7d26e-61cc-450b-ba07-9ddec8c64f47
 
 # 0. AC3, clause 2: a client holding the OLD validator gets the FRESH body.
 #    (After the delivery marker 4721f2b7 landed at 2026-12-18T23:34:41Z, the
-#    revision moved 29 -> 32 and the payload bytes moved 83f1cb27... -> f4c0208e...
-#    while the length stayed 9,857 B.)
+#    revision moved 31 -> 32 and the payload bytes moved 83f1cb27... -> f4c0208e...
+#    while the length stayed 9,857 B. The 29 -> 32 span is the WINDOW between the
+#    two reads; it spans three writes - see the revision ladder in Run 5.)
 OLD='W/"tasks-projection-v1-29-f10f9947294dd3d4-78c3d40614e7ab92"'
 curl -s -o /tmp/a.json -w '%{http_code} %{size_download}\n' \
   -H "$AUTH" -H "If-None-Match: $OLD" "$BASE/tasks/$A/workflow-projection"   # -> 200 9857

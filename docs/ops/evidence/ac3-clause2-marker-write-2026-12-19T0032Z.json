@@ -156,6 +156,7 @@
       },
       "same_length": true,
       "different_bytes": true,
+      "scope": "window - these are the two reads that BRACKET the marker; three writes fall between them. The marker write itself moved the revision 31 -> 32. See verdicts.ac3_clause2_the_payload_moves_only_on_a_marker_bearing_write.revision_ladder.",
       "marker_write": {
         "comment_id": "4721f2b7-f284-4d9d-a86d-f20252a25990",
         "createdAt": "2026-12-18T23:34:41.568Z",
@@ -207,12 +208,75 @@
       "fresh_content": true
     },
     "ac3_clause2_the_payload_moves_only_on_a_marker_bearing_write": {
-      "marker_write_moved_revision": "29 -> 32",
+      "marker_write_moved_revision": "31 -> 32",
       "marker_write_moved_payload_sha256": "83f1cb2709c1ac8b -> f4c0208ea9032709",
       "non_marker_write_moved_revision": "32 -> 33",
       "non_marker_write_moved_payload_sha256": false,
       "non_marker_write_payload_sha256_before": "f4c0208ea9032709",
-      "non_marker_write_payload_sha256_after": "f4c0208ea9032709"
+      "non_marker_write_payload_sha256_after": "f4c0208ea9032709",
+      "scope_note": "both revision fields above are WRITE-scoped: one write moves the revision one step. The window-scoped delta (revision 29 at 2026-12-18T23:30:20Z to revision 32 at 2026-12-19T00:03:00Z) spans three writes, not one, and is recorded separately below.",
+      "window_delta_revision": "29 -> 32",
+      "window_delta_spans_three_writes": true,
+      "revision_ladder": [
+        {
+          "revision": 29,
+          "observed_at": "2026-12-18T23:30:20Z",
+          "observed_by": "docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json steps A1/A2",
+          "body_sha256_prefix16": "83f1cb2709c1ac8b"
+        },
+        {
+          "write": "72091815-ced5-4767-8c6f-6f7a4bd8b973",
+          "at": "2026-12-18T23:30:21.210Z",
+          "marker_bearing": false,
+          "marker_class": "[ac3-ac4-probe]",
+          "revision_after": 30,
+          "body_sha256_prefix16_after": "83f1cb2709c1ac8b",
+          "observed_by": "docs/ops/evidence/ac3-ac4-behaviour-2026-12-18T2330Z.json steps A3/A4"
+        },
+        {
+          "write": "021d4b8d-03c0-4876-b83d-406b6611b8ac",
+          "at": "2026-12-18T23:33:02.173Z",
+          "marker_bearing": false,
+          "marker_class": null,
+          "note": "the body quotes the token [implementer-prs] mid-prose, but the marker class is a PREFIX match on the trimmed body, so this comment is not a delivery comment",
+          "revision_after": 31
+        },
+        {
+          "write": "4721f2b7-f284-4d9d-a86d-f20252a25990",
+          "at": "2026-12-18T23:34:41.568Z",
+          "marker_bearing": true,
+          "marker_class": "[implementer-prs]",
+          "revision_after": 32,
+          "body_sha256_prefix16_after": "f4c0208ea9032709",
+          "observed_by": "task-thread evidence, comment 3ea1c35c on feb028e2"
+        },
+        {
+          "write": "c99b7943-44e7-4b5f-a860-63f8396d7b03",
+          "at": "2026-12-19T00:03:41.433Z",
+          "marker_bearing": false,
+          "marker_class": null,
+          "revision_after": 33,
+          "body_sha256_prefix16_after": "f4c0208ea9032709",
+          "note": "the non-marker control write; the payload digest did not move"
+        },
+        {
+          "write": "3ea1c35c-4a09-4246-af98-8a65e7506e7d",
+          "at": "2026-12-19T00:04:46.368Z",
+          "marker_bearing": false,
+          "marker_class": null,
+          "revision_after": 34,
+          "observed_by": "this artefact's projectionReads[0] at 2026-12-19T00:32:24Z"
+        }
+      ],
+      "ladder_derivation": "one write moves the revision one step. The task row itself was not patched after 2026-12-17T20:52:31Z and the last approval moved at 2026-12-18T06:20:15Z, so every step in the window is a comment. The marker write is the last write before the 2026-12-19T00:03:00Z read, which answers revision 32; so the marker moved 31 -> 32 and the single write before it (021d4b8d) moved 30 -> 31.",
+      "marker_class_detection": {
+        "rule": "prefix match on the trimmed comment body",
+        "source": "services/tasks-api/src/routes/tasks/_workflowProjection.ts - loadWorkflowFacts selects the delivery comment with starts_with(btrim(body), DELIVERY_TAGS[n]) and the progress comment with the same rule over PROGRESS_TAGS",
+        "delivery_tags": ["[implementer-prs]", "[rowan-prs]"],
+        "progress_tags": ["[feature-task-progress-checklist]", "[code-task-progress-checklist]"],
+        "consequence": "a comment that quotes a marker token in prose is NOT a marker-bearing write; only a comment whose trimmed body STARTS with the tag is",
+        "why_the_payload_length_never_moves": "the projection comment carries facts, not prose - projectionComment() emits no text key - so swapping the delivery comment changes the payload's bytes while its length stays constant at 9857"
+      }
     },
     "ac4_control_task_unchanged_across_the_window": {
       "control": "3ce7d26e",
