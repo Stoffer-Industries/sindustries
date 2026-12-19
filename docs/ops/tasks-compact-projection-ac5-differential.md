@@ -205,7 +205,7 @@ and `hasTechDesign` is unchanged — so the path-only row (`5279b310`) projects
 exception is gone from the payload, and this section stands as the dated
 record of the pre-trim payload the trim removed.
 
-### Sizes (production, Run 2) — the whole distribution, sorted by detail bytes
+### Sizes (production, Run 2 at `2026-12-18T13:29:40Z`) — the whole distribution, sorted by detail bytes
 
 | measure | value |
 |---|---|
@@ -369,9 +369,14 @@ comment body.
 
 **The two columns are measured on different populations** — 61 tasks in Run 2
 and 62 in Run 3 (`37a00241` joined the set) — and at different timestamps
-(Run 2 at `2026-12-18T18:29:33Z`, Run 3 at `2026-12-18T19:34:39Z`), so the
+(Run 2 at `2026-12-18T13:29:40Z`, Run 3 at `2026-12-18T19:34:39Z`), so the
 byte totals are not a like-for-like subtraction. The prose **numerator** is
-like-for-like: 0 B either way.
+like-for-like: 0 B either way. The pre-trim share in that table is a
+mixed-instant ratio by construction: the 81,081 B of prose is the
+`techDesignRef` measurement's numerator (`2026-12-18T18:29:33Z`) and the
+460,871 B denominator is Run 2's projection total (`2026-12-18T13:29:40Z`);
+the committed artefact's own reconstruction, taken at one instant
+(`2026-12-18T19:34:39Z`), reads 17.5%.
 
 The prose is gone from the compact payload: the 62 projections are **81,189 B**
 smaller than their pre-trim shape, every one of the **29** tasks that still
@@ -380,7 +385,7 @@ tasks whose value holds no URL — `5279b310` among them — project `null`.
 
 ### AC2 — the bar still is not met, and the prose was never the whole cause
 
-| measure | pre-trim (Run 2, **61 tasks**, `18:29:33Z`) | post-trim (Run 3, **62 tasks**, `19:34:39Z`) |
+| measure | pre-trim (Run 2, **61 tasks**, `13:29:40Z`) | post-trim (Run 3, **62 tasks**, `19:34:39Z`) |
 |---|---|---|
 | total detail bytes over the population | 2,304,249 B | 2,396,365 B |
 | total projection bytes | 460,871 B | 381,945 B |
@@ -389,7 +394,18 @@ tasks whose value holds no URL — `5279b310` among them — project `null`.
 
 **The baseline column is Run 2's own measurement**, quoted from the Run 2
 section above (detail 2,304,249 B / projection 460,871 B over the 61-task
-population at `2026-12-18T18:29:33Z`). It is not a separate reading. An
+population at `2026-12-18T13:29:40Z`). It is not a separate reading: Run 2's
+single read at `2026-12-18T13:29:40Z` produced the detail bytes, the
+projection bytes and the totals in the Run 2 section alike; the only later
+measurement in that section is the `techDesignRef` split, taken at
+`2026-12-18T18:29:33Z`, which is a different quantity. QA's byte
+adjudication fixes those totals to Run 2's read: anchoring the busiest-tasks
+detail column at `13:29:40Z` closes the residual to 532 B on `feb028e2` and
+11 B on `7f3ba2e1`, while anchoring it at `18:29:33Z` leaves 46,703 B and
+23,656 B unexplained. The committed artefact corroborates the split: its
+`preTrim` block reconstructs the pre-trim shape at `2026-12-18T19:34:39Z`
+and reads 463,134 projection B / 5.17x — the later read, not Run 2's
+460,871 B / 5.0x. An
 earlier revision of this table carried a baseline (2,335,474 B /
 466,748 B) that appears in **no** artefact and in **no** other section of
 this document; it is 84,856 B larger than the entire post-trim 62-task
@@ -492,7 +508,7 @@ against production produces Run 3's numbers, because production has moved.
 Run 2 is a historical measurement. Its prose figures survive
 re-derivation through the committed artefact's `preTrim` block above
 (81,081 B; 20 of 62 carrying prose), but the byte **denominators** quoted in
-the Run 2 section were read at `2026-12-18T18:29:33Z` and are not
+the Run 2 section were read at `2026-12-18T13:29:40Z` and are not
 recoverable from any current artefact. The committed artefact is the durable
 record; the local files are working scratch.
 
@@ -1181,7 +1197,7 @@ the pre-trim figures re-derivable after the trim deployed — the prose bytes
 (**81,081 B**) and the population (**20 of 62 carry prose**: 19 URL + prose,
 1 path + prose, 10 URL only, 32 absent) reproduce exactly; the share and the
 aggregate move with the payloads, which grow between measurements (17.5% and
-5.17x at this timestamp, against 17.6% and 5.0x at `2026-12-18T18:29:33Z`).
+5.17x at this timestamp, against 17.6% and 5.0x at `2026-12-18T13:29:40Z`).
 
 The three-reader differential script now lives in this repository too —
 `scripts/ac5-differential.py` (same code path as the Run 2 script, with the
