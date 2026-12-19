@@ -44,11 +44,17 @@ point.**
 |---|---|---|---|---|
 | **Run 1** | 2026-12-18, pre-deploy (server `016e8e84`) | queue reader only (54 tasks) | legacy projection — 61/61 on the union set | **no** — the client was not taking the path being measured |
 | **Run 2** | 2026-12-18T13:29:40Z, post-deploy (server `74867519`) | queue reader + pending-approval scanner + slice-3 fact reader | 61/61 **structured facts** | **yes** |
-| **Run 3** | 2026-12-18T19:29:42Z, post-trim (server `1b7b737d`) | queue reader + pending-approval scanner + slice-3 fact reader | 62/62 **structured facts** | **yes** |
+| **Run 3** | 2026-12-18T19:34:39Z, post-trim (server `1b7b737d`) | queue reader + pending-approval scanner + slice-3 fact reader | 62/62 **structured facts** | **yes** |
 
 Run 3 is Run 2 on the **trim build** — the same three readers, the same own
 dispatch, the same admissibility trigger — and it is where the AC1 and AC2
 readings are taken. Run 2 is retained as the pre-trim record.
+
+**Run 3 carries one instant: `2026-12-18T19:34:39Z`** — the `measuredAt` of
+the committed artefact that every Run 3 number below is read from. The
+gate-verdict differential was dispatched in the same Run 3 window, on the same
+build and the same 62-task population; its own anchor survives only in local
+scratch, so it is not quoted as a second Run 3 instant.
 
 Run 1 was correct and worthless: the compact route existed, but it did not yet
 carry the derived facts, so both sides of the comparison walked the legacy
@@ -415,16 +421,18 @@ projection total (381,892 B), so it cannot be a subset of the Run 3
 measurement either. That column has been restated on the numbers the
 document's own evidence supports.
 
-**Two Run 3 readings exist, both on the same build.** The reading in the
-table is the committed one —
-`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`,
-measured `2026-12-18T19:34:39Z`: detail 2,396,365 B, projection 381,945 B,
-aggregate 6.27x, 6 at or above 10x. The earlier Run 3 reading at
-`2026-12-18T19:09:08Z` — detail 2,390,662 B, projection 381,892 B, aggregate
-6.26x, 6 at or above 10x — is the one held by the local artefacts cited
-below. Both agree on every conclusion: 0 B of prose, 0 of 62 carrying prose,
-6 of 62 at or above the bar. Only the byte denominators moved, because the
-payloads grew in the 25 minutes between the two readings.
+**Run 3 publishes one reading.** The reading in the table is the committed
+one —
+`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-18T193439Z.json`,
+whose own `measuredAt` is `2026-12-18T19:34:39Z`; the file's name now
+matches the instant it records: detail 2,396,365 B, projection 381,945 B,
+aggregate 6.27x, 6 at or above 10x. An earlier reading on the same build,
+twenty-five minutes before it, survives in local scratch only — detail
+2,390,662 B, projection 381,892 B, aggregate 6.26x, 6 at or above 10x. Both
+agree on every conclusion: 0 B of prose, 0 of 62 carrying prose, 6 of 62 at
+or above the bar. Only the byte denominators moved, because the payloads
+grew in the 25 minutes between the two readings. The committed artefact is
+the durable record; the earlier reading is not a second Run 3 instant.
 
 The trim moved the aggregate from 5.0x to 6.27x and lifted exactly **one**
 more task over the bar — `e1fb80f5`, at **10.11x**, which sat at 5.95x before
@@ -432,9 +440,21 @@ the trim. That is the counterfactual Run 2 carried as arithmetic, now
 measured. It is still **not sufficient**: 56 of 62 tasks stay below the bar,
 and the **32** below-bar tasks that carry **no `techDesignRef` at all** are low
 for a different reason — small detail payloads against the compact route's own
-floor (ratios 1.15x–6.54x, median **1.28x** at `2026-12-19T07:59:58Z`; the
-range reproduces against the committed artefact, the median does not — it
-measured 1.48x pre-trim). AC2's wording has to change to match what the
+floor (ratios 1.15x–6.54x, median **1.28x**). The median is read from the
+**32**-set's own rows, not from the note-pricing artefact's
+`belowBarNoProseRatioMedian` — that field measures a different population,
+the **31** below-bar tasks with no free-text prose at all. The 32-set's range
+and median reproduce at every instant measured: `2026-12-18T19:09:08Z`,
+`2026-12-18T19:34:39Z` and `2026-12-19T07:59:58Z` all read 1.15x–6.54x with a
+median of **1.28x**.
+
+The **1.48x** figure this paragraph used to carry is the **38**-task set's
+median, not the 32-set's: **1.475** exactly, read at Run 3's instant
+`2026-12-18T19:34:39Z` on the **post-trim** build, and it reproduces at every
+instant from which it is derivable — the two committed readings,
+`2026-12-18T19:34:39Z` and `2026-12-19T07:59:58Z`, both **1.475**, range
+1.15x–6.54x. It is a different population from the 32-set, not a second
+reading of the same one. AC2's wording has to change to match what the
 shipped payload does, or the compact route has to shed more than the
 tech-design prose.
 
@@ -468,7 +488,9 @@ tasks, 0 fetch errors, projection side byte-identical at 381,945 B):
 counts and the median corrected above are read from the second artefact's own
 summary fields — `neitherCarrierCount` 28, `belowBarNoFreeTextProseCount` 31,
 `belowBarNoFreeTextProseNotNeitherCarrier` (`1d2143a2`, `37f4d7d2`,
-`95545741`), `belowBarNoProseRatioMedian` 1.28 — not from QA's comment.
+`95545741`) — not from QA's comment. `belowBarNoProseRatioMedian` (1.28) is
+**not** quoted for the 32-set, because that field measures the **31**-set;
+the 32-set's median is read from its own rows.
 
 **"No prose at all" needs its population named: 28 or 31, and they are
 different sets.** Both counts are read from the shipped script's own summary
@@ -483,15 +505,20 @@ fields at `2026-12-19T07:59:58Z` — `neitherCarrierCount` **28** and
   same 28 plus three tasks that keep a **URL-only** reference and no note
   (`1d2143a2`, `37f4d7d2`, `95545741`), which project a reference but no prose.
 
-The earlier sentence quoted **38** and **ten**. Both were pre-trim readings and
-neither reproduces: with the shipped script at `2026-12-19T07:59:58Z` the
-below-bar set carrying **no `techDesignRef` at all** is **32**, of which **4**
-carry approval-note prose (`0a3661f1`, `1b46d99a`, `eead5089`, `437930ac`) —
-32 − 4 = the same 28. A below-bar no-reference count of 38 was never
-reconcilable with this document's own committed artefact, which records
-`tasksNoRef` **33** across the 62-task population. Payload-wide, the
-no-free-text-prose count is **32** — the 28, plus the three URL-only reference
-carriers, plus the one over-bar task that carries no note.
+The earlier sentence quoted **38** and **ten**. Both were pre-trim readings,
+and both reconcile against the committed artefact's own `preTrim` block. The
+**38** is the below-bar population that carries no prose in the **pre-trim**
+shape: the **32** below-bar tasks with no reference at all plus the **6**
+below-bar tasks that keep a URL-only reference and no prose, 32 + 6 = **38**.
+The **ten** is that block's payload-wide `tasksUrlOnly` count. The artefact's
+shipped-shape `tasksNoRef` **33** measures a different shape — the reference
+field as it ships now — so it is not the number the 38 was drawn from.
+
+With the shipped script at `2026-12-19T07:59:58Z` the below-bar set carrying
+**no `techDesignRef` at all** is **32**, of which **4** carry approval-note
+prose (`0a3661f1`, `1b46d99a`, `eead5089`, `437930ac`) — 32 − 4 = the same 28.
+Payload-wide, the no-free-text-prose count is **32** — the 28, plus the three
+URL-only reference carriers, plus the one over-bar task that carries no note.
 
 The other 25 below-bar tasks carry 48,649 B of note prose and **five of the
 six** over-bar tasks carry a further 10,471 B (48,649 + 10,471 = the 59,120 B
@@ -501,7 +528,7 @@ total) — the sixth over-bar task, `e1fb80f5`, carries no note at all.
 
 **The committed artefact.** `scripts/ac5-tdref-prose-measurement.py` (in this
 repository) with its artefact
-`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json` —
+`docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-18T193439Z.json` —
 measured `2026-12-18T19:34:39Z` against server `1b7b737d`, population 62,
 0 fetch errors. The script measures **both** shapes in one run: the field as
 the projection ships it now, and the field as the projection shipped it
@@ -1215,7 +1242,7 @@ python3 scripts/ac5-tdref-prose-measurement.py --out docs/ops/evidence/ac5-tdref
 ```
 
 The script is **in this repository**, and its artefact sits next to the
-document it supports: `docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-19T193500Z.json`,
+document it supports: `docs/ops/evidence/ac5-tdref-prose-measurement-2026-12-18T193439Z.json`,
 measured `2026-12-18T19:34:39Z` against server `1b7b737d` (population 62,
 0 fetch errors). It implements the split rule **in code** — the first HTTP(S)
 URL token (trailing `.,);` stripped), the leading single-token line treated
@@ -1244,7 +1271,7 @@ cited, and it did not implement the rule this document states — running it
 reproduces the *pre-correction* figures, not the published ones.
 
 Measurement dates: Run 1 — 2026-12-18 pre-deploy; Run 2 — 2026-12-18T13:29:40Z
-post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:29:42Z
+post-deploy (pre-trim build `74867519`); Run 3 — 2026-12-18T19:34:39Z
 post-trim (build `1b7b737d`); Run 4 — 2026-12-18T23:30:20Z (one write to
 `feb028e2`, one control task); Run 5 — 2026-12-19T00:32:24Z (read-only: eight
 projection reads across eight tasks, three board-list reads), with the
