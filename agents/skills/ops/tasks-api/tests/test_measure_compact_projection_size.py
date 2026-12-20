@@ -15,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -340,6 +341,83 @@ class MainTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("could not be measured", buffer.getvalue())
         self.assertNotIn("PASS:", buffer.getvalue())
+
+
+class RecordedOutputDocTests(unittest.TestCase):
+    """The recorded output must carry the numbers the run actually computed.
+
+    Quinn's review of 2026-12-20T00:59:06Z found the recorded output shipping
+    the *template* its generator never evaluated — ``{ok} of 387 do`` and
+    ``{outlier[0]['ratio']:.2f}x`` — where the measured values belong. The
+    paragraph is the one that BOUNDS the claim, so the claim's own limit read
+    as source code.
+
+    Two guards for that class of defect:
+
+    1. nothing in the recorded output may look like an unrendered template
+       expression;
+    2. the boundary paragraph's numbers must equal the numbers the same file
+       records elsewhere — the board-wide count, and the outlier's ratio
+       recomputed from its own byte figures.
+
+    A check that has only ever run against the fixed text cannot show that it
+    detects the defect, so this class is also exercised against the pre-fix
+    text in the PR's evidence.
+    """
+
+    DOC = (
+        pathlib.Path(__file__).resolve().parents[5]
+        / "docs"
+        / "ops"
+        / "tasks-compact-projection-size-measurement.md"
+    )
+
+    # A brace, a lowercase identifier, then anything that is not a brace:
+    # matches {ok}, {outlier[0]['ratio']:.2f}, {x[0]}. A JSON object or a
+    # shell brace expansion does not match — neither starts with an identifier.
+    UNRENDERED = re.compile(r"\{[a-z_][a-z0-9_]*[^{}]*\}")
+
+    def test_recorded_output_carries_no_unrendered_template_expression(self):
+        text = self.DOC.read_text(encoding="utf-8")
+        offenders = [
+            (number, line)
+            for number, line in enumerate(text.splitlines(), start=1)
+            if self.UNRENDERED.search(line)
+        ]
+        self.assertEqual(
+            offenders,
+            [],
+            "the recorded output ships an unevaluated template expression: "
+            f"{offenders}",
+        )
+
+    def test_boundary_paragraph_agrees_with_the_numbers_the_doc_records(self):
+        text = self.DOC.read_text(encoding="utf-8")
+
+        board = re.search(
+            r"Board-wide, \*\*(\d+) of (\d+)\*\* tasks clear 10x individually", text
+        )
+        self.assertIsNotNone(board, "the board-wide count is no longer recorded")
+        ok_count, total = int(board.group(1)), int(board.group(2))
+
+        outlier = re.search(
+            r"([\d,]+) B full,\s*([\d,]+) B compact, \*\*(\d+\.\d+)x\*\*", text
+        )
+        self.assertIsNotNone(outlier, "the outlier row is no longer recorded")
+        full = int(outlier.group(1).replace(",", ""))
+        compact = int(outlier.group(2).replace(",", ""))
+        ratio = float(outlier.group(3))
+        self.assertAlmostEqual(
+            full / compact,
+            ratio,
+            places=2,
+            msg="the recorded outlier ratio is not its own byte figures",
+        )
+
+        start = text.index("**Not claimed:**")
+        boundary = re.sub(r"\s+", " ", text[start : text.index("\n\n", start)])
+        self.assertIn(f"only {ok_count} of {total} do", boundary)
+        self.assertIn(f"sits at {ratio:.2f}x", boundary)
 
 
 if __name__ == "__main__":
