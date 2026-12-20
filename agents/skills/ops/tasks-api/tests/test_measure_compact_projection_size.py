@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import unittest
@@ -128,6 +129,32 @@ class MeasureTests(unittest.TestCase):
             ],
         )
 
+    def test_measure_grades_against_the_clients_requested_floor(self):
+        client = m.TasksApi("https://example.invalid", "token", min_ratio=20.0)
+        client.opener = FakeOpener(
+            {
+                "https://example.invalid/tasks/task-1": (200, b"x" * 40000),
+                "https://example.invalid/tasks/task-1/workflow-projection": (200, b"y" * 3136),
+            }
+        )
+        result = client.measure("task-1")
+        self.assertAlmostEqual(result["ratio"], 12.755, places=2)
+        self.assertFalse(result["passesFloor"])
+
+    def test_measure_grades_against_the_clients_requested_baseline(self):
+        client = m.TasksApi(
+            "https://example.invalid", "token", baseline_full=100000, baseline_compact=1000
+        )
+        client.opener = FakeOpener(
+            {
+                "https://example.invalid/tasks/task-1": (200, b"x" * 40000),
+                "https://example.invalid/tasks/task-1/workflow-projection": (200, b"y" * 3136),
+            }
+        )
+        result = client.measure("task-1")
+        self.assertEqual(result["baselineRatio"], 100.0)
+        self.assertFalse(result["holdsBaseline"])
+
     def test_measure_raises_on_a_missing_route(self):
         client = m.TasksApi("https://example.invalid", "token")
         client.opener = FakeOpener({})
@@ -157,6 +184,15 @@ class ReportTests(unittest.TestCase):
             status = m.report(measurements, 10.0)
         self.assertEqual(status, 1)
         self.assertIn("FAIL", buffer.getvalue())
+
+    def test_report_returns_one_when_a_candidate_could_not_be_measured(self):
+        measurements = [m.verdict(40000, 1000)]
+        errors = [{"taskId": "task-2", "error": "GET /tasks/task-2 -> HTTP 404"}]
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            status = m.report(measurements, 10.0, errors)
+        self.assertEqual(status, 1)
+        self.assertIn("could not be measured", buffer.getvalue())
 
     def test_report_returns_one_when_nothing_was_measured(self):
         buffer = io.StringIO()
@@ -189,10 +225,21 @@ class MainTests(unittest.TestCase):
             }
         )
         class StubTasksApi(m.TasksApi):
-            def __init__(self, base_url, token, timeout=60):
+            def __init__(
+                self,
+                base_url,
+                token,
+                timeout=60,
+                min_ratio=m.MIN_RATIO,
+                baseline_full=m.BASELINE_FULL_BYTES,
+                baseline_compact=m.BASELINE_COMPACT_BYTES,
+            ):
                 self.base_url = base_url.rstrip("/")
                 self.token = token
                 self.timeout = timeout
+                self.min_ratio = min_ratio
+                self.baseline_full = baseline_full
+                self.baseline_compact = baseline_compact
                 self.opener = fake
 
         with mock.patch.dict(os.environ, environment, clear=True):
@@ -202,6 +249,97 @@ class MainTests(unittest.TestCase):
                     status = m.main(["--task-id", "task-1"])
         self.assertEqual(status, 0)
         self.assertIn("PASS", buffer.getvalue())
+
+
+    def _stub_for(self, fake):
+        class StubTasksApi(m.TasksApi):
+            def __init__(
+                self,
+                base_url,
+                token,
+                timeout=60,
+                min_ratio=m.MIN_RATIO,
+                baseline_full=m.BASELINE_FULL_BYTES,
+                baseline_compact=m.BASELINE_COMPACT_BYTES,
+            ):
+                self.base_url = base_url.rstrip("/")
+                self.token = token
+                self.timeout = timeout
+                self.min_ratio = min_ratio
+                self.baseline_full = baseline_full
+                self.baseline_compact = baseline_compact
+                self.opener = fake
+
+        return StubTasksApi
+
+    def _environment(self):
+        environment = dict(os.environ)
+        environment["TASKS_API_BASE_URL"] = "https://example.invalid"
+        environment["ROWAN_TASKS_API_APPROVAL_TOKEN"] = "token"
+        return environment
+
+    def test_main_applies_the_requested_floor_to_the_verdict(self):
+        """--min-ratio must reach the verdict: 12.76x must not pass a 20x floor."""
+        fake = FakeOpener(
+            {
+                "https://example.invalid/tasks/task-1": (200, b"x" * 40000),
+                "https://example.invalid/tasks/task-1/workflow-projection": (200, b"y" * 3136),
+            }
+        )
+        with mock.patch.dict(os.environ, self._environment(), clear=True):
+            with mock.patch.object(m, "TasksApi", self._stub_for(fake)):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    status = m.main(["--task-id", "task-1", "--min-ratio", "20"])
+        self.assertEqual(status, 1)
+        self.assertNotIn("PASS:", buffer.getvalue())
+
+    def test_main_applies_the_requested_baseline_to_the_verdict(self):
+        """--baseline-full/--baseline-compact must reach the verdict."""
+        fake = FakeOpener(
+            {
+                "https://example.invalid/tasks/task-1": (200, b"x" * 40000),
+                "https://example.invalid/tasks/task-1/workflow-projection": (200, b"y" * 3136),
+            }
+        )
+        with mock.patch.dict(os.environ, self._environment(), clear=True):
+            with mock.patch.object(m, "TasksApi", self._stub_for(fake)):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    status = m.main(
+                        [
+                            "--task-id",
+                            "task-1",
+                            "--baseline-full",
+                            "100000",
+                            "--baseline-compact",
+                            "1000",
+                            "--json",
+                        ]
+                    )
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["baselineFullBytes"], 100000)
+        self.assertEqual(payload["baselineCompactBytes"], 1000)
+        self.assertEqual(payload["measurements"][0]["baselineRatio"], 100.0)
+        self.assertFalse(payload["measurements"][0]["holdsBaseline"])
+        self.assertEqual(status, 0)
+
+    def test_main_fails_closed_when_a_candidate_cannot_be_measured(self):
+        """An unmeasured candidate is an unknown ratio, not a pass."""
+        fake = FakeOpener(
+            {
+                "https://example.invalid/tasks/task-1": (200, b"x" * 40000),
+                "https://example.invalid/tasks/task-1/workflow-projection": (200, b"y" * 1000),
+            }
+        )
+        with mock.patch.dict(os.environ, self._environment(), clear=True):
+            with mock.patch.object(m, "TasksApi", self._stub_for(fake)):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    status = m.main(["--task-id", "task-1", "--task-id", "task-2"])
+        self.assertEqual(status, 1)
+        self.assertIn("could not be measured", buffer.getvalue())
+        self.assertNotIn("PASS:", buffer.getvalue())
 
 
 if __name__ == "__main__":
