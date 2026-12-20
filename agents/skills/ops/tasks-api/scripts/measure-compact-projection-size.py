@@ -36,6 +36,12 @@ artefact then measures with GET must report the same byte count its HEAD
 probe announced, or the run fails closed. A ranking that disagrees with the
 bodies it ranks is a broken ranking, not a passing measurement.
 
+The board-wide ratio is published only when the compact measurements cover
+the ranked set and none of them failed; otherwise `boardWideRatio` is null
+and `boardWideRatioOmittedReason` says why. A ratio whose numerator sums
+every ranked row while its denominator silently drops the rows that failed is
+overstated in exactly the run that failed.
+
 Exit status is 0 when every measured task clears the ratio floor, and 1 when
 any task fails or could not be measured.
 
@@ -405,7 +411,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "also measure the compact route for every ranked row, so the "
-            "board-wide floor is reproducible from this artefact alone"
+            "board-wide floor is reproducible from this artefact alone; the "
+            "board-wide ratio is published only when those measurements "
+            "cover the ranked set and none of them failed"
         ),
     )
     parser.add_argument(
@@ -437,8 +445,11 @@ def main(argv: list[str] | None = None) -> int:
     measurements: list[dict] = []
     errors: list[dict] = []
     compact_all: list[dict] = []
+    compact_errors: list[dict] = []
     ranking: list[tuple[str, int]] = []
     board_rows = 0
+    ranking_source = ""
+    validated_rows = 0
 
     def measure(task_id: str) -> None:
         try:
@@ -458,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
                 # pull only the bodies of the tasks that are measured.
                 ranking, head_failures = head_ranking(client, candidates)
                 errors.extend(head_failures)
+                ranking_source = "HEAD Content-Length announced by a HEAD probe"
                 head_sizes = dict(ranking)
                 for task_id, _ in ranking[: args.top]:
                     measure(task_id)
@@ -475,18 +487,39 @@ def main(argv: list[str] | None = None) -> int:
                                 ),
                             }
                         )
-                if args.compact_all:
-                    for task_id, _ in ranking:
-                        try:
-                            compact_all.append(client.measure_compact(task_id))
-                        except MeasurementError as error:
-                            errors.append({"taskId": task_id, "error": str(error)})
+                    else:
+                        validated_rows += 1
             else:
                 for task_id in candidates:
                     measure(task_id)
                 # "Busiest" = biggest measured full detail = biggest comment thread.
-                measurements.sort(key=lambda item: item["fullBytes"], reverse=True)
-                measurements = measurements[: args.top]
+                # The whole ranking is kept, not just the reported top: this
+                # run measured the whole board, and a report that says
+                # "ranked nothing" is a false statement about a board it
+                # ranked.
+                ranked = sorted(
+                    measurements, key=lambda item: item["fullBytes"], reverse=True
+                )
+                ranking = [(item["taskId"], item["fullBytes"]) for item in ranked]
+                ranking_source = "GET-measured full detail bytes"
+                validated_rows = len(ranked)
+                measurements = ranked[: args.top]
+            if args.compact_all:
+                # The compact route is pulled for every ranked row, in both
+                # ranking modes: the board-wide figure is only comparable
+                # across a set the compact measurements actually cover. In
+                # `get` mode the reported top rows are therefore fetched
+                # twice — once for their own ratio, once for the
+                # board-wide denominator — so that every denominator byte
+                # comes from this one pass.
+                for task_id, _ in ranking:
+                    try:
+                        compact_all.append(client.measure_compact(task_id))
+                    except MeasurementError as error:
+                        compact_errors.append(
+                            {"taskId": task_id, "error": str(error)}
+                        )
+                        errors.append({"taskId": task_id, "error": str(error)})
     except MeasurementError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
@@ -503,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
         "baselineFullBytes": args.baseline_full,
         "baselineCompactBytes": args.baseline_compact,
         "rankMode": args.rank_mode,
+        "rankingSource": ranking_source,
         "rankedRows": len(ranking),
         "boardRows": board_rows,
         "ranking": [
@@ -515,11 +549,52 @@ def main(argv: list[str] | None = None) -> int:
         payload["compactAllBytes"] = sum(
             item["compactBytes"] for item in compact_all
         )
-        if payload["compactAllBytes"] > 0 and payload["rankedFullBytesTotal"] > 0:
+        compact_failures = len(compact_errors)
+        covers_ranked_set = len(compact_all) == len(ranking)
+        payload["compactCoverage"] = {
+            "boardRows": board_rows,
+            "rankedRows": len(ranking),
+            "compactRows": len(compact_all),
+            "compactErrors": compact_failures,
+            "rowsNotRanked": board_rows - len(ranking),
+            "coversRankedSet": covers_ranked_set,
+        }
+        if (
+            covers_ranked_set
+            and not compact_failures
+            and payload["compactAllBytes"] > 0
+            and payload["rankedFullBytesTotal"] > 0
+        ):
             # The board-wide ratio: every ranked row's full-detail size
-            # against every ranked row's compact size.
+            # against every ranked row's compact size. It is published only
+            # when the compact measurements cover the ranked set and none of
+            # them failed: a ratio whose numerator sums every ranked row
+            # while its denominator silently drops the rows that failed is
+            # overstated in exactly the run that failed.
             payload["boardWideRatio"] = round(
                 payload["rankedFullBytesTotal"] / payload["compactAllBytes"], 4
+            )
+            payload["boardWideRatioBasis"] = {
+                "numeratorBytes": payload["rankedFullBytesTotal"],
+                "numeratorSource": ranking_source,
+                "denominatorBytes": payload["compactAllBytes"],
+                "denominatorSource": "GET-measured compact payload bytes",
+                "measuredRows": len(measurements),
+                "inBandValidatedRows": validated_rows,
+                "note": (
+                    "the two sides are measured in different passes of one "
+                    "run, so the figure is not a simultaneous measurement of "
+                    "one instant; only the in-band validated rows were "
+                    "confirmed against the ranking that chose them"
+                ),
+            }
+        else:
+            payload["boardWideRatio"] = None
+            payload["boardWideRatioOmittedReason"] = (
+                "the compact measurements do not cover the ranked set "
+                f"({len(compact_all)} of {len(ranking)} rows measured, "
+                f"{compact_failures} compact measurement(s) failed), so this "
+                "run cannot stand behind a board-wide ratio"
             )
     if args.out:
         pathlib.Path(args.out).write_text(json.dumps(payload, indent=1) + "\n")
