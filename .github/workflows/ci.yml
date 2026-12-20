@@ -924,6 +924,28 @@ jobs:
       - name: Run ui package tests
         run: npm test --workspace @sindustries/ui
 
+  egress-window-read-tool-tests:
+    name: egress-window read tool tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run egress-window read tool unit tests
+        # Task feb028e2 (AC7): the after-window read derives its window from
+        # the measurement record's own ruled-window block, so a read of some
+        # other 24 hours is refused by the tool instead of by the operator's
+        # memory. These tests pin that derivation -- including against the
+        # record this repository actually ships -- and the refusal of a
+        # command-line window that disagrees with the block. No network and no
+        # real API key: every case refuses before the Neon API is reached.
+        run: node --test scripts/test/read-neon-egress-window.test.mjs
+
   no-absolute-paths-lint:
     name: no-absolute-paths lint
     runs-on: ubuntu-latest
@@ -1987,6 +2009,7 @@ jobs:
       - gymtrack-tests
       - gymtrack-mcp-tests
       - design-system-sync
+      - egress-window-read-tool-tests
       - no-absolute-paths-lint
       - typecheck-gate-tests
       - infra-cloud-bootstrap-staging-tests

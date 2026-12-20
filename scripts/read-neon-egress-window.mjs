@@ -15,6 +15,19 @@
 //     --from 2026-12-10T08:00:00Z --to 2026-12-11T08:00:00Z \
 //     [--expect-buckets 24] [--counter] [--json]
 //
+//   NEON_API_KEY=... node scripts/read-neon-egress-window.mjs \
+//     --doc docs/ops/tasks-neon-egress-measurement.md \
+//     --ruled-window feb028e2-after [--counter] [--json]
+//
+// The second form reads the window from the measurement record's OWN ruled
+// window block instead of the command line, and refuses a command-line
+// window that disagrees with it. A window taken from the command line is a
+// window nobody checked: the record's block is the authority, and a read
+// that does not cover exactly that window must be refused by a tool, not by
+// the operator's memory. The derivation mirrors scripts/fill_record.py's
+// `derived_window` (floor the deploy instant to the hour, then +offset,
+// then +length), so the read and the fill agree on one window.
+//
 // The API key is read from the environment and is never printed, logged or
 // written to stdout/stderr.
 //
@@ -37,6 +50,7 @@
 // which is why the series is emitted rather than summarised.
 
 import process from "node:process";
+import { readFileSync } from "node:fs";
 
 const NEON_API_BASE = "https://console.neon.tech/api/v2";
 const PROJECT_ID = "odd-breeze-32823209";
@@ -52,8 +66,17 @@ function usage(message) {
       "  NEON_API_KEY=... node scripts/read-neon-egress-window.mjs \\",
       "    --from <ISO-UTC> --to <ISO-UTC> [--expect-buckets 24] [--counter] [--json]",
       "",
+      "  NEON_API_KEY=... node scripts/read-neon-egress-window.mjs \\",
+      "    --doc <record.md> --ruled-window <name> [--counter] [--json]",
+      "",
       "  --from/--to          the closed window boundaries (UTC ISO-8601)",
-      "  --expect-buckets     required bucket count (default 24)",
+      "  --doc                the measurement record that carries the ruled window",
+      "  --ruled-window       the ruled-window block's name in that record",
+      "                       (e.g. feb028e2-after); the window is DERIVED from",
+      "                       the block, and a --from/--to that disagrees with",
+      "                       it is refused",
+      "  --expect-buckets     required bucket count (default 24; a ruled-window",
+      "                       block that states 'buckets' supplies it)",
       "  --counter            also read the cumulative counter as a sanity band",
       "  --json               emit machine-readable JSON instead of a table",
       "",
@@ -65,22 +88,99 @@ function usage(message) {
 }
 
 function parseArgs(argv) {
-  const args = { expectBuckets: 24, counter: false, json: false };
+  const args = { expectBuckets: 24, counter: false, json: false, expectBucketsGiven: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--from") args.from = argv[++i];
     else if (arg === "--to") args.to = argv[++i];
-    else if (arg === "--expect-buckets") args.expectBuckets = Number(argv[++i]);
-    else if (arg === "--counter") args.counter = true;
+    else if (arg === "--doc") args.doc = argv[++i];
+    else if (arg === "--ruled-window") args.ruledWindow = argv[++i];
+    else if (arg === "--expect-buckets") {
+      args.expectBuckets = Number(argv[++i]);
+      args.expectBucketsGiven = true;
+    } else if (arg === "--counter") args.counter = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") usage(null);
     else usage(`unknown argument: ${arg}`);
   }
-  if (!args.from || !args.to) usage("--from and --to are required");
+  if (Boolean(args.from) !== Boolean(args.to)) usage("--from and --to must be given together");
+  if (args.ruledWindow && !args.doc) usage("--ruled-window requires --doc <record.md>");
+  if (!args.from && !args.ruledWindow) {
+    usage("--from and --to are required, or --doc with --ruled-window");
+  }
   if (!Number.isInteger(args.expectBuckets) || args.expectBuckets < 1) {
     usage("--expect-buckets must be a positive integer");
   }
   return args;
+}
+
+// The document anchor that binds the AUTHORITATIVE ruled window to a block.
+// The name is free-form (a task-scoped name such as `feb028e2-after` is
+// how the record's own blocks are named), so the anchor is matched by name
+// and not by a fixed vocabulary.
+const RULED_ANCHOR_RE = /^<!--\s*ruled-window:\s*(?<name>[a-z0-9-]+)\s*-->\s*$/gm;
+const FENCE_RE = /```json\n([\s\S]*?)\n```/;
+
+function deriveWindowFromDoc(docText, name) {
+  const anchors = [...docText.matchAll(RULED_ANCHOR_RE)].filter((m) => m.groups.name === name);
+  if (anchors.length !== 1) {
+    fail(
+      `expected exactly 1 '<!-- ruled-window: ${name} -->' anchor in the document, found ${anchors.length}`,
+    );
+  }
+  const anchor = anchors[0];
+  const fence = FENCE_RE.exec(docText.slice(anchor.index + anchor[0].length));
+  if (!fence) fail(`no fenced JSON block follows the '<!-- ruled-window: ${name} -->' anchor`);
+  let block;
+  try {
+    block = JSON.parse(fence[1]);
+  } catch (error) {
+    fail(`the '<!-- ruled-window: ${name} -->' block is not valid JSON: ${error.message}`);
+  }
+  if (block.deploy_instant) {
+    const derive = block.derive ?? {};
+    if (derive.align !== "hour") {
+      fail(
+        `the '<!-- ruled-window: ${name} -->' block's derivation does not state the ` +
+          `alignment "hour" (it states ${JSON.stringify(derive.align)}) -- the window must ` +
+          "land on the grid the hourly series is measured on",
+      );
+    }
+    const offsetHours = Number(derive.start_offset_hours);
+    const lengthHours = Number(derive.length_hours);
+    if (!Number.isFinite(offsetHours) || !Number.isFinite(lengthHours)) {
+      fail(
+        `the '<!-- ruled-window: ${name} -->' block's derivation must carry a numeric ` +
+          "'start_offset_hours' and 'length_hours'",
+      );
+    }
+    // FLOOR the instant to the hour, never ceil: the window must stay wholly
+    // after the change. Mirrors scripts/fill_record.py's `derived_window`.
+    const deployMs = parseInstant(String(block.deploy_instant), "deploy_instant");
+    const flooredMs = Math.floor(deployMs / HOUR_MS) * HOUR_MS;
+    const fromMs = flooredMs + offsetHours * HOUR_MS;
+    const toMs = fromMs + lengthHours * HOUR_MS;
+    return {
+      fromMs,
+      toMs,
+      buckets: block.buckets,
+      source:
+        `deploy_instant ${block.deploy_instant} floored to ${iso(flooredMs)}, ` +
+        `+${offsetHours} h, ${lengthHours} h long`,
+    };
+  }
+  if (block.ruled?.from && block.ruled?.to) {
+    return {
+      fromMs: parseInstant(String(block.ruled.from), "ruled.from"),
+      toMs: parseInstant(String(block.ruled.to), "ruled.to"),
+      buckets: block.buckets,
+      source: "the block's own ruled window",
+    };
+  }
+  fail(
+    `the '<!-- ruled-window: ${name} -->' block states neither a ruled window nor a ` +
+      "deploy instant, so no window can be derived from it",
+  );
 }
 
 function parseInstant(value, label) {
@@ -141,8 +241,47 @@ async function main() {
     process.exit(2);
   }
 
-  const fromMs = parseInstant(args.from, "--from");
-  const toMs = parseInstant(args.to, "--to");
+  let fromMs;
+  let toMs;
+  let ruledWindow = null;
+  if (args.ruledWindow) {
+    let docText;
+    try {
+      docText = readFileSync(args.doc, "utf8");
+    } catch (error) {
+      console.error(`ERROR: the measurement record could not be read: ${error.message}`);
+      process.exit(2);
+    }
+    const derived = deriveWindowFromDoc(docText, args.ruledWindow);
+    fromMs = derived.fromMs;
+    toMs = derived.toMs;
+    ruledWindow = {
+      block: args.ruledWindow,
+      doc: args.doc,
+      source: derived.source,
+    };
+    // A command-line window that disagrees with the record's own ruled
+    // window is refused, not reconciled: the block is the authority, and a
+    // read of some other 24 hours is exactly the mistake this form exists
+    // to make impossible.
+    if (
+      args.from &&
+      (parseInstant(args.from, "--from") !== fromMs ||
+        parseInstant(args.to, "--to") !== toMs)
+    ) {
+      fail("the window on the command line disagrees with the record's ruled window", {
+        ruled: `${iso(fromMs)} -> ${iso(toMs)}`,
+        command_line: `${args.from} -> ${args.to}`,
+        ruled_window_block: args.ruledWindow,
+      });
+    }
+    if (!args.expectBucketsGiven && derived.buckets) {
+      args.expectBuckets = derived.buckets;
+    }
+  } else {
+    fromMs = parseInstant(args.from, "--from");
+    toMs = parseInstant(args.to, "--to");
+  }
   if (toMs <= fromMs) usage("--to must be after --from");
   const observedHours = (toMs - fromMs) / HOUR_MS;
 
@@ -297,6 +436,10 @@ async function main() {
     // The read's own as-of instant: the record states when the window was
     // read, and the fill checks a DERIVED window's closure against it.
     read_at: iso(Date.now()),
+    // Where the window came from, when it came from the record's own ruled
+    // window block: the read carries its own provenance, so the witness and
+    // the window cannot drift apart.
+    ruled_window: ruledWindow,
     buckets: buckets.length,
     dropped_partial_tail: dropped.length,
     public_network_transfer_bytes: publicBytes,
@@ -313,6 +456,9 @@ async function main() {
   }
 
   console.log(`Window            : ${result.window.from} -> ${result.window.to}`);
+  if (result.ruled_window) {
+    console.log(`Ruled window      : ${result.ruled_window.block} (${result.ruled_window.source})`);
+  }
   console.log(`Observed hours    : ${result.window.observed_hours}`);
   console.log(`Buckets           : ${result.buckets} (expected ${args.expectBuckets})`);
   console.log(`Dropped tail      : ${result.dropped_partial_tail}`);
