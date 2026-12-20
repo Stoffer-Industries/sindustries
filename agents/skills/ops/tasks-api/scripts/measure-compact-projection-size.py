@@ -23,6 +23,19 @@ candidate's full detail is then measured, so the ranking is by measured bytes
 and not by a guess. No `Accept-Encoding` is sent, so the measured bytes are
 identity-encoded and comparable with the recorded baseline.
 
+Two ranking modes are available:
+
+    get     rank by pulling each candidate's full detail body (the default).
+    head    rank by a HEAD probe: the server computes the same detail
+            payload for HEAD as for GET and reports its size in
+            `Content-Length`, so a whole board is ranked by measured size
+            for zero body bytes.
+
+`head` is validated in-band rather than asserted in prose: every task the
+artefact then measures with GET must report the same byte count its HEAD
+probe announced, or the run fails closed. A ranking that disagrees with the
+bodies it ranks is a broken ranking, not a passing measurement.
+
 Exit status is 0 when every measured task clears the ratio floor, and 1 when
 any task fails or could not be measured.
 
@@ -31,6 +44,10 @@ Usage:
     measure-compact-projection-size.py                     # discover + report
     measure-compact-projection-size.py --task-id <uuid>    # measure one task
     measure-compact-projection-size.py --json --out r.json  # machine-readable
+
+    # whole board, ranked body-free, compact route measured for every row:
+    measure-compact-projection-size.py --rank-mode head --discover 0 \
+        --top 12 --compact-all --json --out report.json
 
 Environment:
     TASKS_API_BASE_URL              the live Tasks API route
@@ -53,10 +70,34 @@ BASELINE_FULL_BYTES = 85186
 BASELINE_COMPACT_BYTES = 3136
 # The AC's own floor: "at least 10x smaller than the full task detail".
 MIN_RATIO = 10.0
+# How the board is ranked before the busiest tasks are measured.
+RANK_MODE_GET = "get"
+RANK_MODE_HEAD = "head"
 
 
 class MeasurementError(RuntimeError):
     """A route could not be measured (transport error or non-200 status)."""
+
+
+def head_ranking(
+    client: "TasksApi", task_ids: list[str]
+) -> tuple[list[tuple[str, int]], list[dict]]:
+    """Rank task ids by the size of their full-detail payload, body-free.
+
+    Returns (ranking, failures) where the ranking is a list of (task id,
+    announced size) pairs, largest first. A task whose HEAD probe fails is
+    reported rather than ranked: an unrankable task has an unknown size, not
+    a small one, and dropping it silently would understate the board.
+    """
+    sizes: list[tuple[str, int]] = []
+    failures: list[dict] = []
+    for task_id in task_ids:
+        try:
+            sizes.append((task_id, client.head_size(task_id)))
+        except MeasurementError as error:
+            failures.append({"taskId": task_id, "error": str(error)})
+    sizes.sort(key=lambda item: item[1], reverse=True)
+    return sizes, failures
 
 
 def ratio(full_bytes: int, compact_bytes: int) -> float:
@@ -168,13 +209,68 @@ class TasksApi:
         result["compactStatus"] = compact_status
         return result
 
-    def list_candidates(self, limit: int) -> list[str]:
-        """Collect task ids from the board list route (summary rows only)."""
+    def head_size(self, task_id: str) -> int:
+        """The full-detail payload's size, without transferring the payload.
+
+        The server computes the same detail payload for HEAD as for GET and
+        reports its size in `Content-Length`, so a board of hundreds of tasks
+        can be ranked by measured detail size for zero body bytes.
+        """
+        request = urllib.request.Request(
+            f"{self.base_url}/tasks/{task_id}",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/json",
+            },
+            method="HEAD",
+        )
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                status = response.status
+                raw = response.headers.get("Content-Length")
+        except urllib.error.HTTPError as error:
+            raise MeasurementError(
+                f"HEAD /tasks/{task_id} -> HTTP {error.code}"
+            ) from error
+        except urllib.error.URLError as error:
+            raise MeasurementError(f"HEAD /tasks/{task_id} -> {error.reason}") from error
+        if status != 200:
+            raise MeasurementError(f"HEAD /tasks/{task_id} -> HTTP {status}")
+        if raw is None:
+            raise MeasurementError(
+                f"HEAD /tasks/{task_id} -> no Content-Length header"
+            )
+        try:
+            return int(raw)
+        except ValueError as error:
+            raise MeasurementError(
+                f"HEAD /tasks/{task_id} -> Content-Length {raw!r} is not an integer"
+            ) from error
+
+    def measure_compact(self, task_id: str) -> dict:
+        """Measure only the compact projection's body size for one task id."""
+        status, compact_raw = self._get(f"/tasks/{task_id}/workflow-projection")
+        if status != 200:
+            raise MeasurementError(
+                f"GET /tasks/{task_id}/workflow-projection -> HTTP {status}"
+            )
+        return {
+            "taskId": task_id,
+            "compactBytes": len(compact_raw),
+            "compactStatus": status,
+        }
+
+    def list_candidates(self, limit: int | None) -> list[str]:
+        """Collect task ids from the board list route (summary rows only).
+
+        `limit=None` collects every row the board exposes.
+        """
         ids: list[str] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
-        while len(ids) < limit:
-            query = {"limit": str(min(50, limit - len(ids)))}
+        while limit is None or len(ids) < limit:
+            page_size = 50 if limit is None else min(50, limit - len(ids))
+            query = {"limit": str(page_size)}
             if cursor:
                 query["cursor"] = cursor
             status, raw = self._get(f"/tasks?{urllib.parse.urlencode(query)}")
@@ -221,6 +317,7 @@ def report(
     measurements: list[dict],
     min_ratio: float,
     errors: list[dict] | None = None,
+    rank_mode: str = RANK_MODE_GET,
 ) -> int:
     """Print the human-readable report. Returns the process exit status.
 
@@ -229,6 +326,10 @@ def report(
     """
     errors = errors or []
     print("AC2 — compact task response vs full task detail (production)")
+    if rank_mode == RANK_MODE_HEAD:
+        print("ranking: head (HEAD Content-Length, zero body bytes)")
+    else:
+        print("ranking: get (full detail body bytes)")
     print(
         f"{'task':<38} {'full B':>9} {'compact B':>10} {'ratio':>8}  floor"
     )
@@ -284,7 +385,28 @@ def main(argv: list[str] | None = None) -> int:
         "--discover",
         type=int,
         default=25,
-        help="how many board list rows to scan for the busiest tasks (default 25)",
+        help=(
+            "how many board list rows to scan for the busiest tasks; 0 scans "
+            "every row the board exposes (default 25)"
+        ),
+    )
+    parser.add_argument(
+        "--rank-mode",
+        choices=(RANK_MODE_GET, RANK_MODE_HEAD),
+        default=RANK_MODE_GET,
+        help=(
+            "how the board is ranked before the busiest tasks are measured: "
+            "'get' pulls each candidate's full detail body; 'head' ranks by "
+            "the Content-Length of a HEAD probe, transferring zero body bytes"
+        ),
+    )
+    parser.add_argument(
+        "--compact-all",
+        action="store_true",
+        help=(
+            "also measure the compact route for every ranked row, so the "
+            "board-wide floor is reproducible from this artefact alone"
+        ),
     )
     parser.add_argument(
         "--top",
@@ -314,6 +436,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     measurements: list[dict] = []
     errors: list[dict] = []
+    compact_all: list[dict] = []
+    ranking: list[tuple[str, int]] = []
+    board_rows = 0
 
     def measure(task_id: str) -> None:
         try:
@@ -326,12 +451,42 @@ def main(argv: list[str] | None = None) -> int:
             for task_id in args.task_ids:
                 measure(task_id)
         else:
-            candidates = client.list_candidates(args.discover)
-            for task_id in candidates:
-                measure(task_id)
-            # "Busiest" = biggest measured full detail = biggest comment thread.
-            measurements.sort(key=lambda item: item["fullBytes"], reverse=True)
-            measurements = measurements[: args.top]
+            candidates = client.list_candidates(args.discover or None)
+            board_rows = len(candidates)
+            if args.rank_mode == RANK_MODE_HEAD:
+                # Rank the board by the size its HEAD probes announce, then
+                # pull only the bodies of the tasks that are measured.
+                ranking, head_failures = head_ranking(client, candidates)
+                errors.extend(head_failures)
+                head_sizes = dict(ranking)
+                for task_id, _ in ranking[: args.top]:
+                    measure(task_id)
+                # The ranking is only trustworthy if the bodies it ranked
+                # agree with the sizes the HEAD probes announced.
+                for item in measurements:
+                    announced = head_sizes.get(item["taskId"])
+                    if announced is not None and announced != item["fullBytes"]:
+                        errors.append(
+                            {
+                                "taskId": item["taskId"],
+                                "error": (
+                                    f"HEAD Content-Length {announced} != measured "
+                                    f"full detail {item['fullBytes']} bytes"
+                                ),
+                            }
+                        )
+                if args.compact_all:
+                    for task_id, _ in ranking:
+                        try:
+                            compact_all.append(client.measure_compact(task_id))
+                        except MeasurementError as error:
+                            errors.append({"taskId": task_id, "error": str(error)})
+            else:
+                for task_id in candidates:
+                    measure(task_id)
+                # "Busiest" = biggest measured full detail = biggest comment thread.
+                measurements.sort(key=lambda item: item["fullBytes"], reverse=True)
+                measurements = measurements[: args.top]
     except MeasurementError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
@@ -347,7 +502,25 @@ def main(argv: list[str] | None = None) -> int:
         "minRatio": args.min_ratio,
         "baselineFullBytes": args.baseline_full,
         "baselineCompactBytes": args.baseline_compact,
+        "rankMode": args.rank_mode,
+        "rankedRows": len(ranking),
+        "boardRows": board_rows,
+        "ranking": [
+            {"taskId": task_id, "fullBytes": size} for task_id, size in ranking
+        ],
+        "rankedFullBytesTotal": sum(size for _, size in ranking),
     }
+    if args.compact_all:
+        payload["compactAll"] = compact_all
+        payload["compactAllBytes"] = sum(
+            item["compactBytes"] for item in compact_all
+        )
+        if payload["compactAllBytes"] > 0 and payload["rankedFullBytesTotal"] > 0:
+            # The board-wide ratio: every ranked row's full-detail size
+            # against every ranked row's compact size.
+            payload["boardWideRatio"] = round(
+                payload["rankedFullBytesTotal"] / payload["compactAllBytes"], 4
+            )
     if args.out:
         pathlib.Path(args.out).write_text(json.dumps(payload, indent=1) + "\n")
     if args.json:
@@ -361,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
             if measurements and all(item["passesFloor"] for item in measurements)
             else 1
         )
-    return report(measurements, args.min_ratio, errors)
+    return report(measurements, args.min_ratio, errors, args.rank_mode)
 
 
 if __name__ == "__main__":

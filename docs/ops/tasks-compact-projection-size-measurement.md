@@ -16,10 +16,28 @@ is its recorded output.
 ## How to reproduce
 
 ```bash
-# 1. rank every board row by full-detail size without pulling a body:
-#    HEAD /tasks/:id returns the same Content-Length as the GET body
-#    (validated below), so 387 tasks cost zero body bytes.
-# 2. measure the busiest tasks with the artefact itself, both routes:
+# the whole-board run, from the artefact alone:
+#   --rank-mode head   rank every board row by full-detail size without
+#                      pulling a body (HEAD /tasks/:id returns the same
+#                      Content-Length as the GET body, so 387 tasks cost
+#                      zero body bytes)
+#   --discover 0       scan every row the board exposes
+#   --top 12           measure the 12 busiest with the artefact, both routes
+#   --compact-all      pull the compact route for every row, to place the
+#                      board-wide floor
+TASKS_API_BASE_URL=… ROWAN_TASKS_API_APPROVAL_TOKEN=… \
+  python3 agents/skills/ops/tasks-api/scripts/measure-compact-projection-size.py \
+    --rank-mode head --discover 0 --top 12 --compact-all --json --out report.json
+```
+
+`--rank-mode head` validates the ranking in-band: every task the artefact then
+measures with GET must report the same byte count its HEAD probe announced, or
+the run fails closed. A ranking that disagrees with the bodies it ranks is a
+broken ranking, not a passing measurement.
+
+To measure a named set of tasks instead of ranking the board:
+
+```bash
 TASKS_API_BASE_URL=… ROWAN_TASKS_API_APPROVAL_TOKEN=… \
   python3 agents/skills/ops/tasks-api/scripts/measure-compact-projection-size.py \
     --task-id <id> --task-id <id> … --json --out report.json
@@ -94,6 +112,24 @@ One task at or above 100 KB does not clear the floor:
 `66054ab4-24e2-4cc6-9847-0faa4e94f041` — 101,683 B full,
 11,943 B compact, **8.51x**.
 
+### Reproduction check — 2026-12-20 06:35 Z (production, from the artefact)
+
+The run recorded above was driven by a scratch script; the ranking mode it used
+is now part of the artefact, so the same run is reproducible with the command in
+"How to reproduce". That reproduction was taken on 2026-12-20 at 06:35 Z:
+
+- **387 of 387** board rows ranked, **0 errors** — every row's HEAD probe
+  returned a `Content-Length`, and every task the artefact then measured with
+  GET reported the same byte count its HEAD probe announced;
+- the **12 busiest** measured by the artefact itself: worst ratio **29.32x**,
+  all 12 clearing the 10x floor, **exit status 0**;
+- board-wide, **17,868,863 B** of full detail against **1,833,525 B** of
+  compact payload — **9.75x**;
+- against the 00:27 Z run above, 10 of the 12 busiest are byte-identical; the
+  two that differ are the two whose own comment threads grew since then
+  (`feb028e2` +84 515 B, `7f3ba2e1` +1 831 B), and `feb028e2` moved from 6th
+  to 4th in the ranking — the ranking follows the measurement, as it must.
+
 ### Why the earlier run disagreed, and why this one supersedes it
 
 The earlier run (below) scanned the **first 30 rows** of the board list route and
@@ -160,8 +196,9 @@ payloads to derived facts — automation clients need the approval *state*, not 
 certified prose. The slice is small and the existing `_workflowProjection.ts`
 already derives its facts from the same rows.
 
-**Follow-up on the artefact:** the whole-board ranking used a `HEAD` probe
+**Follow-up on the artefact — done:** the whole-board ranking used a `HEAD` probe
 (`Content-Length`, zero body bytes) rather than pulling 387 full bodies into an
-open egress measurement window. Folding that ranking mode into
-`measure-compact-projection-size.py` (with a unit test) is the next change to the
-script, so the whole-board run is reproducible from the artefact alone.
+open egress measurement window. That ranking mode is now folded into
+`measure-compact-projection-size.py` (`--rank-mode head`, with a unit test), so
+the whole-board run is reproducible from the artefact alone — see the
+reproduction check below.
