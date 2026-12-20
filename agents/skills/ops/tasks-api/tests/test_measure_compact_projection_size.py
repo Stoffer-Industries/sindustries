@@ -38,9 +38,12 @@ m = load_module()
 
 
 class FakeResponse:
-    def __init__(self, body: bytes, status: int = 200) -> None:
+    def __init__(
+        self, body: bytes, status: int = 200, headers: dict | None = None
+    ) -> None:
         self._body = body
         self.status = status
+        self.headers = headers or {}
 
     def read(self) -> bytes:
         return self._body
@@ -53,19 +56,35 @@ class FakeResponse:
 
 
 class FakeOpener:
-    """Serves canned bodies per path so byte accounting can be asserted."""
+    """Serves canned bodies per path so byte accounting can be asserted.
 
-    def __init__(self, routes: dict[str, tuple[int, bytes]]) -> None:
+    A route value is a (status, body) pair for every method, or a dict keyed
+    by HTTP method for routes whose methods answer differently: a HEAD probe
+    announces a size in `Content-Length` and transfers no body.
+    """
+
+    def __init__(self, routes: dict) -> None:
         self.routes = routes
         self.paths: list[str] = []
+        self.methods: list[str] = []
 
     def open(self, request, timeout=None):
         path = request.full_url.split("?", 1)[0]
+        method = request.get_method()
         self.paths.append(path)
-        if path not in self.routes:
+        self.methods.append(method)
+        route = self.routes.get(path)
+        if route is None:
             raise m.urllib.error.HTTPError(path, 404, "not found", None, None)
-        status, body = self.routes[path]
-        return FakeResponse(body, status)
+        if isinstance(route, dict):
+            if method not in route:
+                raise m.urllib.error.HTTPError(
+                    path, 405, "method not allowed", None, None
+                )
+            route = route[method]
+        status, body = route[0], route[1]
+        headers = route[2] if len(route) > 2 else {}
+        return FakeResponse(body, status, headers)
 
 
 class RatioTests(unittest.TestCase):
@@ -341,6 +360,225 @@ class MainTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("could not be measured", buffer.getvalue())
         self.assertNotIn("PASS:", buffer.getvalue())
+
+
+class HeadRankTests(unittest.TestCase):
+    """The body-free ranking mode and the probes it depends on."""
+
+    def _client(self, routes):
+        client = m.TasksApi("https://example.invalid", "token")
+        client.opener = FakeOpener(routes)
+        return client
+
+    def test_head_size_reads_the_content_length_header(self):
+        client = self._client(
+            {
+                "https://example.invalid/tasks/task-1": {
+                    "HEAD": (200, b"", {"Content-Length": "551976"}),
+                }
+            }
+        )
+        self.assertEqual(client.head_size("task-1"), 551976)
+
+    def test_head_size_fails_closed_without_a_content_length(self):
+        client = self._client(
+            {"https://example.invalid/tasks/task-1": {"HEAD": (200, b"", {})}}
+        )
+        with self.assertRaises(m.MeasurementError):
+            client.head_size("task-1")
+
+    def test_head_size_fails_closed_on_a_non_integer_content_length(self):
+        client = self._client(
+            {
+                "https://example.invalid/tasks/task-1": {
+                    "HEAD": (200, b"", {"Content-Length": "not-a-number"}),
+                }
+            }
+        )
+        with self.assertRaises(m.MeasurementError):
+            client.head_size("task-1")
+
+    def test_head_size_fails_closed_on_an_error_status(self):
+        client = self._client(
+            {"https://example.invalid/tasks/task-1": {"HEAD": (500, b"", {})}}
+        )
+        with self.assertRaises(m.MeasurementError):
+            client.head_size("task-1")
+
+    def test_head_size_fails_closed_on_a_missing_route(self):
+        client = self._client({})
+        with self.assertRaises(m.MeasurementError):
+            client.head_size("task-1")
+
+    def test_ranking_orders_by_announced_size_largest_first(self):
+        client = self._client(
+            {
+                "https://example.invalid/tasks/small": {
+                    "HEAD": (200, b"", {"Content-Length": "10"}),
+                },
+                "https://example.invalid/tasks/big": {
+                    "HEAD": (200, b"", {"Content-Length": "9000"}),
+                },
+                "https://example.invalid/tasks/mid": {
+                    "HEAD": (200, b"", {"Content-Length": "500"}),
+                },
+            }
+        )
+        ranking, failures = m.head_ranking(client, ["small", "big", "mid"])
+        self.assertEqual([task_id for task_id, _ in ranking], ["big", "mid", "small"])
+        self.assertEqual([size for _, size in ranking], [9000, 500, 10])
+        self.assertEqual(failures, [])
+
+    def test_an_unrankable_task_is_reported_not_dropped_silently(self):
+        client = self._client(
+            {
+                "https://example.invalid/tasks/big": {
+                    "HEAD": (200, b"", {"Content-Length": "9000"}),
+                },
+                "https://example.invalid/tasks/broken": {"HEAD": (500, b"", {})},
+            }
+        )
+        ranking, failures = m.head_ranking(client, ["big", "broken"])
+        self.assertEqual([task_id for task_id, _ in ranking], ["big"])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["taskId"], "broken")
+
+
+class HeadRankMainTests(unittest.TestCase):
+    """`--rank-mode head` end to end, against a stubbed board."""
+
+    BOARD = {"https://example.invalid/tasks": (200, b'{"data":[{"id":"small"},{"id":"big"}]}')}
+
+    def _environment(self):
+        environment = dict(os.environ)
+        environment["TASKS_API_BASE_URL"] = "https://example.invalid"
+        environment["ROWAN_TASKS_API_APPROVAL_TOKEN"] = "token"
+        return environment
+
+    def _stub_for(self, fake):
+        class StubTasksApi(m.TasksApi):
+            def __init__(
+                self,
+                base_url,
+                token,
+                timeout=60,
+                min_ratio=m.MIN_RATIO,
+                baseline_full=m.BASELINE_FULL_BYTES,
+                baseline_compact=m.BASELINE_COMPACT_BYTES,
+            ):
+                self.base_url = base_url.rstrip("/")
+                self.token = token
+                self.timeout = timeout
+                self.min_ratio = min_ratio
+                self.baseline_full = baseline_full
+                self.baseline_compact = baseline_compact
+                self.opener = fake
+
+        return StubTasksApi
+
+    def _routes(self, announced="50000", measured="50000"):
+        return {
+            **self.BOARD,
+            "https://example.invalid/tasks/big": {
+                "HEAD": (200, b"", {"Content-Length": announced}),
+                "GET": (200, b"x" * int(measured)),
+            },
+            "https://example.invalid/tasks/big/workflow-projection": (200, b"y" * 500),
+            "https://example.invalid/tasks/small": {
+                "HEAD": (200, b"", {"Content-Length": "10"}),
+                "GET": (200, b"x" * 10),
+            },
+            "https://example.invalid/tasks/small/workflow-projection": (200, b"y" * 10),
+        }
+
+    def _run(self, fake, argv):
+        with mock.patch.dict(os.environ, self._environment(), clear=True):
+            with mock.patch.object(m, "TasksApi", self._stub_for(fake)):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    status = m.main(argv)
+        return status, json.loads(buffer.getvalue())
+
+    def test_head_rank_mode_measures_the_busiest_task_only(self):
+        fake = FakeOpener(self._routes())
+        status, payload = self._run(
+            fake, ["--rank-mode", "head", "--discover", "0", "--top", "1", "--json"]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(payload["rankMode"], "head")
+        self.assertEqual(payload["rankedRows"], 2)
+        self.assertEqual(payload["boardRows"], 2)
+        self.assertEqual(len(payload["measurements"]), 1)
+        self.assertEqual(payload["measurements"][0]["taskId"], "big")
+        self.assertEqual(payload["measurements"][0]["fullBytes"], 50000)
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(payload["rankedFullBytesTotal"], 50010)
+        self.assertEqual(
+            payload["ranking"][0], {"taskId": "big", "fullBytes": 50000}
+        )
+
+    def test_head_rank_mode_does_not_pull_the_bodies_it_did_not_rank_first(self):
+        fake = FakeOpener(self._routes())
+        self._run(fake, ["--rank-mode", "head", "--discover", "0", "--top", "1", "--json"])
+        pairs = list(zip(fake.paths, fake.methods))
+        self.assertIn(("https://example.invalid/tasks/small", "HEAD"), pairs)
+        self.assertNotIn(("https://example.invalid/tasks/small", "GET"), pairs)
+        self.assertIn(("https://example.invalid/tasks/big", "GET"), pairs)
+
+    def test_head_rank_mode_fails_closed_when_head_and_get_disagree(self):
+        fake = FakeOpener(self._routes(announced="50000", measured="49999"))
+        status, payload = self._run(
+            fake, ["--rank-mode", "head", "--discover", "0", "--top", "1", "--json"]
+        )
+        self.assertEqual(status, 1)
+        self.assertTrue(
+            any("HEAD Content-Length" in error["error"] for error in payload["errors"]),
+            payload["errors"],
+        )
+
+    def test_head_rank_mode_fails_closed_when_a_row_cannot_be_ranked(self):
+        routes = self._routes()
+        routes["https://example.invalid/tasks/small"] = {"HEAD": (500, b"", {})}
+        fake = FakeOpener(routes)
+        status, payload = self._run(
+            fake, ["--rank-mode", "head", "--discover", "0", "--top", "1", "--json"]
+        )
+        self.assertEqual(status, 1)
+        self.assertTrue(
+            any(error["taskId"] == "small" for error in payload["errors"]),
+            payload["errors"],
+        )
+        self.assertEqual(payload["rankedRows"], 1)
+
+    def test_compact_all_measures_the_compact_route_for_every_ranked_row(self):
+        fake = FakeOpener(self._routes())
+        status, payload = self._run(
+            fake,
+            [
+                "--rank-mode",
+                "head",
+                "--discover",
+                "0",
+                "--top",
+                "1",
+                "--compact-all",
+                "--json",
+            ],
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(len(payload["compactAll"]), 2)
+        self.assertEqual(payload["compactAllBytes"], 510)
+        # The board-wide ratio is computable from the artefact's own output.
+        self.assertAlmostEqual(payload["boardWideRatio"], 50010 / 510, places=4)
+
+    def test_get_rank_mode_never_probes_with_head(self):
+        fake = FakeOpener(self._routes())
+        status, payload = self._run(
+            fake, ["--discover", "0", "--top", "1", "--json"]
+        )
+        self.assertEqual(status, 0)
+        self.assertNotIn("HEAD", fake.methods)
+        self.assertEqual(payload["rankMode"], "get")
 
 
 class RecordedOutputDocTests(unittest.TestCase):
