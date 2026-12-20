@@ -67,6 +67,83 @@ test('derives the window from the record block when no --from/--to is given', ()
   });
 });
 
+// The record's OWN deploy instant, so the derived window is a real, closed
+// one: without the constants guard the tool would walk straight on to the
+// Neon API (exit 2 on failure), and the refusal below (exit 1) proves the
+// derivation was refused BEFORE the network was touched.
+const SHIPPED_DEPLOY_INSTANT = '2026-12-18T19:08:12Z';
+
+test('refuses a block whose start_offset_hours is not the fixed 24', () => {
+  // The exact shape of the reproduction: the block's offset edited away from
+  // the fixed +24 h. The read must refuse rather than derive a window the
+  // fill side would refuse outright.
+  const body = docWithBlock(
+    'unit-after',
+    JSON.stringify({
+      derive: { start_offset_hours: 0, length_hours: 24, align: 'hour' },
+      deploy_instant: SHIPPED_DEPLOY_INSTANT,
+      buckets: 24,
+    }),
+  );
+  withDoc(body, (path) => {
+    const r = runScript(['--doc', path, '--ruled-window', 'unit-after']);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /the doc fixes the after window at \(\+24 h, 24 h long\)/);
+    assert.match(r.stderr, /the block is not a place to re-choose the window after the fact/);
+  });
+});
+
+test('refuses a block whose length_hours is not the fixed 24', () => {
+  const body = docWithBlock(
+    'unit-after',
+    JSON.stringify({
+      derive: { start_offset_hours: 24, length_hours: 48, align: 'hour' },
+      deploy_instant: SHIPPED_DEPLOY_INSTANT,
+      buckets: 24,
+    }),
+  );
+  withDoc(body, (path) => {
+    const r = runScript(['--doc', path, '--ruled-window', 'unit-after']);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /the doc fixes the after window at \(\+24 h, 24 h long\)/);
+  });
+});
+
+test('refuses a block whose alignment is not hour', () => {
+  const body = docWithBlock(
+    'unit-after',
+    JSON.stringify({
+      derive: { start_offset_hours: 24, length_hours: 24, align: 'day' },
+      deploy_instant: SHIPPED_DEPLOY_INSTANT,
+      buckets: 24,
+    }),
+  );
+  withDoc(body, (path) => {
+    const r = runScript(['--doc', path, '--ruled-window', 'unit-after']);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /does not state the alignment "hour"/);
+  });
+});
+
+test("the shipped record's own block cannot be steered to another window", () => {
+  // The shipped feb028e2-after block, with its offset edited from 24 to 0.
+  // The read must refuse: the block states the derivation, it is not a place
+  // to re-choose the window after the fact.
+  const body = docWithBlock(
+    'feb028e2-after',
+    JSON.stringify({
+      derive: { start_offset_hours: 0, length_hours: 24, align: 'hour' },
+      deploy_instant: SHIPPED_DEPLOY_INSTANT,
+      buckets: 24,
+    }),
+  );
+  withDoc(body, (path) => {
+    const r = runScript(['--doc', path, '--ruled-window', 'feb028e2-after']);
+    assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /the doc fixes the after window at \(\+24 h, 24 h long\)/);
+  });
+});
+
 test('refuses a command-line window that disagrees with the record block', () => {
   const body = docWithBlock(
     'unit-after',

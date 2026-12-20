@@ -58,6 +58,19 @@ const ORG_ID = "org-dry-grass-92330972";
 const METRICS = "public_network_transfer_bytes,private_network_transfer_bytes";
 const HOUR_MS = 3600_000;
 
+// The derivation's CONSTANTS are fixed by the measurement record's rules and
+// are enforced here exactly as scripts/fill_record.py enforces them
+// (AFTER_WINDOW_ALIGN / AFTER_WINDOW_START_OFFSET_HOURS /
+// AFTER_WINDOW_LENGTH_HOURS). The block STATES the derivation; it is not a
+// place to re-choose the window after the fact. Without this check the read
+// side would happily derive a DIFFERENT window from an edited block than the
+// fill side would accept -- and a window the fill refuses outright can never
+// be filled, which is exactly what the ruled-window design exists to
+// prevent.
+const AFTER_WINDOW_ALIGN = "hour";
+const AFTER_WINDOW_START_OFFSET_HOURS = 24;
+const AFTER_WINDOW_LENGTH_HOURS = 24;
+
 function usage(message) {
   if (message) console.error(`ERROR: ${message}`);
   console.error(
@@ -139,13 +152,17 @@ function deriveWindowFromDoc(docText, name) {
   }
   if (block.deploy_instant) {
     const derive = block.derive ?? {};
-    if (derive.align !== "hour") {
+    if (derive.align !== AFTER_WINDOW_ALIGN) {
       fail(
         `the '<!-- ruled-window: ${name} -->' block's derivation does not state the ` +
-          `alignment "hour" (it states ${JSON.stringify(derive.align)}) -- the window must ` +
+          `alignment ${JSON.stringify(AFTER_WINDOW_ALIGN)} (it states ${JSON.stringify(derive.align)}) -- the window must ` +
           "land on the grid the hourly series is measured on",
       );
     }
+    // The deploy instant is parsed BEFORE the constants are checked, so the
+    // two tools refuse in the same order: an unreadable instant first, then
+    // the constants, then the derivation itself.
+    const deployMs = parseInstant(String(block.deploy_instant), "deploy_instant");
     const offsetHours = Number(derive.start_offset_hours);
     const lengthHours = Number(derive.length_hours);
     if (!Number.isFinite(offsetHours) || !Number.isFinite(lengthHours)) {
@@ -154,9 +171,25 @@ function deriveWindowFromDoc(docText, name) {
           "'start_offset_hours' and 'length_hours'",
       );
     }
+    // The constants are the FILL's constants: the read derives the SAME window
+    // the fill would, or it refuses. An edited block that chose its own
+    // offset/length would produce a window the fill refuses, so the number
+    // could never be written back -- the read side must not be able to steer
+    // the window either.
+    if (
+      offsetHours !== AFTER_WINDOW_START_OFFSET_HOURS ||
+      lengthHours !== AFTER_WINDOW_LENGTH_HOURS
+    ) {
+      fail(
+        `the '<!-- ruled-window: ${name} -->' block's derivation is ` +
+          `(+${offsetHours} h, ${lengthHours} h long), but the doc fixes the after window at ` +
+          `(+${AFTER_WINDOW_START_OFFSET_HOURS} h, ${AFTER_WINDOW_LENGTH_HOURS} h long) -- the ` +
+          "derivation is stated in the block and enforced by the tool, so the block is not a " +
+          "place to re-choose the window after the fact",
+      );
+    }
     // FLOOR the instant to the hour, never ceil: the window must stay wholly
     // after the change. Mirrors scripts/fill_record.py's `derived_window`.
-    const deployMs = parseInstant(String(block.deploy_instant), "deploy_instant");
     const flooredMs = Math.floor(deployMs / HOUR_MS) * HOUR_MS;
     const fromMs = flooredMs + offsetHours * HOUR_MS;
     const toMs = fromMs + lengthHours * HOUR_MS;
