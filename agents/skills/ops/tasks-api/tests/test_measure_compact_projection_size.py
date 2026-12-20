@@ -580,6 +580,84 @@ class HeadRankMainTests(unittest.TestCase):
         self.assertNotIn("HEAD", fake.methods)
         self.assertEqual(payload["rankMode"], "get")
 
+    def test_a_failing_compact_measurement_publishes_no_board_wide_ratio(self):
+        """A ratio whose denominator drops a failed row is not published.
+
+        The numerator sums every ranked row while the denominator would sum
+        only the compact measurements that succeeded, so publishing it would
+        overstate the ratio in exactly the run that failed.
+        """
+        routes = self._routes()
+        routes["https://example.invalid/tasks/small/workflow-projection"] = (
+            500,
+            b"",
+        )
+        fake = FakeOpener(routes)
+        status, payload = self._run(
+            fake,
+            [
+                "--rank-mode",
+                "head",
+                "--discover",
+                "0",
+                "--top",
+                "1",
+                "--compact-all",
+                "--json",
+            ],
+        )
+        self.assertEqual(status, 1)
+        self.assertIsNone(payload["boardWideRatio"])
+        self.assertIn(
+            "do not cover the ranked set",
+            payload["boardWideRatioOmittedReason"],
+        )
+        self.assertEqual(payload["compactCoverage"]["compactErrors"], 1)
+        self.assertEqual(payload["compactCoverage"]["compactRows"], 1)
+        self.assertFalse(payload["compactCoverage"]["coversRankedSet"])
+
+    def test_get_rank_mode_reports_the_ranking_it_measured(self):
+        """A `get`-mode run ranked the whole board; its report says so."""
+        fake = FakeOpener(self._routes())
+        status, payload = self._run(
+            fake, ["--discover", "0", "--top", "1", "--json"]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(payload["rankedRows"], 2)
+        self.assertEqual(payload["rankedFullBytesTotal"], 50010)
+        self.assertEqual(
+            payload["ranking"],
+            [
+                {"taskId": "big", "fullBytes": 50000},
+                {"taskId": "small", "fullBytes": 10},
+            ],
+        )
+        self.assertIn("GET-measured", payload["rankingSource"])
+
+    def test_the_board_wide_ratio_states_where_each_side_came_from(self):
+        """The figure says which pass each side of the ratio came from."""
+        fake = FakeOpener(self._routes())
+        status, payload = self._run(
+            fake,
+            [
+                "--rank-mode",
+                "head",
+                "--discover",
+                "0",
+                "--top",
+                "1",
+                "--compact-all",
+                "--json",
+            ],
+        )
+        self.assertEqual(status, 0)
+        basis = payload["boardWideRatioBasis"]
+        self.assertIn("HEAD", basis["numeratorSource"])
+        self.assertEqual(basis["numeratorBytes"], 50010)
+        self.assertEqual(basis["denominatorBytes"], 510)
+        self.assertEqual(basis["inBandValidatedRows"], 1)
+        self.assertIn("different passes", basis["note"])
+
 
 class RecordedOutputDocTests(unittest.TestCase):
     """The recorded output must carry the numbers the run actually computed.
