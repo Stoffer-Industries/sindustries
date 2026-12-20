@@ -133,6 +133,7 @@ all_proxy="http://proxy.invalid:3128" \
   >/dev/null
 
 assert_proxy_free "${LOG_FILE}" "wrapper"
+
 assert_stub_invoked "${LOG_FILE}" "wrapper"
 
 if grep -q '^arg:calendar$' "${LOG_FILE}" &&
@@ -149,6 +150,63 @@ if grep -q '^GOG_PRESERVE_ME=keep-me$' "${LOG_FILE}"; then
 else
   fail "wrapper: unrelated env was dropped"
 fi
+
+# ---------------------------------------------------------------------------
+# 3. A calendar listing is paged by default: `gog` truncates at `--max 10`
+#    PER CALENDAR, oldest-first, with no error and exit 0 - so a multi-day
+#    window silently loses the later days. The wrapper must ask for every page.
+# ---------------------------------------------------------------------------
+echo "== wrapper: calendar listing pagination =="
+
+assert_argv_contains() {
+  local log_file="$1" context="$2" needle="$3"
+  if grep -qxF "arg:${needle}" "${log_file}"; then
+    pass "${context}: argv contains ${needle}"
+  else
+    fail "${context}: argv does NOT contain ${needle}"
+  fi
+}
+
+assert_argv_lacks() {
+  local log_file="$1" context="$2" needle="$3"
+  if grep -qxF "arg:${needle}" "${log_file}"; then
+    fail "${context}: argv unexpectedly contains ${needle}"
+  else
+    pass "${context}: argv does not contain ${needle}"
+  fi
+}
+
+: >"${LOG_FILE}"
+PATH="${STUB_DIR}:${PATH}" \
+GOG_STUB_LOG="${LOG_FILE}" \
+  bash "${WRAPPER}" calendar list --account someone@example.com --all \
+  --from 2026-12-21 --to 2026-12-22 \
+  >/dev/null
+
+assert_argv_contains "${LOG_FILE}" "calendar list" "--all-pages"
+assert_argv_contains "${LOG_FILE}" "calendar list" "--max"
+assert_argv_contains "${LOG_FILE}" "calendar list" "250"
+
+# An explicit --max from the caller is respected, not overridden.
+: >"${LOG_FILE}"
+PATH="${STUB_DIR}:${PATH}" \
+GOG_STUB_LOG="${LOG_FILE}" \
+  bash "${WRAPPER}" calendar list --account someone@example.com --max 5 \
+  >/dev/null
+
+assert_argv_contains "${LOG_FILE}" "calendar list (explicit --max)" "5"
+assert_argv_lacks "${LOG_FILE}" "calendar list (explicit --max)" "--all-pages"
+
+# A NON-calendar command must never receive --all-pages: `drive` and
+# `contacts` reject it outright ("unknown flag --all-pages").
+: >"${LOG_FILE}"
+PATH="${STUB_DIR}:${PATH}" \
+GOG_STUB_LOG="${LOG_FILE}" \
+  bash "${WRAPPER}" drive search "calendar" \
+  >/dev/null
+
+assert_argv_lacks "${LOG_FILE}" "drive search" "--all-pages"
+assert_argv_lacks "${LOG_FILE}" "drive search" "--max"
 
 # ---------------------------------------------------------------------------
 # 3. The sourceable shim defines gog() and produces a proxy-free child.

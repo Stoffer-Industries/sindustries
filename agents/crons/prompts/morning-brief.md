@@ -11,10 +11,11 @@ Process (fail-soft):
 1) Read today's memory file in workspace memory/ (YYYY-MM-DD.md) and previous day if present. If missing, continue.
 
 2) Pull calendar events for today AND tomorrow using gog calendar list:
-   gog calendar list --account quinnstoffer@gmail.com --all --from YYYY-MM-DD --to YYYY-MM-DD
+   gog calendar list --account quinnstoffer@gmail.com --all --from YYYY-MM-DD --to YYYY-MM-DD --max 250 --all-pages
    IMPORTANT: Replace YYYY-MM-DD with today's actual date (e.g. if today is April 23 2026, use --from 2026-04-23 --to 2026-04-25 to get today AND tomorrow).
    Times from gog are in UTC. Convert to NZT (UTC+13) for display (e.g. 02:30 UTC = 15:30 NZT same day).
    The --all flag shows ALL calendars shared with quinnstoffer@gmail.com including Tom's calendars.
+   The --max 250 --all-pages flags are REQUIRED, not optional: without them `gog` truncates at 10 events PER CALENDAR, returns the OLDEST ten, exits 0, and prints NO error - so a multi-day window silently loses the later days and the brief looks short. If the calendar section looks unexpectedly empty, check for a missing --all-pages before assuming there is nothing scheduled.
 
 3) Check pending bookmark approvals:
    jq -r '[.items | to_entries[] | select(.value.approvalStatus == "pending") | {id: ("#" + .value.approvalId), title: (.value.title // "" | .[:60]), topic: .value.approvalTopic}]' \
