@@ -149,10 +149,11 @@
       "The end-to-end suite now validates a production Clerk JWT against Supabase row-level security, proving authentication and row-level access together. A later production browser smoke exposed three sign-up and sign-in regressions; the repairs are merged, but final acceptance still depends on a clean real-account retest.",
       "Browser-error telemetry now indexes on service name, while authentication events keep only safe provider, operation, error-code, and status context. This tightens the production observability path ahead of cutover.",
       "The Supabase fallback sign-in path now runs without Clerk-only client options, and three real-app browser tests prove that a failed telemetry export cannot break sign-in, sign-up, or authenticated navigation. The next gate is a clean real-account production retest.",
-      "GymTrack agent endpoints and the browser telemetry relay moved from Vercel to Fly in production. The remaining browser cutover waits on a deployed CORS preflight for the production origin."
+      "GymTrack agent endpoints and the browser telemetry relay moved from Vercel to Fly in production. The remaining browser cutover waits on a deployed CORS preflight for the production origin.",
+      "Clerk sessions now use the configured third-party JWT verifier instead of Supabase Auth, and authorization headers take the encoded raw token string rather than a decoded token object."
     ],
     "startedAt": "2026-07-13",
-    "updatedAt": "2026-12-11",
+    "updatedAt": "2026-12-18",
     "links": [],
     "image": "/brand/studio/gymtrack-hero.jpg",
     "visibility": "published"

@@ -771,5 +771,25 @@
     "links": [],
     "evidence": "A successful production workflow re-run released the work that had remained gated during the outage.",
     "visibility": "published"
+  },
+  {
+    "title": "Tasks API workflow projection and conditional polling",
+    "slug": "tasks-api-workflow-projection-and-conditional-polling",
+    "releasedAt": "2026-12-12",
+    "summary": "Compact workflow reads and conditional polling now reduce repeated task payloads and database work.",
+    "type": "system",
+    "links": [],
+    "evidence": "The Tasks API now serves a compact workflow projection and durable list revision with ETag and If-None-Match support, so unchanged clients can reuse confirmed state without re-reading the collection.",
+    "visibility": "published"
+  },
+  {
+    "title": "Content Scheduler caller authentication gate",
+    "slug": "content-scheduler-caller-authentication-gate",
+    "releasedAt": "2026-12-17",
+    "summary": "Browser sessions and background workers now pass through one explicit caller-authentication gate.",
+    "type": "system",
+    "links": [],
+    "evidence": "The scheduler accepts verified Clerk sessions or configured service bearers and refuses startup when caller authentication is ambiguous.",
+    "visibility": "published"
   }
 ]
