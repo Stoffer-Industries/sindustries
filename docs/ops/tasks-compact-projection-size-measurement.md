@@ -150,7 +150,7 @@ the 12 busiest clear at worst 29.32x, the 20 busiest at worst 17.39x, and the
 artefact exits 0.
 
 **Not claimed:** that *every* task on the board clears 10x. It does not — only
-{ok} of 387 do, and one task at or above 100 KB sits at {outlier[0]['ratio']:.2f}x.
+50 of 387 do, and one task at or above 100 KB sits at 8.51x.
 If AC2 is read as "every task above some size threshold" rather than "the busiest
 tasks", the box must come back down and the follow-up slice below is required.
 
