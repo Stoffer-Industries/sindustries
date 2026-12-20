@@ -164,7 +164,7 @@ The script now states this in the report itself (`boardWideRatioBasis`) and
 publishes the ratio only when the compact set covers the ranked set with no
 failed compact measurement; otherwise it publishes `null` and the reason.
 
-### Reproduction check — 2026-12-20 07:1x Z (after the review round)
+### Reproduction check — 2026-12-20 07:04 Z (after the review round)
 
 The same one-command run, on the script as it now stands, with the review
 round's three fixes in place:
