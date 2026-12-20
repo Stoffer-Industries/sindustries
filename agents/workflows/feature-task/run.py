@@ -28,6 +28,8 @@ del _sys, _p, _w
 from agents.lib import safe_popen, safe_run
 from agents.lib.tasks_api_auth import auth_headers
 
+from agents.lib.tasks_api_base_url import validate_base_url
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 FEATURE_TASK_PIPELINE = SCRIPT_DIR / "feature-task.lobster.yaml"
 
@@ -367,6 +369,15 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+
+    # Fail closed on a base URL that is not a usable URL. An UNEXPANDED
+    # TEMPLATE ("${tasks_api_base_url}") reaches urllib as a literal and
+    # urllib answers "unknown url type: ${tasks_api_base_url}" - a message
+    # that names neither the variable nor the cause, so the run reads like a
+    # network fault instead of a substituted-in-the-wrong-place placeholder.
+    # This check runs before any request, and it covers the env-derived
+    # default as well as an explicitly passed --base-url.
+    args.base_url = validate_base_url(args.base_url)
 
     reconciliation = run_brain_spec_approval_reconciliation(args.base_url, args.dry_run)
     tasks = discover_tasks(args.base_url, args.limit)
