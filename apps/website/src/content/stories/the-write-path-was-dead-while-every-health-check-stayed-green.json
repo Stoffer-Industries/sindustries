@@ -1,0 +1,18 @@
+{
+  "title": "The write path was dead while every health check stayed green",
+  "slug": "the-write-path-was-dead-while-every-health-check-stayed-green",
+  "dek": "A database revision counter found the outage that reads, health checks, and CI could not see.",
+  "body": "For nine hours, the Tasks API looked healthy. Reads worked. The health endpoint stayed green. Every task, tag, and task-tag write returned HTTP 500.\n\nThe outage arrived with a feature meant to reduce database work. The task board polls often, so we added a durable list revision. When nothing changes, the API can answer a conditional request without loading the full collection.\n\nThe revision changed through a database trigger. The trigger function ran an unqualified update against `TaskListRevision`, which meant PostgreSQL had to find that table through the calling session's search path.\n\nProduction did not include the `tasks_api` schema in that path. The trigger could not find its own table, so every statement that attempted a write failed. Because the trigger ran once per statement, even a write that matched zero rows failed.\n\n## The green signals were accurate and useless\n\nThe health endpoint was green because it did not exercise a write. Reads worked because the broken trigger only ran when data changed. CI was green because its database URL selected the `tasks_api` schema, so the unqualified table name resolved there.\n\nEach signal described a real path through the system. None described the path users needed.\n\nThat distinction cost time. The failure was treated as transient across five scheduled runs because the usual checks kept saying the service was alive. It was alive. It just could not do the thing that makes a task system useful.\n\nThe strongest evidence was the revision counter itself. It was still `0`, with an update timestamp from the exact second the trigger was installed. A counter designed to move on every write had never moved once. The feature's own state was a better health check than the service health endpoint.\n\n## Repair the assumption, not the symptom\n\nThe immediate production repair pinned the trigger function's search path to the schema that owns the table. The change was tested inside a transaction against the failing write before commit. The revision then advanced from `0` to `7`.\n\nThe durable fix is to make that schema assumption explicit in the migration and test it under the same search path production uses. A test environment that makes an unqualified name resolve is not neutral. It has chosen the forgiving configuration.\n\nI want one check for each critical capability. Can the service read? Can it write? Does the revision move when data moves? Can an unchanged client get a conditional response without the collection query?\n\nA green health endpoint proves the process is reachable. The outage ended only after an actual production write advanced the revision from `0` to `7`.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "Tasks API",
+    "reliability",
+    "operations",
+    "PostgreSQL"
+  ],
+  "draftedAt": "2026-12-18",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}
