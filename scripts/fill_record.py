@@ -83,12 +83,24 @@ BLOCK_NAME_RE = re.compile(r"`(?P<name>[a-z0-9-]+-series)`")
 ANCHOR_RE = re.compile(r"<!--\s*series-block:\s*(?P<name>[a-z0-9-]+)\s*-->")
 
 # The document anchor that binds the AUTHORITATIVE ruled window to a row.
+# The name is ANY name, not just 'before'/'after': a record that carries
+# more than one A/B (this record carries §3's pair and §5's pair) gives
+# each window its own name, and the fill resolves the block BY that name.
 RULED_ANCHOR_RE = re.compile(
-    r"(?m)^<!--\s*ruled-window:\s*(?P<name>before|after)\s*-->\s*$"
+    r"(?m)^<!--\s*ruled-window:\s*(?P<name>[a-z0-9-]+)\s*-->\s*$"
 )
 PROJECTION_ADMISSIBILITY_ANCHOR_RE = re.compile(
-    r"(?m)^<!--\s*projection-admissibility:\s*after\s*-->\s*$"
+    r"(?m)^<!--\s*projection-admissibility:\s*(?P<name>[a-z0-9-]+)\s*-->\s*$"
 )
+
+# The LEVEL-2 heading that opens a section.  A window's SCOPE is the level-2
+# section its ruled-window block lives in: the window's RULING (§5.1) and
+# the window's RECORD table (§5.2) are sibling SUBSECTIONS of one level-2
+# section, so the scope must not cut at every heading -- but it must cut at
+# the level-2 boundary, because that is where the two tables that share a
+# row prefix (§3.3's and §5.2's both carry '| Before (production') are
+# separated.
+SECTION_HEADING_RE = re.compile(r"(?m)^##\s+(?P<title>.+?)\s*$")
 
 FENCE_RE = re.compile(r"```json\n(?P<body>.*?)\n```", re.S)
 
@@ -165,33 +177,101 @@ def build_writes_cell(count: int, instant: str, lag: int, note: str = "") -> str
     return cell
 
 
-def row_cells(doc: str, prefix: str):
-    rows = [ln for ln in doc.splitlines() if ln.startswith(prefix)]
+def section_title_at(doc: str, offset: int) -> str:
+    """The title of the level-2 section that contains a character offset."""
+    title = ""
+    for m in SECTION_HEADING_RE.finditer(doc):
+        if m.start() > offset:
+            break
+        title = m.group("title").strip()
+    return title
+
+
+def section_bounds(doc: str, title: str):
+    """The span of the level-2 section with this exact title.
+
+    The span is computed in the document being searched, never cached as
+    offsets: the fill rewrites the document as it goes, and a cached span
+    would drift the moment the first write changed the text before it.
+    """
+    starts = [
+        m for m in SECTION_HEADING_RE.finditer(doc)
+        if m.group("title").strip() == title
+    ]
+    if len(starts) != 1:
+        fail(f"expected exactly 1 '## {title}' section, found {len(starts)}")
+    start = starts[0].start()
+    end = len(doc)
+    nxt = SECTION_HEADING_RE.search(doc, starts[0].end())
+    if nxt is not None:
+        end = nxt.start()
+    return start, end
+
+
+def _rows_with_prefix(doc: str, prefix: str, scope=None):
+    """Every row that starts with `prefix`, as (offset, row text).
+
+    When a scope is given (the title of a level-2 section), only the rows
+    INSIDE that section are considered: a prefix that matches two tables in
+    two sections is not ambiguous when the window's own section is known,
+    and it is refused when it is not.
+    """
+    bounds = None
+    if scope:
+        bounds = section_bounds(doc, scope)
+    rows = []
+    offset = 0
+    for line in doc.splitlines(keepends=True):
+        text = line[:-1] if line.endswith("\n") else line
+        if text.startswith(prefix):
+            if bounds is None or (bounds[0] <= offset < bounds[1]):
+                rows.append((offset, text))
+        offset += len(line)
+    return rows
+
+
+def _scope_where(scope) -> str:
+    if not scope:
+        return " in the whole document"
+    return f" in section {scope!r}"
+
+
+def row_cells(doc: str, prefix: str, scope=None):
+    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
     if len(rows) != 1:
-        fail(f"expected exactly 1 '{prefix}' row, found {len(rows)}")
+        fail(
+            f"expected exactly 1 '{prefix}' row{_scope_where(scope)}, "
+            f"found {len(rows)}"
+        )
     cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
     if len(cells) != 6:
         fail(f"the {prefix!r} row has {len(cells)} cells, expected 6")
     return rows[0], cells
 
 
-def confound_row(doc: str, prefix: str):
+def confound_row(doc: str, prefix: str, scope=None):
     """A 3-cell §3.3 row (the deploy gap, the separation): its text and cells."""
-    rows = [ln for ln in doc.splitlines() if ln.startswith(prefix)]
+    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
     if len(rows) != 1:
-        fail(f"expected exactly 1 '{prefix}' row, found {len(rows)}")
+        fail(
+            f"expected exactly 1 '{prefix}' row{_scope_where(scope)}, "
+            f"found {len(rows)}"
+        )
     cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
     if len(cells) != 3:
         fail(f"the {prefix!r} row has {len(cells)} cells, expected 3")
     return rows[0], cells
 
 
-def series_row(doc: str, window: str):
+def series_row(doc: str, window: str, scope=None):
     """The series row for one window: its text, its cells and its block name."""
     prefix = SERIES_ROW_PREFIX[window]
-    rows = [ln for ln in doc.splitlines() if ln.startswith(prefix)]
+    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
     if len(rows) != 1:
-        fail(f"expected exactly 1 '{prefix}' series row, found {len(rows)}")
+        fail(
+            f"expected exactly 1 '{prefix}' series row{_scope_where(scope)}, "
+            f"found {len(rows)}"
+        )
     cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
     if len(cells) != 4:
         fail(f"the {prefix!r} series row has {len(cells)} cells, expected 4")
@@ -204,12 +284,22 @@ def series_row(doc: str, window: str):
     return rows[0], cells, m.group("name")
 
 
-def block_span(doc: str, name: str):
+def block_span(doc: str, name: str, scope=None):
     """The span of the fenced JSON block anchored to `name`."""
     anchors = [a for a in ANCHOR_RE.finditer(doc) if a.group("name") == name]
     if len(anchors) != 1:
         fail(f"expected exactly 1 '<!-- series-block: {name} -->' anchor, found {len(anchors)}")
     anchor = anchors[0]
+    if scope:
+        bounds = section_bounds(doc, scope)
+        if not (bounds[0] <= anchor.start() < bounds[1]):
+            fail(
+                f"the 'series-block: {name}' anchor is in section "
+                f"{section_title_at(doc, anchor.start())!r}, not in the window's "
+                f"own section {scope!r} -- a window's series is written into "
+                "that window's own block, and a block that lives in another "
+                "section is another window's witness"
+            )
     fences = [f for f in FENCE_RE.finditer(doc) if f.start() > anchor.end()]
     if not fences:
         fail(f"no fenced JSON block follows the 'series-block: {name}' anchor")
@@ -220,12 +310,18 @@ def is_pending(body: str) -> bool:
     return '"status": "PENDING"' in body
 
 
-def ruled_block(doc: str, name: str):
-    """The authoritative ruled window for one row, read from the document.
+def ruled_anchor(doc: str, name: str):
+    """The authoritative ruled window for one name, and the SECTION it lives in.
 
     The ruled window lives in ONE place -- a fenced JSON block anchored
     `<!-- ruled-window: <name> -->` -- and never in a table cell the fill
     rewrites.  Returns None when the document rules no window for that row.
+
+    The section is the window's SCOPE: every row, series block and
+    admissibility artefact the fill binds for this window must live in it.
+    Without a scope, a prefix that matches two tables (§3.3's and §5.2's
+    both carry '| Before (production') is ambiguous, and a series row that
+    names another window's block sends the write to the wrong place.
     """
     anchors = [a for a in RULED_ANCHOR_RE.finditer(doc) if a.group("name") == name]
     if len(anchors) > 1:
@@ -234,7 +330,7 @@ def ruled_block(doc: str, name: str):
             f"found {len(anchors)}"
         )
     if not anchors:
-        return None
+        return None, None
     anchor = anchors[0]
     fences = [f for f in FENCE_RE.finditer(doc) if f.start() > anchor.end()]
     if not fences:
@@ -245,17 +341,40 @@ def ruled_block(doc: str, name: str):
         fail(f"the 'ruled-window: {name}' block is not valid JSON: {exc}")
     if not isinstance(body, dict):
         fail(f"the 'ruled-window: {name}' block is not an object")
+    return body, section_title_at(doc, anchors[0].start())
+
+
+def ruled_block(doc: str, name: str):
+    """The authoritative ruled window for one row, read from the document."""
+    body, _scope = ruled_anchor(doc, name)
     return body
 
 
-def projection_admissibility_span(doc: str):
-    """The fenced JSON evidence block for the after-window queue instrument."""
-    anchors = list(PROJECTION_ADMISSIBILITY_ANCHOR_RE.finditer(doc))
+def projection_admissibility_span(doc: str, name: str = "after", scope=None):
+    """The fenced JSON evidence block for one window's queue instrument.
+
+    The anchor is per WINDOW, not per record: the artefact proves that
+    THIS window's hours are covered, so the evidence block that carries it
+    lives in the same section as that window's own block.
+    """
+    anchors = [
+        a for a in PROJECTION_ADMISSIBILITY_ANCHOR_RE.finditer(doc)
+        if a.group("name") == name
+    ]
     if len(anchors) != 1:
         fail(
-            "expected exactly 1 '<!-- projection-admissibility: after -->' "
+            f"expected exactly 1 '<!-- projection-admissibility: {name} -->' "
             f"anchor, found {len(anchors)}"
         )
+    if scope:
+        bounds = section_bounds(doc, scope)
+        if not (bounds[0] <= anchors[0].start() < bounds[1]):
+            fail(
+                f"the 'projection-admissibility: {name}' anchor is in section "
+                f"{section_title_at(doc, anchors[0].start())!r}, not in the "
+                f"window's own section {scope!r} -- the queue-instrument "
+                "evidence must be the evidence for THIS window"
+            )
     fences = [f for f in FENCE_RE.finditer(doc) if f.start() > anchors[0].end()]
     if not fences:
         fail("no fenced JSON block follows the projection-admissibility anchor")
@@ -680,6 +799,23 @@ def main() -> None:
     ap.add_argument("out_path")
     ap.add_argument("writes_path")
     ap.add_argument("--row", choices=("before", "after"), default="before")
+    ap.add_argument(
+        "--ruled-window",
+        help=(
+            "the name of the 'ruled-window: <name>' block that governs this "
+            "fill (default: the row's own name). The block's section is the "
+            "window's SCOPE: every row, series block and admissibility "
+            "artefact bound to this window must live in it."
+        ),
+    )
+    ap.add_argument(
+        "--before-window",
+        help=(
+            "the name of the 'ruled-window: <name>' block that carries the "
+            "BEFORE window this row is compared against (default: 'before'). "
+            "It is named explicitly, never guessed from the row's own name."
+        ),
+    )
     ap.add_argument("--allow-lag-mismatch", action="store_true")
     ap.add_argument(
         "--projection-admissibility",
@@ -720,10 +856,18 @@ def main() -> None:
     # The ruled window is read from the document's `ruled-window` block, never
     # from a table cell the fill rewrites, so the guard cannot be circular and
     # cannot be closed by rewriting the cell it was supposed to compare with.
-    ruled = ruled_block(doc, args.row)
+    # The window's IDENTITY is its ruled-window block's NAME.  The block is
+    # resolved by that name, and the section it lives in is the window's
+    # SCOPE: a row prefix that matches two tables (§3.3's and §5.2's both
+    # carry '| Before (production') is resolved inside the window's own
+    # section, and a series block that lives in another section is refused
+    # rather than written into.
+    window_name = args.ruled_window or args.row
+    before_name = args.before_window or "before"
+    ruled, scope = ruled_anchor(doc, window_name)
     if ruled is None:
         fail(
-            f"the document carries no 'ruled-window: {args.row}' block -- the window "
+            f"the document carries no 'ruled-window: {window_name}' block -- the window "
             "must live in one authoritative place (not in a table cell the fill "
             "rewrites), and the fill compares the read against it: for the "
             "before-row it is the ruled window, for the after-row it is the window "
@@ -732,6 +876,7 @@ def main() -> None:
     eff_from = eff_to = None
     reanchor = None
     derive_note = None
+    derived = True
     if args.row == "after":
         if ruled.get("reanchor"):
             fail(
@@ -741,23 +886,35 @@ def main() -> None:
             )
         # The after window's derivation is BOUNDED by the before window's
         # close, so the instant cannot be mistyped into the before window
-        # itself.  That bound is read from the before row's own authority.
-        before_ruled = ruled_block(doc, "before")
+        # itself.  That bound is read from the before row's own authority --
+        # named explicitly, because a record can carry more than one pair.
+        before_ruled = ruled_block(doc, before_name)
         if before_ruled is None:
             fail(
-                "the document carries no 'ruled-window: before' block -- the "
+                f"the document carries no 'ruled-window: {before_name}' block -- the "
                 "after window's derivation is bounded by the before window's "
                 "close, and that bound must be read from the before row's own "
                 "authority"
             )
         _before_from, before_close, _before_reanchor = effective_window(
-            before_ruled, "before"
+            before_ruled, before_name
         )
-        eff_from, eff_to, derive_note, floored_instant, deploy_gap, exact_gap = (
-            derived_window(ruled, args.row, before_close=before_close)
-        )
+        if window_name != args.row and (ruled.get("ruled") or {}).get("from"):
+            # A NAMED window may be RULED in its own block -- the read tool
+            # already accepts exactly this ('ruled-window: <name>' with its
+            # own 'ruled' window), so the fill must accept it too or the two
+            # would disagree about one window.  The built-in 'after' row
+            # keeps its DERIVED rule: its derivation is the method's rule, and
+            # changing it is a ruling, not a tool change.
+            eff_from, eff_to, reanchor = effective_window(ruled, window_name)
+            derive_note = None
+            derived = False
+        else:
+            eff_from, eff_to, derive_note, floored_instant, deploy_gap, exact_gap = (
+                derived_window(ruled, window_name, before_close=before_close)
+            )
     else:
-        eff_from, eff_to, reanchor = effective_window(ruled, args.row)
+        eff_from, eff_to, reanchor = effective_window(ruled, window_name)
     if window.get("from") != eff_from or window.get("to") != eff_to:
         if args.row == "before":
             authority = (
@@ -804,7 +961,7 @@ def main() -> None:
             )
         projection_artifact = json.load(open(args.projection_admissibility))
         validate_projection_admissibility(projection_artifact, eff_from, eff_to)
-        projection_span = projection_admissibility_span(doc)
+        projection_span = projection_admissibility_span(doc, window_name, scope)
         projection_body_before = projection_span.group("body")
         if not is_pending(projection_body_before):
             fail("the projection-admissibility block is not the PENDING placeholder")
@@ -830,7 +987,7 @@ def main() -> None:
             ruled_buckets = int(ruled_buckets)
         except (TypeError, ValueError):
             fail(
-                f"the 'ruled-window: {args.row}' block's buckets is not a "
+            f"the 'ruled-window: {window_name}' block's buckets is not a "
                 f"number: {ruled_buckets!r}"
             )
         if ruled_buckets != buckets:
@@ -840,16 +997,16 @@ def main() -> None:
             )
 
     # --- the series blocks: one per series row, written one at a time -----
-    before_row, before_cells, before_block = series_row(doc, "before")
-    after_row, after_cells, after_block = series_row(doc, "after")
+    before_row, before_cells, before_block = series_row(doc, "before", scope)
+    after_row, after_cells, after_block = series_row(doc, "after", scope)
     if before_block == after_block:
         fail(f"both series rows name the same block ({before_block!r})")
 
     target_name = before_block if args.row == "before" else after_block
     other_name = after_block if args.row == "before" else before_block
 
-    target = block_span(doc, target_name)
-    other = block_span(doc, other_name)
+    target = block_span(doc, target_name, scope)
+    other = block_span(doc, other_name, scope)
     if not is_pending(target.group("body")):
         fail(
             f"the '{target_name}' block is not the PENDING placeholder — the "
@@ -940,7 +1097,7 @@ def main() -> None:
 
     note = ""
     if args.row == "after":
-        _, before_data_cells = row_cells(doc, "| Before (production)")
+        _, before_data_cells = row_cells(doc, "| Before (production", scope)
         before_lag = lag_seconds_of(before_data_cells[4])
         if before_lag is None:
             fail(
@@ -965,8 +1122,8 @@ def main() -> None:
     # --- the row being filled ---------------------------------------------
     # The prefix stops before the cell separator on purpose: a row that has
     # been re-anchored carries a longer Window cell and must still be found.
-    prefix = "| Before (production)" if args.row == "before" else "| After (production)"
-    row, cells = row_cells(doc, prefix)
+    prefix = "| Before (production" if args.row == "before" else "| After (production"
+    row, cells = row_cells(doc, prefix, scope)
 
     if args.row == "after":
         # The after row's boundaries are written from the DERIVATION (the
@@ -1009,10 +1166,10 @@ def main() -> None:
 
     # --- the series row of the window being filled -------------------------
     if args.row == "before":
-        srow, scells, _ = series_row(doc, "before")
+        srow, scells, _ = series_row(doc, "before", scope)
         scells[1] = f"{eff_from} → {eff_to}"
     else:
-        srow, scells, _ = series_row(doc, "after")
+        srow, scells, _ = series_row(doc, "after", scope)
         scells[1] = f"{eff_from} → {eff_to}"
     if "pending" not in scells[2].lower():
         # The before row's bucket count is ruled in advance (24); the after
@@ -1029,13 +1186,13 @@ def main() -> None:
     scells[2] = str(len(series))
     doc = doc.replace(srow, "| " + " | ".join(scells) + " |", 1)
 
-    if args.row == "after":
+    if args.row == "after" and derived:
         # The deploy gap and the separation are DERIVED from the SAME floored
         # instant the window is derived from, and the fill writes BOTH.  A cell
         # the record names but the tool leaves pending is a cell the record
         # cannot claim — and the separation is what §3.2 reads the comparison
         # against.
-        gap_row, gap_cells = confound_row(doc, "| Deploy gap")
+        gap_row, gap_cells = confound_row(doc, "| Deploy gap", scope)
         gap_cells[2] = (
             f"{fmt_lag(deploy_gap)} — from the before-window's close "
             f"({before_close}) to the recorded deploy instant, floored to the "
@@ -1045,7 +1202,7 @@ def main() -> None:
             f"{fmt_lag(exact_gap - deploy_gap).lstrip('+')}"
         )
         doc = doc.replace(gap_row, "| " + " | ".join(gap_cells) + " |", 1)
-        sep_row, sep_cells = confound_row(doc, "| Before→after separation")
+        sep_row, sep_cells = confound_row(doc, "| Before→after separation", scope)
         sep_cells[2] = (
             f"deploy gap + 48 h = {fmt_lag(deploy_gap + 48 * 3600)} — the distance "
             "between the two windows' midpoints"
@@ -1057,7 +1214,7 @@ def main() -> None:
     # write it did not make. Re-read the written document and prove the
     # target block carries the series and that the other block is untouched.
     written = doc
-    written_target = block_span(written, target_name)
+    written_target = block_span(written, target_name, scope)
     written_body = written_target.group("body")
     if is_pending(written_body):
         fail(f"the '{target_name}' block is still PENDING in the written document")
@@ -1072,14 +1229,14 @@ def main() -> None:
         )
     if parsed[0].get("timeframe_start") != series[0].get("timeframe_start"):
         fail("the written series' first bucket does not match the read's")
-    written_other = block_span(written, other_name)
+    written_other = block_span(written, other_name, scope)
     other_body_now = written_other.group("body")
     other_body_before = other.group("body")
     if other_body_now != other_body_before:
         fail(f"the '{other_name}' block was modified — only the filled row's block may change")
 
     if args.row == "after":
-        written_projection = projection_admissibility_span(written)
+        written_projection = projection_admissibility_span(written, window_name, scope)
         try:
             written_projection_artifact = json.loads(written_projection.group("body"))
         except Exception as exc:  # noqa: BLE001
