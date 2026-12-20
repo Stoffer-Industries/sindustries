@@ -37,6 +37,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Bootstrap `agents.lib` so the shared Tasks API base-URL validator is
+# importable under a plain `python3 <this>.py` invocation. Walks up from
+# `__file__` looking for a directory containing `agents/lib/`.
+import sys as _sys
+from pathlib import Path as _p
+_w = next(
+    (a for a in [_p(__file__).resolve().parent, *_p(__file__).resolve().parents]
+     if (a / "agents" / "lib").is_dir()), None)
+if _w is not None and str(_w) not in _sys.path:
+    _sys.path.insert(0, str(_w))
+del _sys, _p, _w
+
+from agents.lib.tasks_api_base_url import validate_base_url
+
 
 _SUPPORTED_AGENT_IDS = frozenset({"quinn", "rowan", "ash", "ivy", "lox", "vara"})
 
@@ -557,10 +571,7 @@ def service_token_env(name: str) -> str | None:
 
 
 def get_base_url() -> str:
-    base = (os.getenv("TASKS_API_BASE_URL") or "").strip()
-    if not base:
-        raise SystemExit("TASKS_API_BASE_URL is required")
-    return base
+    return validate_base_url(os.getenv("TASKS_API_BASE_URL") or "")
 
 
 def get_task(task_id: str, base_url: str | None = None) -> dict:
