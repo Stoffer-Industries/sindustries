@@ -365,7 +365,7 @@ def partition_results(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run one feature-task workflow pass for every active feature task")
-    parser.add_argument("--base-url", default=os.environ.get("TASKS_API_BASE_URL", DEFAULT_BASE_URL))
+    parser.add_argument("--base-url", default=None)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -377,7 +377,20 @@ def main() -> int:
     # network fault instead of a substituted-in-the-wrong-place placeholder.
     # This check runs before any request, and it covers the env-derived
     # default as well as an explicitly passed --base-url.
-    args.base_url = validate_base_url(args.base_url)
+    #
+    # An EXPLICIT --base-url gets its OWN message: the operator who passed
+    # the flag did not come from ~/.openclaw/.env, so a message that tells
+    # them to edit that file sends them to the wrong place.
+    explicit_base_url = args.base_url
+    base_url = (
+        explicit_base_url
+        if explicit_base_url is not None
+        else os.environ.get("TASKS_API_BASE_URL", DEFAULT_BASE_URL)
+    )
+    args.base_url = validate_base_url(
+        base_url,
+        source="--base-url" if explicit_base_url is not None else "TASKS_API_BASE_URL",
+    )
 
     reconciliation = run_brain_spec_approval_reconciliation(args.base_url, args.dry_run)
     tasks = discover_tasks(args.base_url, args.limit)

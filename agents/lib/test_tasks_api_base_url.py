@@ -40,6 +40,15 @@ class ValidateBaseUrlTests(unittest.TestCase):
             "http://localhost:4001/api/v1",
         )
 
+    def test_accepts_an_uppercase_scheme_because_urllib_does(self):
+        # urllib is case-INSENSITIVE about the scheme ("HTTPS://host" is a
+        # valid URL for it), so a guard that compares case-sensitively would
+        # reject a URL urllib would have accepted.
+        self.assertEqual(
+            validate_base_url("HTTPS://tasks-api.sindustries.co.nz/api/v1"),
+            "HTTPS://tasks-api.sindustries.co.nz/api/v1",
+        )
+
     def test_rejects_the_unexpanded_placeholder_that_broke_the_lobsters(self):
         with self.assertRaises(SystemExit) as caught:
             validate_base_url("${tasks_api_base_url}")

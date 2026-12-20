@@ -230,6 +230,15 @@ def resolve_default_token() -> str:
 
 
 def api_request(method: str, base_url: str, path: str, payload=None, *, token: str | None = None):
+    # Fail closed on a base URL that is not a usable URL, BEFORE any request is
+    # attempted. `get_base_url()` validates the env-derived value, but a caller
+    # that passes an explicit base_url reaches this function without that
+    # check - and on 2026-12-18 that explicit path is exactly how an
+    # UNEXPANDED PLACEHOLDER ("${tasks_api_base_url}") reached urllib, whose
+    # answer ("unknown url type: ${tasks_api_base_url}") named neither the
+    # cause nor the variable to fix. Every path that turns a base URL into a
+    # request validates it first.
+    base_url = validate_base_url(base_url)
     url = f"{base_url.rstrip('/')}{path}"
     data = None
     # One credential-resolution path for the whole client: `_auth_headers`
@@ -585,7 +594,10 @@ def get_task(task_id: str, base_url: str | None = None) -> dict:
     ``fetch_task_detail`` path had this same ``or {}`` guard; restoring it
     here keeps both readers equivalent.
     """
-    base = base_url or get_base_url()
+    # Validate on THIS path too: a caller that passes an explicit base_url
+    # never goes through `get_base_url()`, so without this line the explicit
+    # value reached urllib unvalidated.
+    base = validate_base_url(base_url or get_base_url())
     resp = api_request("GET", base, f"/tasks/{task_id}")
     if isinstance(resp, dict) and "data" in resp:
         data = resp["data"]

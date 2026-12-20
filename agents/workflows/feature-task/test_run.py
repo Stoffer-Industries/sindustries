@@ -29,6 +29,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
@@ -125,6 +126,45 @@ class PartitionResultsTests(unittest.TestCase):
         # is either reported as an error or as a skip, never silently lost.
         failing = [r for r in results if r.get("returncode") != 0 or r.get("error")]
         self.assertEqual(len(errors) + len(skipped), len(failing))
+
+
+class FeatureTaskBaseUrlGuardTests(unittest.TestCase):
+    """The feature-task runner must fail closed on an EXPLICIT --base-url
+    before any network call, and the message must name the flag the operator
+    actually passed.
+
+    Delete-the-line check: delete `validate_base_url(...)` from run.py's main()
+    and this test FAILS, because the stubs below raise instead of the guard.
+    """
+
+    def _run_with_base_url(self, value: str) -> str:
+        # Both stubs sit behind the guard in main(); if the guard is gone the
+        # runner reaches them and the test fails.
+        with patch.object(sys, "argv", ["run.py", "--base-url", value]), patch.object(
+            run,
+            "run_brain_spec_approval_reconciliation",
+            side_effect=AssertionError("network reached"),
+        ), patch.object(
+            run,
+            "discover_tasks",
+            side_effect=AssertionError("network reached"),
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                run.main()
+        return str(caught.exception)
+
+    def test_an_explicit_placeholder_base_url_is_rejected_with_its_own_message(self):
+        message = self._run_with_base_url("${tasks_api_base_url}")
+        self.assertIn("UNEXPANDED PLACEHOLDER", message)
+        # The operator passed a flag, not an env var: the message names the
+        # flag, not ~/.openclaw/.env.
+        self.assertIn("--base-url", message)
+        self.assertNotIn("unknown url type", message)
+
+    def test_an_explicit_non_http_base_url_is_rejected_with_its_own_message(self):
+        message = self._run_with_base_url("ftp://tasks-api.invalid")
+        self.assertIn("not an http(s) URL", message)
+        self.assertIn("--base-url", message)
 
 
 if __name__ == "__main__":
