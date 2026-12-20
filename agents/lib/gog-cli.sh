@@ -39,4 +39,39 @@ set -euo pipefail
 
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 
-exec gog "$@"
+# ---------------------------------------------------------------------------
+# Calendar listings default to `--max 10` PER CALENDAR and truncate SILENTLY:
+# no error, exit 0, and the OLDEST ten events win, so a multi-day window
+# silently loses the later days. The Morning Brief cron is built on exactly
+# that call, so its calendar section has been short.
+#
+# The fix is `--max 250 --all-pages`, and it is applied HERE - at the one
+# entry point every repo-owned `gog` call goes through - so no future caller
+# can inherit the truncation.
+#
+# It is applied to CALENDAR listing commands ONLY, and only when the caller
+# did not set the flags itself: `drive` and `contacts` reject `--all-pages`
+# outright ("unknown flag --all-pages"), so this must never be global.
+# ---------------------------------------------------------------------------
+_gog_args=("$@")
+_gog_group=""
+for _gog_arg in "${_gog_args[@]:0:2}"; do
+  case "${_gog_arg}" in
+    -*) continue ;;
+    *) _gog_group="${_gog_arg}"; break ;;
+  esac
+done
+
+if [[ "${_gog_group}" == "calendar" || "${_gog_group}" == "cal" ]]; then
+  _gog_has_paging=0
+  for _gog_arg in "${_gog_args[@]}"; do
+    case "${_gog_arg}" in
+      --max|--max=*|--all-pages) _gog_has_paging=1; break ;;
+    esac
+  done
+  if [[ "${_gog_has_paging}" == "0" ]]; then
+    _gog_args+=(--max 250 --all-pages)
+  fi
+fi
+
+exec gog "${_gog_args[@]}"
