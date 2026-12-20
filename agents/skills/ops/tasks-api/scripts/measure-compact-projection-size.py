@@ -104,10 +104,24 @@ def verdict(
 class TasksApi:
     """Minimal read-only Tasks API client that records transferred body bytes."""
 
-    def __init__(self, base_url: str, token: str, timeout: int = 60) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        timeout: int = 60,
+        min_ratio: float = MIN_RATIO,
+        baseline_full: int = BASELINE_FULL_BYTES,
+        baseline_compact: int = BASELINE_COMPACT_BYTES,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        # The requested floor and baseline are carried here, not re-read at the
+        # call site, so a measurement can never be graded against a different
+        # floor than the one the caller asked for.
+        self.min_ratio = min_ratio
+        self.baseline_full = baseline_full
+        self.baseline_compact = baseline_compact
         # A proxy-free opener: the live route is not reachable through one.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -142,7 +156,13 @@ class TasksApi:
             raise MeasurementError(
                 f"GET /tasks/{task_id}/workflow-projection -> HTTP {compact_status}"
             )
-        result = verdict(len(full_raw), len(compact_raw))
+        result = verdict(
+            len(full_raw),
+            len(compact_raw),
+            self.min_ratio,
+            self.baseline_full,
+            self.baseline_compact,
+        )
         result["taskId"] = task_id
         result["fullStatus"] = status
         result["compactStatus"] = compact_status
@@ -197,8 +217,17 @@ def read_env() -> tuple[str, str]:
     return base_url, token
 
 
-def report(measurements: list[dict], min_ratio: float) -> int:
-    """Print the human-readable report. Returns the process exit status."""
+def report(
+    measurements: list[dict],
+    min_ratio: float,
+    errors: list[dict] | None = None,
+) -> int:
+    """Print the human-readable report. Returns the process exit status.
+
+    An unmeasured candidate is a candidate whose ratio is unknown, not a
+    candidate that passed: a run with an incomplete sample fails closed.
+    """
+    errors = errors or []
     print("AC2 — compact task response vs full task detail (production)")
     print(
         f"{'task':<38} {'full B':>9} {'compact B':>10} {'ratio':>8}  floor"
@@ -221,6 +250,7 @@ def report(measurements: list[dict], min_ratio: float) -> int:
         f"{'held' if worst['holdsBaseline'] else 'NOT held'})"
     )
     failures = [item for item in measurements if not item["passesFloor"]]
+    status = 0
     if failures:
         print(
             "FAIL: "
@@ -228,12 +258,21 @@ def report(measurements: list[dict], min_ratio: float) -> int:
                 f"{item.get('taskId', '-')} {item['ratio']:.2f}x" for item in failures
             )
         )
-        return 1
-    print(
-        f"PASS: {len(measurements)} task(s) at or above {floor:.2f}x "
-        f"(compact is at least {floor:.0f}x smaller than the full detail)"
-    )
-    return 0
+        status = 1
+    if errors:
+        print(
+            f"FAIL: {len(errors)} candidate(s) could not be measured — the "
+            "sample is incomplete, so it cannot pass the gate:"
+        )
+        for error in errors:
+            print(f"  {error.get('taskId', '-')}: {error.get('error', 'unknown')}")
+        status = 1
+    if status == 0:
+        print(
+            f"PASS: {len(measurements)} task(s) at or above {floor:.2f}x "
+            f"(compact is at least {floor:.0f}x smaller than the full detail)"
+        )
+    return status
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -266,7 +305,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
-    client = TasksApi(base_url, token)
+    client = TasksApi(
+        base_url,
+        token,
+        min_ratio=args.min_ratio,
+        baseline_full=args.baseline_full,
+        baseline_compact=args.baseline_compact,
+    )
     measurements: list[dict] = []
     errors: list[dict] = []
 
@@ -307,12 +352,16 @@ def main(argv: list[str] | None = None) -> int:
         pathlib.Path(args.out).write_text(json.dumps(payload, indent=1) + "\n")
     if args.json:
         print(json.dumps(payload, indent=1))
-    else:
-        status = report(measurements, args.min_ratio)
-        if errors and status == 0:
-            print(f"note: {len(errors)} candidate(s) could not be measured")
-        return status
-    return 0 if all(item["passesFloor"] for item in measurements) and measurements else 1
+        # An incomplete sample cannot pass: an unmeasured candidate is a
+        # candidate whose ratio is unknown, not a candidate that passed.
+        if errors:
+            return 1
+        return (
+            0
+            if measurements and all(item["passesFloor"] for item in measurements)
+            else 1
+        )
+    return report(measurements, args.min_ratio, errors)
 
 
 if __name__ == "__main__":
