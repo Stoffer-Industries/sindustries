@@ -872,15 +872,26 @@ The choice is made in this commit — the commit that carries these words, which
 ```json
 {
   "derive": {"start_offset_hours": 24, "length_hours": 24, "align": "hour"},
-  "deploy_instant": null,
+  "deploy_instant": "2026-12-18T19:08:12Z",
   "buckets": 24,
-  "note": "deploy_instant stays null until the client migration's first live traffic; the window is derived from that instant, never chosen at read time"
+  "note": "deploy_instant is the change's LAST production deploy (deployment 8670880503, sha 1b7b737d, success 2026-12-18T19:08:12Z) - the deploy that carried the change's final form; the window is derived from that instant (+24 h, 24 h long, hour-aligned), never chosen at read time"
 }
 ```
 
-**The after-window cannot be ruled now, for the same reason §3.3's cannot: it is derived from the change's first live traffic, which is not knowable before the merge.** `deploy_instant` stays `null` until the workspace checkout carries the merged client; the derivation (`+24 h`, 24 h long, hour-aligned) is fixed above so that a later read cannot supply its own window.
+**The deploy instant is recorded: `2026-12-18T19:08:12Z`.** It comes from the deploy's own record, never from the read. Production carried the compact-reader migration **twice** on `2026-12-18`, and the two deploys do not carry the same code:
 
-**The deploy gap is a measured cell, not an assumption.** The distance from this before-window's close (`2026-12-18T06:00:00Z`) to the recorded deploy instant is read against the same ±band the comparison already carries; the two windows are separated by *(gap + 48 h)*, not by 1–2 h (§3.0 reason 2).
+| Deployment | sha | created | status chain | carries |
+| --- | --- | --- | --- | --- |
+| `8663581099` | `74867519` | `2026-12-18T13:03:19Z` | → `success` `13:09:16Z` | the compact-reader migration (`03dfd1ff` **is** an ancestor of `74867519`; `merge-base --is-ancestor` exit 0) but **not** the trim (`1b7b737d` is **not** an ancestor of `74867519`) |
+| `8670880503` | `1b7b737d` | `2026-12-18T18:07:22Z` | `waiting` `18:07:23Z` → `queued` `19:04:24Z` → `in_progress` `19:04:27Z` → **`success` `19:08:12Z`** | the change's **final** form (the trim) |
+
+Those two are the **only** production deployments since `2026-12-18T00:00:00Z` (`GET /repos/Stoffer-Industries/sindustries/deployments?environment=production`), and the live API agrees with the second: `GET https://tasks-api.sindustries.co.nz/health` answers `version 1b7b737d77369451ef1c85b6cd7da53cca206182`.
+
+**The recorded instant is the change's LAST live traffic, not its first, and that is the reason it is this one.** A window anchored on the earlier deploy (`13:09:16Z`) would open at `2026-12-19T13:00:00Z` and carry **6 h 08 m 12 s of pre-trim traffic** in its first buckets, so it would not be *wholly post-change* — the property this derivation exists to guarantee, and the one §3.3's `11:00Z`-close precedent rests on (the API is the last surface to change, and the API is the surface this measurement is about). Anchored on the last deploy, **every bucket of the derived window is wholly post-change in the change's final form**.
+
+**The derived window is therefore `[2026-12-19T19:00:00Z → 2026-12-20T19:00:00Z]`.** `floor_hour(19:08:12Z) = 2026-12-18T19:00:00Z` — the instant is floored, never ceiled, so the window stays wholly post-change — and the derivation adds `+24 h` for a 24 h length. It closes at **`2026-12-20T19:00:00Z`**; `scripts/read-neon-egress-window.mjs` refuses it before then (`the window ends at … which is in the future`), so the read cannot be taken early. The window is still **derived, never chosen**: it comes from this block, not from the read, and a read that does not cover exactly it is refused.
+
+**The deploy gap is a measured cell, not an assumption.** The distance from this before-window's close (`2026-12-18T06:00:00Z`) to the recorded deploy instant (`2026-12-18T19:08:12Z`) is **13 h 08 m 12 s** exactly, **13 h** on the floored instant the window is derived from; the two windows are separated by *(gap + 48 h)* = **61 h 08 m 12 s**, not by 1–2 h (§3.0 reason 2). The gap is read against the same ±band the comparison already carries.
 
 ### 5.2 Record
 
