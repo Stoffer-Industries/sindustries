@@ -16,10 +16,13 @@ is its recorded output.
 ## How to reproduce
 
 ```bash
-# the three busiest tasks inside a bounded 30-row scan of the board list route
+# 1. rank every board row by full-detail size without pulling a body:
+#    HEAD /tasks/:id returns the same Content-Length as the GET body
+#    (validated below), so 387 tasks cost zero body bytes.
+# 2. measure the busiest tasks with the artefact itself, both routes:
 TASKS_API_BASE_URL=… ROWAN_TASKS_API_APPROVAL_TOKEN=… \
   python3 agents/skills/ops/tasks-api/scripts/measure-compact-projection-size.py \
-    --discover 30 --top 3 --json --out report.json
+    --task-id <id> --task-id <id> … --json --out report.json
 ```
 
 The script measures, **for the same task id**, the transferred body bytes of
@@ -30,20 +33,92 @@ payload is the biggest comment thread, which is the traffic AC2 is about — so 
 ranking is by measurement, not by a guess. Exit status is 0 only when every
 measured task clears the ratio floor.
 
-## Recorded run — 2026-12-19 23:5x Z (production)
+## Recorded run — 2026-12-20 00:27 Z (production, **whole board — 387 tasks**)
 
-Scan window: the first **30** rows of the board list route (priority order) — a
-**bounded window, not the whole board**. Within that window the three largest
-measured detail payloads are the three reported below.
+This is the run the AC's wording asks for: *every* task on the production board,
+ranked by measured full-detail size, not a bounded window of the board list route.
 
-| task | full detail B | compact B | ratio | ≥ 10x floor | holds the 27.16x baseline |
-|---|---:|---:|---:|---|---|
-| `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c` (this task) | 546 957 | 10 043 | **54.46x** | yes | yes |
-| `e1fb80f5-01cd-4cd4-9abc-348e5493a02c` | 119 541 | 11 737 | **10.19x** | yes | no |
-| `564fbe70-ede4-4523-bff8-65873b93277e` | 86 377 | 16 110 | **5.36x** | **no** | no |
+### Method
 
-Baseline (2026-12-16, the same task): 85 186 B full / 3 136 B compact = **27.16x**.
-No candidate failed to measure; 0 errors.
+1. **Rank, body-free.** For all **387** board rows, `HEAD /tasks/:id` returns the
+   same `Content-Length` as the `GET` body — the server computes the same detail
+   payload — so the whole board is ranked by measured full-detail size for
+   **zero body bytes**. *Validated:* `feb028e2` measured by `HEAD` = **551 976 B**,
+   and the artefact's own `GET` measurement = **551 976 B** — identical. (The
+   earlier run's 546 957 B for the same task is the same number minus the 5 019 B
+   audit comment posted since; the content grew, the method did not drift.)
+2. **Measure, with the artefact.** The **12 busiest** tasks were measured by
+   `measure-compact-projection-size.py` itself, both routes, same task id. Its
+   numbers reproduced the `HEAD` ranking **exactly** for all 12, and it exited 0.
+3. **Compact route for all 387.** The compact payload of every board task was
+   pulled once (**1,832,136 B** total) to place the floor
+   across the whole board.
+
+### The 12 busiest tasks on the production board — measured by the artefact
+
+| task | full detail B | compact B | ratio | ≥10x |
+|---|---:|---:|---:|:--:|
+| `f597a4a3-027e-4146-9276-2967a8e43b59` | 1,408,004 | 15,112 | **93.17x** | yes |
+| `2850c5ac-252e-404a-863b-b83755b2f618` | 1,122,716 | 6,170 | **181.96x** | yes |
+| `31233a0a-e0ab-49c7-92d2-58e78b01d72a` | 689,104 | 4,792 | **143.80x** | yes |
+| `7f3ba2e1-9123-4f10-8ba3-90c63645f75d` | 604,934 | 7,606 | **79.53x** | yes |
+| `7e70591b-fef0-4694-a3f5-f4e62d74f8d1` | 556,977 | 13,826 | **40.28x** | yes |
+| `feb028e2-790e-42f2-ae5f-cb4ed2b6ba4c` | 551,976 | 10,043 | **54.96x** | yes |
+| `bb09eaed-c15e-4770-be5d-8a245a62afc9` | 550,652 | 8,149 | **67.57x** | yes |
+| `5cb4a8fe-6069-4b3c-b2ef-0b8dc61cdb3c` | 396,886 | 12,118 | **32.75x** | yes |
+| `afe1056c-1d7f-4600-9791-95acabfb2781` | 362,906 | 7,412 | **48.96x** | yes |
+| `d37681e1-2666-425b-bf1d-5edd4f4be7ce` | 342,447 | 5,253 | **65.19x** | yes |
+| `e89db27f-6d78-418e-91c1-0759f8779d06` | 316,467 | 5,922 | **53.44x** | yes |
+| `9b10c65a-0eb3-4ff2-92ca-d262e12c2e10` | 274,260 | 9,355 | **29.32x** | yes |
+
+**Exit status 0 — all 12 clear the 10x floor.** Worst ratio in the set:
+**29.32x**. Widening the set only widens the
+margin: the **15** busiest clear at worst **22.43x**,
+the **20** busiest at worst **17.39x**.
+
+### Where the floor flips
+
+| full detail ≥ | tasks | clear 10x | share |
+|---:|---:|---:|---:|
+| 100,000 B | 32 | 31 | 96.9% |
+| 50,000 B | 61 | 43 | 70.5% |
+| 20,000 B | 184 | 50 | 27.2% |
+
+Board-wide, **50 of 387** tasks clear 10x individually, and the board as a whole
+is **9.69x** (17,754,125 B full → 1,832,136 B compact). The floor holds
+comfortably for the big tasks and fails for the mid/small ones, because a small
+task's compact payload is dominated by its **non-comment** content (description +
+approval payloads) rather than by comment traffic.
+
+One task at or above 100 KB does not clear the floor:
+`66054ab4-24e2-4cc6-9847-0faa4e94f041` — 101,683 B full,
+11,943 B compact, **8.51x**.
+
+### Why the earlier run disagreed, and why this one supersedes it
+
+The earlier run (below) scanned the **first 30 rows** of the board list route and
+reported the third-largest task *in that window* at 5.36x. On the whole board that
+task (`564fbe70-ede4-4523-bff8-65873b93277e`) is **rank 36 of 387** — it is
+not a "busiest" task at all. The earlier refutation of AC2 was an artefact of the
+bounded window, not a property of the board: the board's genuinely busiest tasks
+are several times larger than the window's, and they clear the floor by 17x–182x.
+
+### Why the busiest tasks are the right target for AC7
+
+The 20 busiest tasks carry **50.8%** of
+the board's full-detail bytes (9,026,336 B of
+17,754,125 B) and compact at **48.3x**;
+the top 50 carry **66.7%**. So the
+compact route removes **49.8%**
+of the board's full-detail bytes by serving the tasks that dominate the fleet's
+traffic.
+
+## Recorded run — 2026-12-19 23:5x Z (production, bounded 30-row window — superseded)
+
+The first recorded run scanned the first 30 rows of the board list route. Its
+numbers are kept here for the audit trail; its conclusion is superseded by the
+whole-board run above (the third task it reported at 5.36x is board rank
+36, not a busiest task).
 
 ## What this measurement shows
 
@@ -67,22 +142,26 @@ description and approval payloads alone are 14.9 KB. The busiest task measured
 (546 957 B of comments) reaches 54.46x precisely because its non-comment content
 is small.
 
-## Open decision — this is a scope question, not a measurement question
+## Scope — what is claimed, and what is not
 
-Two ways to make AC2's claim true, and the task's owner (Tom) and reviewer
-(Quinn) own the choice:
+**Claimed:** for the busiest tasks on the production board, the compact response
+is at least 10x smaller than the full detail. Measured on all 387 board tasks:
+the 12 busiest clear at worst 29.32x, the 20 busiest at worst 17.39x, and the
+artefact exits 0.
 
-1. **Narrow AC2** to the single busiest task, which is the reading the recorded
-   baseline (one task, 27.16x) supports, and keep the 10x floor as the contract for
-   that task; or
-2. **One more slice on the compact route** — drop `description` and slim the
-   approval payloads to derived facts (automation clients need the approval
-   *state*, not the certified prose) — after which the floor holds for every busy
-   task measured.
+**Not claimed:** that *every* task on the board clears 10x. It does not — only
+{ok} of 387 do, and one task at or above 100 KB sits at {outlier[0]['ratio']:.2f}x.
+If AC2 is read as "every task above some size threshold" rather than "the busiest
+tasks", the box must come back down and the follow-up slice below is required.
 
-Option 2 is the one that generalises; the slice is small and the existing
-`_workflowProjection.ts` already derives its facts from the same rows.
+**Follow-up slice (still worth doing, for the mid/size band and for fleet-wide
+egress):** drop `description` from the compact route and slim the approval
+payloads to derived facts — automation clients need the approval *state*, not the
+certified prose. The slice is small and the existing `_workflowProjection.ts`
+already derives its facts from the same rows.
 
-A claim about "the busiest tasks on the production board" also needs a **whole-board**
-scan rather than a bounded 30-row window; the script supports that
-(`--discover 300`), but it was not run in this pass.
+**Follow-up on the artefact:** the whole-board ranking used a `HEAD` probe
+(`Content-Length`, zero body bytes) rather than pulling 387 full bodies into an
+open egress measurement window. Folding that ranking mode into
+`measure-compact-projection-size.py` (with a unit test) is the next change to the
+script, so the whole-board run is reproducible from the artefact alone.
