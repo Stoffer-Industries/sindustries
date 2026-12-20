@@ -46,7 +46,10 @@ def validate_base_url(base: str, *, source: str = "TASKS_API_BASE_URL") -> str:
             "(`set -a; . ~/.openclaw/.env; set +a`) before the caller runs - "
             "do not pass a template expression as the value."
         )
-    if not value.startswith(("http://", "https://")):
+    # urllib is case-INSENSITIVE about the scheme ("HTTPS://host" is a valid
+    # URL for it), so this comparison has to be too - otherwise the guard
+    # rejects a URL that urllib would have accepted.
+    if not value.lower().startswith(("http://", "https://")):
         raise SystemExit(
             f"{source} is not an http(s) URL ({value!r}). It must start with "
             "http:// or https:// - e.g. https://tasks-api.sindustries.co.nz/api/v1."

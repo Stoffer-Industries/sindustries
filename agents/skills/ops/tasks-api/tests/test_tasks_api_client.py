@@ -1216,6 +1216,59 @@ class TasksApiClientConditionalProjectionTest(unittest.TestCase):
             )
 
 
+class TasksApiClientBaseUrlWiringTests(unittest.TestCase):
+    """The base-URL guard must be WIRED into every path that turns a base URL
+    into a request - defining it in the shared validator is not enough.
+
+    Delete-the-line check: delete `validate_base_url(...)` from the path under
+    test and the matching test below FAILS, because the call then reaches the
+    stubbed network boundary instead of raising SystemExit with the legible
+    message. Without that property the suite stays green over a call site
+    that is never reached, and the 2026-12-18 failure returns unchanged.
+    """
+
+    def test_api_request_rejects_an_unexpanded_placeholder_before_any_request(self):
+        # `build_opener` is the network boundary. If the guard is missing from
+        # api_request(), this stub raises instead - and the test fails.
+        with patch.object(
+            tasks_api_client.urllib.request,
+            "build_opener",
+            side_effect=AssertionError("network reached"),
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                tasks_api_client.api_request("GET", "${tasks_api_base_url}", "/tasks/x")
+        message = str(caught.exception)
+        self.assertIn("UNEXPANDED PLACEHOLDER", message)
+        # The legible message, not urllib's "unknown url type".
+        self.assertNotIn("unknown url type", message)
+
+    def test_get_task_validates_an_explicit_base_url_before_calling_api_request(self):
+        # get_task() takes an explicit base_url and never goes through
+        # get_base_url(); without its own validation the explicit value is
+        # handed straight to the request layer.
+        with patch.object(
+            tasks_api_client,
+            "api_request",
+            side_effect=AssertionError("request attempted"),
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                tasks_api_client.get_task(
+                    "020f423e-a18d-4435-98cb-664b655f675b",
+                    base_url="${tasks_api_base_url}",
+                )
+        self.assertIn("UNEXPANDED PLACEHOLDER", str(caught.exception))
+
+    def test_get_base_url_rejects_a_placeholder_env_value(self):
+        with patch.dict(
+            tasks_api_client.os.environ,
+            {"TASKS_API_BASE_URL": "${tasks_api_base_url}"},
+            clear=True,
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                tasks_api_client.get_base_url()
+        self.assertIn("UNEXPANDED PLACEHOLDER", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
 
