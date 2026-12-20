@@ -1175,6 +1175,8 @@ Computed from §5.4's rule, over the series retained in §5.4's block. Every num
 | `2026-12-15T06:00Z` → `2026-12-16T06:00Z` | Tue | 1 157 853 757 B | +5.4 % |
 | `2026-12-16T06:00Z` → `2026-12-17T06:00Z` | Wed | 1 039 386 061 B | −5.4 % |
 | `2026-12-17T06:00Z` → `2026-12-18T06:00Z` | Thu | **943 272 665 B** (§5.2's before-window) | −14.1 % |
+| `2026-12-18T06:00Z` → `2026-12-19T06:00Z` | Fri | **1 283 755 911 B** (§5.7) | +16.9 % |
+| `2026-12-19T06:00Z` → `2026-12-20T06:00Z` | Sat | **1 947 182 066 B** (§5.7) | +77.2 % |
 
 **Three findings that decide how the after-window may be read.**
 
@@ -1244,3 +1246,90 @@ The matched-hour shape ratio is **9.31× median / 122.85× max** against the old
 The re-anchored band is computed from a series whose oldest buckets expire at `2026-12-18T12:00:00Z`. The series is retained verbatim in §5.4's block, so the band's basis survives; but the **after-window** must still be read from the live history before it rolls, and the two daily windows that close `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` are what separate the weekly cycle from the trend. **If the merge slips past `2026-12-20T06:00:00Z`, the trend-vs-cycle separation R2's attribution branch needs is gone and the A/B is "not attributable by design" by default** — so the order matters, not just the verdicts.
 
 **What this section does not do.** It does not fill the after-row, does not tick AC7's checkbox, does not change §3, §3.3, §5.1–§5.3, and does not alter the band §5.4's rule produced — it confirms that band and retires the old one by ruling. It changes nothing that has already been measured.
+
+### 5.7 The two cycle-separating points, measured (2026-12-20)
+
+**Why this read, and why it was still open.** §5.5 named it: "Friday's and Saturday's daily windows close at `2026-12-19T06:00:00Z` and `2026-12-20T06:00:00Z` … Reading those two windows adds the week's second Saturday and separates the weekly cycle from the trend, which is the measurement R2's trend-adjusted option would need." R2 binds the trend arm to "the measured slope (−198.8 MB/day, **plus Friday's and Saturday's points when they close**)". Friday closed on 2026-12-19 and was read. **Saturday closed at `2026-12-20T06:00:00Z` — after §5.5 and §5.6 were written — and had not been read when this record last changed.** Both are read here, with the sanctioned tool, and each read's series is retained verbatim below, because a window that is read once cannot be re-read later: the series that came with that read is the only surviving witness of it.
+
+**§5.5's finding 2 is superseded on one point.** It says the span "contains exactly one Saturday (`2026-12-12`, **606 050 559 B** — 38.6 % of the governing median, the lowest daily total in the span) and no second Saturday, so a weekly cycle cannot yet be separated from the trend with the data that exists". That was true when it was written. The second Saturday has now closed and is measured below. Nothing else in §5.5, §5.6 or §3–§4 changes.
+
+**The two reads.**
+
+| Window (UTC) | Day | `read_at` | Buckets | `dropped_partial_tail` | `private_network_transfer_bytes` | `public_network_transfer_bytes` | Projected monthly |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `2026-12-18T06:00:00Z` → `2026-12-19T06:00:00Z` | Fri | `2026-12-20T06:03:50Z` | 24 | 0 | 0 | **1 283 755 911 B** | 38.513 GB |
+| `2026-12-19T06:00:00Z` → `2026-12-20T06:00:00Z` | Sat | `2026-12-20T06:03:49Z` | 24 | 0 | 0 | **1 947 182 066 B** | 58.415 GB |
+
+Both reads passed the tool's own assertions: exactly 24 buckets, `dropped_partial_tail` 0, the first bucket's `timeframe_start` equal to the window's start, the last bucket's `timeframe_end` equal to the window's end, the buckets contiguous, and the series sum equal to the reported total — so the number and the witness come from **one** response by construction. `private_network_transfer_bytes` is 0 in every bucket of both reads.
+
+**The control.** Friday was re-read with the same tool and the same parameters at `2026-12-20T06:03:50Z` — **3 m 49 s** after the Saturday read — and returns **1,283,755,911 B**, byte-identical to the `2026-12-20T05:20:02Z` read recorded in QA's pass 244. The two reads are therefore the same tool answering the same question about two different windows, not two questions.
+
+**The series**, retained verbatim.
+
+<!-- series-block: feb028e2-cycle-points-friday -->
+
+```json
+  {"timeframe_start": "2026-12-18T06:00:00Z", "timeframe_end": "2026-12-18T07:00:00Z", "public_network_transfer_bytes": 53016670, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T07:00:00Z", "timeframe_end": "2026-12-18T08:00:00Z", "public_network_transfer_bytes": 62212580, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T08:00:00Z", "timeframe_end": "2026-12-18T09:00:00Z", "public_network_transfer_bytes": 39181600, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T09:00:00Z", "timeframe_end": "2026-12-18T10:00:00Z", "public_network_transfer_bytes": 59275037, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T10:00:00Z", "timeframe_end": "2026-12-18T11:00:00Z", "public_network_transfer_bytes": 18159397, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T11:00:00Z", "timeframe_end": "2026-12-18T12:00:00Z", "public_network_transfer_bytes": 60644800, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T12:00:00Z", "timeframe_end": "2026-12-18T13:00:00Z", "public_network_transfer_bytes": 52535542, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T13:00:00Z", "timeframe_end": "2026-12-18T14:00:00Z", "public_network_transfer_bytes": 68113215, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T14:00:00Z", "timeframe_end": "2026-12-18T15:00:00Z", "public_network_transfer_bytes": 32816678, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T15:00:00Z", "timeframe_end": "2026-12-18T16:00:00Z", "public_network_transfer_bytes": 54695268, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T16:00:00Z", "timeframe_end": "2026-12-18T17:00:00Z", "public_network_transfer_bytes": 31690592, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T17:00:00Z", "timeframe_end": "2026-12-18T18:00:00Z", "public_network_transfer_bytes": 57587896, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T18:00:00Z", "timeframe_end": "2026-12-18T19:00:00Z", "public_network_transfer_bytes": 39023599, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T19:00:00Z", "timeframe_end": "2026-12-18T20:00:00Z", "public_network_transfer_bytes": 123891307, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T20:00:00Z", "timeframe_end": "2026-12-18T21:00:00Z", "public_network_transfer_bytes": 31708006, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T21:00:00Z", "timeframe_end": "2026-12-18T22:00:00Z", "public_network_transfer_bytes": 66336820, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T22:00:00Z", "timeframe_end": "2026-12-18T23:00:00Z", "public_network_transfer_bytes": 25967468, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-18T23:00:00Z", "timeframe_end": "2026-12-19T00:00:00Z", "public_network_transfer_bytes": 55892933, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T00:00:00Z", "timeframe_end": "2026-12-19T01:00:00Z", "public_network_transfer_bytes": 43270499, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T01:00:00Z", "timeframe_end": "2026-12-19T02:00:00Z", "public_network_transfer_bytes": 57129494, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T02:00:00Z", "timeframe_end": "2026-12-19T03:00:00Z", "public_network_transfer_bytes": 33651869, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T03:00:00Z", "timeframe_end": "2026-12-19T04:00:00Z", "public_network_transfer_bytes": 95727672, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T04:00:00Z", "timeframe_end": "2026-12-19T05:00:00Z", "public_network_transfer_bytes": 53389474, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T05:00:00Z", "timeframe_end": "2026-12-19T06:00:00Z", "public_network_transfer_bytes": 67837495, "private_network_transfer_bytes": 0}
+```
+
+<!-- series-block: feb028e2-cycle-points-saturday -->
+
+```json
+  {"timeframe_start": "2026-12-19T06:00:00Z", "timeframe_end": "2026-12-19T07:00:00Z", "public_network_transfer_bytes": 52191378, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T07:00:00Z", "timeframe_end": "2026-12-19T08:00:00Z", "public_network_transfer_bytes": 95626155, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T08:00:00Z", "timeframe_end": "2026-12-19T09:00:00Z", "public_network_transfer_bytes": 63841644, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T09:00:00Z", "timeframe_end": "2026-12-19T10:00:00Z", "public_network_transfer_bytes": 93670559, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T10:00:00Z", "timeframe_end": "2026-12-19T11:00:00Z", "public_network_transfer_bytes": 41137950, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T11:00:00Z", "timeframe_end": "2026-12-19T12:00:00Z", "public_network_transfer_bytes": 72216246, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T12:00:00Z", "timeframe_end": "2026-12-19T13:00:00Z", "public_network_transfer_bytes": 201440621, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T13:00:00Z", "timeframe_end": "2026-12-19T14:00:00Z", "public_network_transfer_bytes": 125608899, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T14:00:00Z", "timeframe_end": "2026-12-19T15:00:00Z", "public_network_transfer_bytes": 57539638, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T15:00:00Z", "timeframe_end": "2026-12-19T16:00:00Z", "public_network_transfer_bytes": 50351749, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T16:00:00Z", "timeframe_end": "2026-12-19T17:00:00Z", "public_network_transfer_bytes": 29487303, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T17:00:00Z", "timeframe_end": "2026-12-19T18:00:00Z", "public_network_transfer_bytes": 74147586, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T18:00:00Z", "timeframe_end": "2026-12-19T19:00:00Z", "public_network_transfer_bytes": 87383235, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T19:00:00Z", "timeframe_end": "2026-12-19T20:00:00Z", "public_network_transfer_bytes": 139163669, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T20:00:00Z", "timeframe_end": "2026-12-19T21:00:00Z", "public_network_transfer_bytes": 128108579, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T21:00:00Z", "timeframe_end": "2026-12-19T22:00:00Z", "public_network_transfer_bytes": 85335028, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T22:00:00Z", "timeframe_end": "2026-12-19T23:00:00Z", "public_network_transfer_bytes": 84273120, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-19T23:00:00Z", "timeframe_end": "2026-12-20T00:00:00Z", "public_network_transfer_bytes": 52306679, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T00:00:00Z", "timeframe_end": "2026-12-20T01:00:00Z", "public_network_transfer_bytes": 105753728, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T01:00:00Z", "timeframe_end": "2026-12-20T02:00:00Z", "public_network_transfer_bytes": 99208829, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T02:00:00Z", "timeframe_end": "2026-12-20T03:00:00Z", "public_network_transfer_bytes": 49078570, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T03:00:00Z", "timeframe_end": "2026-12-20T04:00:00Z", "public_network_transfer_bytes": 78665737, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T04:00:00Z", "timeframe_end": "2026-12-20T05:00:00Z", "public_network_transfer_bytes": 29140773, "private_network_transfer_bytes": 0}
+  {"timeframe_start": "2026-12-20T05:00:00Z", "timeframe_end": "2026-12-20T06:00:00Z", "public_network_transfer_bytes": 51504391, "private_network_transfer_bytes": 0}
+```
+
+**What the two points do to the published trend arm.**
+
+1. **Both points sit inside the governing band.** The band is §5.5's fixed −19.9 % / +95.2 % around 1,029,336,441 B/day (the governing set's own minimum 824,259,229 B, maximum 2,009,710,256 B). Friday is +24.7 % against the band centre and Saturday +89.2 %; Saturday is still below the band's high edge (≈2,009,264,733 B) and below the governing set's observed maximum. Neither point is outside the band, so neither carries a level conclusion about the change.
+2. **Both points are far above the projection §5.5 published for them.** §5.5 extrapolated the last observed rate (−198.8 MB/day) forward and published ≈856 MB for the Friday window and ≈778 MB for the Saturday window. Measured, they are **1,283,755,911 B** (+50.0 % against the projection) and **1,947,182,066 B** (+150.3 % against it).
+3. **The published slope is contradicted in sign, not only in magnitude.** The two observed steps are **340,483,246 B** (Thu → Fri, +36.1 %) and **663,426,155 B** (Fri → Sat, +51.7 %) — both upward. A trend that runs −198.8 MB/day cannot survive two consecutive positive steps of that size.
+
+**What follows for AC7, and what is not decided here.** R2 ruled the comparison **raw** against the fixed band, with the trend as a confound check on attribution, and fixed the verdict language before the after-window exists. That raw comparison is unaffected by this section: the after-window (`[2026-12-19T19:00:00Z → 2026-12-20T19:00:00Z]`, closing `2026-12-20T19:00:00Z`) is compared raw against the band either way. What these two points change is the **second** of R2's three branches — "outside the band but inside the trend's projection → no reduction attributable" — because the trend's projection as published is refuted by the very points R2 said to fold in. **The trend arm therefore has to be re-derived from the measured points before the after-window is read**, and that is a decision for the ruling holder, not for this section. R3's shape condition (a matched-hour shape ratio within the old regime's 2.0737×) is unaffected and still applies. A third point, the Sunday window, closes `2026-12-21T06:00:00Z`.
+
+**What this section does not do.** It does not fill the after-row, does not tick AC7's checkbox (Tom's and QA's gate at acceptance), does not re-derive the band, does not read the after-window, and does not change §3, §4, §5.1, §5.2, §5.3, §5.4, §5.5 or §5.6. It adds two measurements and the arithmetic that follows from them.
