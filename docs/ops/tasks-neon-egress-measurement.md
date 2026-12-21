@@ -964,7 +964,7 @@ NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
 | Series (the retained witness) | UTC boundaries | Buckets | Contents |
 | --- | --- | --- | --- |
 | Before-window per-bucket series — route (a), the `series` field of the `2026-12-18T06:33:30Z` read's JSON output | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | 24 | the fenced JSON block **`feb028e2-before-window-series`** above this table — filled by that read |
-| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | 2026-12-20T19:00:00Z → 2026-12-21T19:00:00Z | 24 | the fenced JSON block **`feb028e2-after-window-series`** below this table — _pending: the after read's `series` field, pasted verbatim at the after read_ |
+| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | 2026-12-20T19:00:00Z → 2026-12-21T19:00:00Z | 24 | the fenced JSON block **`feb028e2-after-window-series`** below this table — filled by that read |
 
 <!-- series-block: feb028e2-after-window-series -->
 
@@ -1803,7 +1803,7 @@ AC7 fixes its own comparison basis: "at or below 10 GB per month (from 30 GB/mon
 
 Two consequences, stated now so they are not a surprise later:
 
-1. On the project's own arithmetic the before-window is already **2.83×** the ceiling, and AC6 requires the board's route to be byte-for-byte unchanged — so a project-wide pass at ≤ 10 GB/month needs this change alone to cut project-wide egress by **≥ 64.6 %**. If the after-window lands above 10 GB/month, **AC7 fails the ceiling check**, and the numbers say why. The change gets no credit for the traffic's own decline (§5.5 finding 2), and no credit for the board's traffic it never touched.
+1. On the project's own arithmetic the before-window is already **2.83×** the ceiling, and AC6 requires the board's route to be byte-for-byte unchanged — so a project-wide pass at ≤ 10 GB/month needs this change alone to cut project-wide egress by **≥ 64.7 %**. If the after-window lands above 10 GB/month, **AC7 fails the ceiling check**, and the numbers say why. The change gets no credit for the traffic's own decline (§5.5 finding 2), and no credit for the board's traffic it never touched.
 2. **A client-scoped claim is out of scope for this task.** "The automation clients' reads fall below 10 GB/month" needs its own pre-change, client-attributed baseline. The counter has no per-client attribution, so that baseline cannot be reconstructed after the merge — it would have to be captured before the change lands, in a separate measurement with its own before-window. Recorded here as a **gap**, not as an AC7 rewrite.
 
 #### R2 — the re-anchored band governs; the reading is raw; the trend is a confound check
@@ -1900,7 +1900,7 @@ This is not a window read and is not offered as one: §5.1's **ruling** now gove
 
 **R3's third condition, measured: the shape moved.** The matched-hour block §3.0 used for the old regime's `2.0737×` figure — `08:00Z → 16:00Z` — measures `500 278 722 B` after against `169 755 192 B` before: **`2.9471×`**, beyond the old regime's `2.0737×` and so **not** within it. Across the 24 matched hours the after/before ratio runs from `0.3991×` (`17:00Z`) to `101.1359×` (`13:00Z`), median `1.8252×`. A shape change is never attributable to this change (R3), so even a branch-3 outcome could not have carried "reduction attributable to the change".
 
-**The ceiling check (R1) — a level check, and it FAILS.** R1 fixed the ceiling as the project-wide transfer: 10 GB/month = `333 333 333 B/day`. The measured window projects to **`57 413 263 680 B` = 57.413 GB/month**, which is **5.74×** the ceiling. **AC7's ceiling check fails on the measured window.** It also failed on the before-window — `943 272 665 B / 24 h ⇒ 28 298 179 950 B/month` = **28.298 GB/month**, 2.83× the ceiling — so the ceiling as written was already out of reach for this change alone before it landed (R1's first consequence: a pass at ≤ 10 GB/month needs this change to cut project-wide egress by **≥ 64.6 %**).
+**The ceiling check (R1) — a level check, and it FAILS.** R1 fixed the ceiling as the project-wide transfer: 10 GB/month = `333 333 333 B/day`. The measured window projects to **`57 413 263 680 B` = 57.413 GB/month**, which is **5.74×** the ceiling. **AC7's ceiling check fails on the measured window.** It also failed on the before-window — `943 272 665 B / 24 h ⇒ 28 298 179 950 B/month` = **28.298 GB/month**, 2.83× the ceiling — so the ceiling as written was already out of reach for this change alone before it landed (R1's first consequence: a pass at ≤ 10 GB/month needs this change to cut project-wide egress by **≥ 64.7 %**).
 
 **The traffic is spread, not one burst.** 21 of the 24 hours carry 1.5 %–6.9 % of the window; the lightest hour (`2026-12-20T22:00:00Z`) is 1.48 % and the two heaviest (`2026-12-21T17:00:00Z`, `2026-12-21T18:00:00Z`) are 8.91 % and 12.83 %. And the after-window's 11 hours that overlap QA's Sunday daily window (`2026-12-20T06:00Z → 2026-12-21T06:00Z` = `1 536 852 640 B`) sum to `845 633 326 B`, leaving `691 219 314 B` for Sunday's own `06:00Z → 19:00Z` block; the after-window's matching `06:00Z → 19:00Z` block on the next day is `1 068 142 130 B` — **1.55× the same clock block the day before**. The rise is a level shift across the window, not an hour.
 
