@@ -115,6 +115,25 @@ DOC = f"""# A record with two A/B pairs
 """
 
 
+# Two pairs whose before-rows are BYTE-IDENTICAL: the same label, the same
+# window, the same pending cells.  The scoped lookup finds the second pair's
+# row; a document-wide first-occurrence replace would rewrite the FIRST
+# pair's row instead -- silently, because the text matches.
+IDENTICAL_ROWS_DOC = f"""# A record with two A/B pairs whose before-rows are identical
+
+{_section("3. The first pair", "alpha", ("2026-12-17T06:00:00Z", "2026-12-18T06:00:00Z"), (AFTER_FROM, AFTER_TO), before_filled=True, row_label="production")}
+{_section("5. The second pair", "beta", ("2026-12-17T06:00:00Z", "2026-12-18T06:00:00Z"), (AFTER_FROM, AFTER_TO), row_label="production")}
+"""
+
+
+def _before_row_text(text):
+    """The pair's before-row, as a line."""
+    for line in text.split("\n"):
+        if line.startswith("| Before (production"):
+            return line
+    return ""
+
+
 def _read(window_from, window_to, buckets=24):
     from datetime import datetime, timedelta, timezone
 
@@ -171,7 +190,7 @@ class NamedWindowResolutionTest(unittest.TestCase):
         # the fill unusable for a record with more than one pair.
         with self.assertRaises(SystemExit):
             fill_record.row_cells(DOC, "| Before (production")
-        row, cells = fill_record.row_cells(
+        _, row, cells = fill_record.row_cells(
             DOC, "| Before (production", "5. The second pair"
         )
         self.assertIn("2026-12-17T06:00:00Z", cells[1])
@@ -179,7 +198,7 @@ class NamedWindowResolutionTest(unittest.TestCase):
     def test_series_row_is_resolved_inside_the_scope(self):
         with self.assertRaises(SystemExit):
             fill_record.series_row(DOC, "after")
-        row, cells, block = fill_record.series_row(
+        _, row, cells, block = fill_record.series_row(
             DOC, "after", "5. The second pair"
         )
         self.assertEqual(block, "beta-after-window-series")
@@ -270,6 +289,52 @@ class NamedWindowFillTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("series row", proc.stderr)
         self.assertEqual(written, "")
+
+
+class ScopedRowWriteTest(unittest.TestCase):
+    """The WRITE lands in the section the scoped lookup chose."""
+
+    def _run_fill(self, doc, read, count, extra_args):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            doc_path = tmp_path / "record.md"
+            doc_path.write_text(doc, encoding="utf-8")
+            read_path = tmp_path / "read.json"
+            read_path.write_text(json.dumps(read), encoding="utf-8")
+            count_path = tmp_path / "count.json"
+            count_path.write_text(json.dumps(count), encoding="utf-8")
+            out_path = tmp_path / "out.md"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(MODULE_PATH),
+                    str(read_path),
+                    str(doc_path),
+                    str(out_path),
+                    str(count_path),
+                ]
+                + extra_args,
+                capture_output=True,
+                text=True,
+            )
+            written = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
+            return proc, written
+
+    def test_an_identical_earlier_row_is_not_the_one_written(self):
+        window = ("2026-12-17T06:00:00Z", "2026-12-18T06:00:00Z")
+        proc, written = self._run_fill(
+            IDENTICAL_ROWS_DOC,
+            _read(*window),
+            _count(*window, "2026-12-18T06:34:09Z"),
+            ["--row", "before", "--ruled-window", "beta-before"],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        first_pair, second_pair = written.split("\n## 5. The second pair", 1)
+        # The scoped lookup found the SECOND pair's row, so that is the one
+        # the fill wrote: it no longer carries a pending cell.
+        self.assertNotIn("_pending_", _before_row_text(second_pair))
+        # The FIRST pair's byte-identical row is untouched.
+        self.assertIn("_pending_", _before_row_text(first_pair))
 
 
 if __name__ == "__main__":
