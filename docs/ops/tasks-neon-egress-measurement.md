@@ -323,7 +323,7 @@ The before-window is the 24-bucket hourly sum over `2026-12-10T08:00:00Z → 202
 
 | Series (the retained witness) | UTC boundaries | Buckets | Contents |
 | --- | --- | --- | --- |
-| Before-window per-bucket series — route (a), the `series` field of the ≈`2026-12-11T09:15Z` read's JSON output | 2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z | 24 | the fenced JSON block **`before-window-series`** immediately below this table — _pending: the read's `series` field, pasted verbatim at ≈`2026-12-11T09:15Z`_ |
+| Before-window per-bucket series — route (a), the `series` field of the ≈`2026-12-11T09:15Z` read's JSON output | 2026-12-10T08:00:00Z → 2026-12-11T08:00:00Z | 24 | the fenced JSON block **`before-window-series`** immediately below this table — filled by that read |
 | After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | _pending — the after window's own UTC boundaries, filled from the after read_ | _pending — the after read's own bucket count_ | the fenced JSON block **`after-window-series`** below the `before-window-series` block — _pending: the after read's `series` field, pasted verbatim at the after read_ |
 
 <!-- series-block: before-window-series -->
