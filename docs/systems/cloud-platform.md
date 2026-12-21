@@ -1249,6 +1249,7 @@ Each run produces a dated evidence record at `docs/infra/cloud-staging-validatio
 - AC3 requires Quinn-owned Grafana Cloud + Neon + Fly secrets to land under task `31233a0a`; until then the failure-drill step emits `AC3_OBSERVABILITY_VERIFICATION_UNIMPLEMENTED` as an accepted limitation.
 - The `bin/{deploy,status,rollback}` wrappers in `infra/cloud/bin/` are operator hotfix paths; they are NOT a replacement for the CI workflows and they MUST NOT be used to bypass the merge gate.
 - Per-deploy intent commit SHA is exposed on every HTTP service `/health` as `version: process.env.GIT_COMMIT_SHA`; the AC2 harness asserts `matchesIntent === true` for Tasks, Budget, and Content Scheduler using this signal.
+- The deploy-time version-signal guard is a HARD precondition, not a warning. `infra/cloud/bin/deploy` refuses a deploy that resolves NO version signal (exit 2 — a source deploy whose build context is not a git tree, or an image tag with no SHA) and refuses a MALFORMED signal (exit 1). Neither can reach `flyctl deploy`. The missing-signal refusal used to be unreachable: the check sat inside the non-empty-SHA branch, so a non-git export directory deployed with no `GIT_COMMIT_SHA` injected at all, the served `/health` reported `version: null`, and a stale image was indistinguishable from a fresh one (incident `tasks-api-production-serving-stale-non-git-export-image-2026-12-15`).
 
 ## Database transfer harness (task `d37681e1`, extended by `f2c23e26`)
 
