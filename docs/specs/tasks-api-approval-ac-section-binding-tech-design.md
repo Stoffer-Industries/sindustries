@@ -23,13 +23,15 @@ shipped_date: null
 | Task | `7ef87027-1366-4df1-bd7d-7ca8900e1337` |
 | Branch | `task-7ef87027-ac-binding-rowan` (see note) |
 | Worktree | `/Volumes/WD1/worktrees/rowan/task-7ef87027-ac-binding-rowan` |
-| Base | `origin/main` @ `9c7b1a6b` |
+| Base | `origin/main` @ `167af9e0` |
 | Design doc | `docs/specs/tasks-api-approval-ac-section-binding-tech-design.md` (this file) |
 | Related design | `docs/specs/tom-approve-tech-design-qa-gates-tech-design.md` (Tom as an override approver for `tech_design` / `qa_agent`) |
 | Primary surface | `services/tasks-api/src/routes/taskApprovals.ts`, `services/tasks-api/src/routes/tasks.ts` |
 | Tests | `services/tasks-api/test/taskApprovals.test.ts`, `services/tasks-api/test/read-endpoints.test.ts`, new `services/tasks-api/test/acBinding.test.ts` |
 
-> **Branch-name note.** The convention is `task-<id>-<slug>`, but `task-7ef87027-approval-ac-binding` is already held by Quinn's worktree (`/Volumes/WD1/worktrees/quinn/task-7ef87027-approval-ac-binding`, parked at `origin/main` with no commits). This branch adds the `-rowan` suffix so the two agents never write to the same ref. Say the word and I will re-cut it on the canonical name once Quinn's placeholder is released.
+> **Line-number note.** Every `file:line` reference below was re-verified against `origin/main` @ `167af9e0` on 2026-12-22; `tasks.ts` moved since the first draft (the spec-revocation block is now at `:1123-1136`), so the numbers here are the ones to read at.
+
+> **Branch-name note.** The convention is `task-<id>-<slug>`, but `task-7ef87027-approval-ac-binding` is already held by Quinn's worktree (`/Volumes/WD1/worktrees/quinn/task-7ef87027-approval-ac-binding`, local-only and never pushed; its head `9c7b1a6b` is now an ancestor of `origin/main`). This branch adds the `-rowan` suffix so the two agents never write to the same ref. Say the word and I will re-cut it on the canonical name once Quinn's placeholder is released.
 
 ---
 
@@ -61,7 +63,7 @@ The measured evidence in the task body (2026-12-16, against production) is the r
 > **This is the single most important fact in this design.** The column already carries one family of meaning — *PR-body AC-evidence section*. A second family must not be mixed into it silently, or the comparison at relock time will mismatch every `qa_agent` grant in the fleet and mass-revoke them.
 
 **F4 — The relock path revokes exactly one type.**
-`services/tasks-api/src/routes/tasks.ts:881-882` computes `specApprovalRevocationRequired` from `descriptionHasSpecDrift`, and `:1079-1097` revokes only the row `taskId_type: { taskId, type: 'spec' }` with the comment `Approval spec revoked by Tasks API after acceptance criteria changed.` The existing regression test for that behaviour lives at `services/tasks-api/test/read-endpoints.test.ts:679`.
+`services/tasks-api/src/routes/tasks.ts:925-926` computes `specApprovalRevocationRequired` from `descriptionHasSpecDrift`, and `:1123-1136` revokes only the row `taskId_type: { taskId, type: 'spec' }` with the comment `Approval spec revoked by Tasks API after acceptance criteria changed.` The existing regression test for that behaviour lives at `services/tasks-api/test/read-endpoints.test.ts:679`.
 
 **F5 — The drift trigger is gated on the task having a `specChecksum`.**
 `services/tasks-api/src/routes/tasks/_spec.ts:37-39`: `if (!task.specChecksum) return false;`. Two of the 36 tasks carry no checksum, and for those the relock path can never fire, however their ACs change.
@@ -189,7 +191,7 @@ Test additions in `services/tasks-api/test/read-endpoints.test.ts` (the file tha
 ### Slice 4 — Docs, and the explicit decision not to touch the Rust crate
 
 - `docs/systems/tasks.md` — document the binding model: the two digest families and how to tell them apart, the relock invalidation rule, and the re-approval consequence (§9).
-- **No Rust change.** `agents/workflows/feature-task/src/qa_evidence_drift.rs:161` reads pins only off the `qa_agent` row (`approval_type == "qa_agent"`), so a `tech_design` row that now carries a `taskac:v1:` digest cannot be mistaken for a QA pin. `agents/workflows/feature-task/src/qa_evidence_attest.rs` mints the PR-body family and is untouched. `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` parses `[tech-design]` markers from comments and never reads approvals — untouched. **This is a deliberate non-change:** the live QA gate is the one thing in this area that must not move.
+- **No Rust change.** `agents/workflows/feature-task/src/qa_evidence_drift.rs:161` reads pins only off the `qa_agent` row (`approval_type == "qa_agent"`), so a `tech_design` row that now carries a `taskac:v1:` digest cannot be mistaken for a QA pin. `agents/workflows/feature-task/src/qa_evidence_attest.rs` mints the PR-body family and is untouched. `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` parses `[tech-design]` markers from comments and reads approval *type and state* only to decide the gate — it never reads a digest field — so it is untouched. **This is a deliberate non-change:** the live QA gate is the one thing in this area that must not move.
 
 ---
 
