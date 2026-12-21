@@ -811,6 +811,66 @@ def ruled_cells(ruled: dict, eff_from: str, eff_to: str, reanchor, window_cell: 
     return window_cell, boundaries
 
 
+def wrong_window_authority(row: str, window_name: str, eff_from: str, eff_to: str,
+                          derived: bool) -> str:
+    """The authority the wrong-window refusal quotes, with the window's own
+    provenance.  A DERIVED window comes from the recorded deploy instant; a
+    RULED window comes from its own block and was chosen in advance.  The
+    derived wording is unchanged, byte for byte.
+    """
+    if row == "before":
+        return f"the ruled window for the {row}-row is {eff_from} -> {eff_to}"
+    if derived:
+        return (
+            "the window DERIVED from the recorded deploy instant for the "
+            f"{row}-row is {eff_from} -> {eff_to}"
+        )
+    return (
+        f"the window RULED in the 'ruled-window: {window_name}' block for the "
+        f"{row}-row is {eff_from} -> {eff_to}"
+    )
+
+
+def wrong_window_hint(row: str, derived: bool) -> str:
+    """The hint the wrong-window refusal gives the operator.  A derived
+    window's remedy is the deploy instant; a ruled window's remedy is the
+    block, because the window was chosen in advance and never at read time.
+    The derived wording is unchanged, byte for byte.
+    """
+    if row == "before":
+        return (
+            "If this read is the NAMED FALLBACK, declare the re-anchor in the "
+            "'ruled-window: before' block -- the fallback window, the delay and "
+            "the confound -- and the fallback stays usable, with the re-anchor "
+            "recorded in the same 3.3 row."
+        )
+    if derived:
+        return (
+            "The after row's window is DERIVED from the recorded deploy "
+            "instant and is never chosen at read time: a read that supplies "
+            "its own window (A's own read, say) can never be accepted, so "
+            "before = after can never be recorded."
+        )
+    return (
+        "The after row's window is RULED in its own 'ruled-window' block and "
+        "was chosen in advance, before any number for it existed: a read that "
+        "supplies its own window (A's own read, say) can never be accepted, "
+        "so before = after can never be recorded."
+    )
+
+
+def unclosed_window_message(eff_to: str, read_at: str, derived: bool) -> str:
+    """The unclosed-window refusal, with the window's own provenance.  A
+    derived window's message is unchanged, byte for byte.
+    """
+    provenance = "derived" if derived else "ruled"
+    return (
+        f"the {provenance} after window ends {eff_to}, which is AFTER the "
+        f"read's as-of instant ({read_at}) — a window that has not closed "
+        "cannot have a read; the read tool refuses an unclosed window too"
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("read_path")
@@ -935,27 +995,10 @@ def main() -> None:
     else:
         eff_from, eff_to, reanchor = effective_window(ruled, window_name)
     if window.get("from") != eff_from or window.get("to") != eff_to:
-        if args.row == "before":
-            authority = (
-                f"the ruled window for the {args.row}-row is {eff_from} -> {eff_to}"
-            )
-            hint = (
-                "If this read is the NAMED FALLBACK, declare the re-anchor in the "
-                "'ruled-window: before' block -- the fallback window, the delay and "
-                "the confound -- and the fallback stays usable, with the re-anchor "
-                "recorded in the same 3.3 row."
-            )
-        else:
-            authority = (
-                "the window DERIVED from the recorded deploy instant for the "
-                f"{args.row}-row is {eff_from} -> {eff_to}"
-            )
-            hint = (
-                "The after row's window is DERIVED from the recorded deploy "
-                "instant and is never chosen at read time: a read that supplies "
-                "its own window (A's own read, say) can never be accepted, so "
-                "before = after can never be recorded."
-            )
+        authority = wrong_window_authority(
+            args.row, window_name, eff_from, eff_to, derived
+        )
+        hint = wrong_window_hint(args.row, derived)
         fail(
             f"the read covers {window.get('from')} -> {window.get('to')}, but "
             f"{authority}. "
@@ -1108,11 +1151,7 @@ def main() -> None:
                 f"(YYYY-MM-DDTHH:MM:SSZ): {read_at!r}"
             )
         if parse_ts(eff_to) > read_instant:
-            fail(
-                f"the derived after window ends {eff_to}, which is AFTER the "
-                f"read's as-of instant ({read_at}) — a window that has not closed "
-                "cannot have a read; the read tool refuses an unclosed window too"
-            )
+            fail(unclosed_window_message(eff_to, read_at, derived))
 
     note = ""
     if args.row == "after":
