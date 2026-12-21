@@ -29,6 +29,7 @@ Never include a link. This format is explicitly about the person, not a referenc
 
 ## Voice rules (non-negotiable — see `no-ai-slop` for full list)
 
+- **Write for a cold, distracted reader.** Every post has to make sense to someone who has no idea who Tom/Sindustries is, doesn't care yet, and is holding a phone in one hand and a sandwich in the other. No inside references, no assumed context, no "as you know" — the post has to land standalone or it fails before the voice rules even matter. (Tom, 2026-12-21)
 - Must be grounded in a real, on-record detail — never invent a struggle, a number, or a timeline that didn't happen. If the source material is vague, ask for the real specifics rather than filling the gap with something plausible-sounding.
 - No fake vulnerability as a growth tactic — the story has to be true and have a real "then I learned X," not a manufactured redemption arc bolted onto a generic lesson.
 - No startup theater, no hype words, no "the real truth is..." framing.
