@@ -109,6 +109,25 @@ exit "${FLY_CURL_EXIT:-0}"
 STUB
 chmod +x "$TMP/bin/curl"
 
+# ---------- stub git (a build context that is not a git tree) -------------
+
+# A `git` that fails every probe, so bin/deploy resolves no version
+# signal -- the non-git export directory shape from the 2026-12-15
+# incident. `--show-toplevel` still answers, because bin/deploy uses it
+# to locate the repo root when it runs from a checkout.
+mkdir -p "$TMP/nogit"
+cat >"$TMP/nogit/git" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *--show-toplevel*)
+    printf '%s\n' "${SIMULATED_REPO_ROOT:-$PWD}"
+    exit 0 ;;
+esac
+echo "fatal: not a git repository (simulated non-git build context)" >&2
+exit 128
+STUB
+chmod +x "$TMP/nogit/git"
+
 # ---------- helpers --------------------------------------------------------
 
 run_deploy() {
@@ -145,6 +164,28 @@ assert_log_absent() {
   if grep -q -- "$pattern" "$TMP/fly.log" 2>/dev/null; then
     echo "FAIL: expected log to NOT contain [$pattern], was:" >&2
     cat "$TMP/fly.log" >&2 || true
+    exit 1
+  fi
+}
+
+# The helpers above read the flyctl STUB's invocation log, so they are
+# blind to anything the deploy script itself printed -- and a refusal
+# message is printed by the script, on stderr, and never reaches
+# flyctl. These two read the script's own output instead.
+assert_output_contains() {
+  local pattern="$1" output="$2"
+  if ! printf '%s\n' "$output" | grep -q -- "$pattern"; then
+    echo "FAIL: expected output to contain [$pattern], was:" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+}
+
+assert_output_absent() {
+  local pattern="$1" output="$2"
+  if printf '%s\n' "$output" | grep -q -- "$pattern"; then
+    echo "FAIL: expected output to NOT contain [$pattern], was:" >&2
+    printf '%s\n' "$output" >&2
     exit 1
   fi
 }
@@ -310,6 +351,16 @@ rc=$?
 set -e
 rm -f "$DIRTY_SENTINEL"
 assert_eq "dirty source deploy exit code" "2" "$rc"
+assert_log_absent "INVOKED: deploy"
+
+echo "test: a non-git build context refuses the deploy (no version signal)"
+reset_log
+set +e
+out="$(FLY_API_TOKEN=stub STAGING_PLATFORM_DEPLOY_ENABLED=true PATH="$TMP/nogit:$TMP/bin:$PATH" SIMULATED_REPO_ROOT="$REPO_ROOT" FLY_LOG="$TMP/fly.log" "$SCRIPT" tasks-api 2>&1)"
+rc=$?
+set -e
+assert_eq "non-git source deploy exit code" "2" "$rc"
+assert_output_contains "refusing to deploy without a version signal" "$out"
 assert_log_absent "INVOKED: deploy"
 
 echo "test: --dry-run prints deploy command and exits 0"
