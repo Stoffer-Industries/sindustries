@@ -161,6 +161,25 @@ class _GhApiTimeout(Exception):
     """
 
 
+class _GhApiUnavailable(_GhApiTimeout):
+    """Raised when a `gh api` call could not be RUN at all.
+
+    The child never started: the fork could not be scheduled
+    (`BlockingIOError`/`OSError` errno 35 under process pressure), the
+    executable is missing, or the environment could not be built. This is
+    "data unavailable" of the same kind as a timeout, so it subclasses
+    `_GhApiTimeout` and every existing "degrade and carry on" handler picks
+    it up unchanged.
+
+    Left unhandled it used to kill the whole queue pass: the exception
+    propagated out of the PR-hydration fan-out, the run died before it
+    could append its ledger completion, and the projection -- which had
+    already finished -- was left in the ledger as an unmatched start, which
+    the admissibility checker reads as an incomplete projection pass (task
+    feb028e2).
+    """
+
+
 def _log(msg: str, *, verbose_only: bool = False) -> None:
     """Stderr log gated by `_VERBOSE` when `verbose_only=True`. Always logs otherwise."""
     if verbose_only and not _VERBOSE:
@@ -1059,6 +1078,14 @@ def _gh_api(config_dir: str, token_env: str, endpoint: str) -> Any:
         raise _GhApiTimeout(
             f"gh api {endpoint} exceeded {_GH_API_TIMEOUT_SECONDS:.0f}s"
         ) from exc
+    except OSError as exc:
+        # The child never started: a fork that could not be scheduled
+        # (errno 35 under process pressure), a missing executable, an
+        # environment that could not be built. The endpoint is unavailable,
+        # which is what `_GhApiTimeout` already means to every caller.
+        raise _GhApiUnavailable(
+            f"gh api {endpoint} could not run: {type(exc).__name__}: {exc}"
+        ) from exc
     elapsed = time.monotonic() - started
     if _VERBOSE:
         _log(
@@ -1782,6 +1809,30 @@ def main() -> None:
             config_dir, token_env, expected_login=expected_login
         )
     tasks = fetch_agent_tasks(args.assignee)
+    # The PROJECTION pass is complete at this point: every task's compact
+    # workflow projection has been hydrated and every omission recorded. The
+    # ledger's completion event attests that pass, so it is written HERE --
+    # before the optional GitHub enrichment below -- and not at the end of
+    # main().
+    #
+    # It used to be written last. A pass that finished its projection and
+    # then died in the enrichment phase -- a fork that could not be
+    # scheduled, a revoked token, a network error -- left a COMPLETED
+    # projection in the ledger as an unmatched start, and the
+    # admissibility checker reads an unmatched start as "an incomplete
+    # projection pass" (task feb028e2, the two poisoned hours of the
+    # sanctioned window). The measurement gate was failing on a bookkeeping
+    # artefact of a phase the measurement does not depend on.
+    _append_projection_ledger({
+        "event": "complete",
+        "runId": projection_run_id,
+        "agent": args.assignee,
+        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
+        "completedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "hydratedTaskCount": len(_TASK_PROJECTION_HYDRATED_IDS),
+        "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
+        "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
+    })
     approvals = fetch_pending_tech_design_approvals() if agent_key == "quinn" else []
     github_prs = fetch_github_prs(args.assignee, scanned_repos)
     delivery_prs = (
@@ -1818,16 +1869,6 @@ def main() -> None:
             "reason": "projection-hydration-omitted",
             "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
         }
-    _append_projection_ledger({
-        "event": "complete",
-        "runId": projection_run_id,
-        "agent": args.assignee,
-        "startedAt": projection_started_at.isoformat().replace("+00:00", "Z"),
-        "completedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "hydratedTaskCount": len(_TASK_PROJECTION_HYDRATED_IDS),
-        "omissionCount": len(_TASK_PROJECTION_OMITTED_IDS),
-        "omittedTaskIds": sorted(_TASK_PROJECTION_OMITTED_IDS),
-    })
     # Report which repositories were projected, and how each one fared. An
     # empty PR collection is only meaningful next to this: "no PRs" and "that
     # repo failed to project" are different states, and only one of them is
