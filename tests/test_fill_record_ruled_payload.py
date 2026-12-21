@@ -20,9 +20,18 @@ These tests pin the fix and its bounds:
   * the DERIVED payload's wording is unchanged, byte for byte;
   * the RULED payload names the ruled window and reports the block's
     recorded instant;
-  * the gap and separation cells are WRITTEN on the DERIVED path and left
-    `_pending` on the RULED path -- both arms are run here, not read off the
-    diff.
+  * the gap and separation cells are WRITTEN on BOTH paths -- each arm is
+    run here, not read off the diff.
+
+The gap and separation cells were, until this change, written on the
+DERIVED path only: the writer was gated on `derived`, because the writer
+had been written for the derived path's formula.  On the RULED path the
+separation is NOT that formula -- the ruled window is not the derived
+window, and it can stand any distance from it -- so a cell left for a hand
+to fill had no authority to check the number against, while the record
+carries the derived formula (`deploy gap + 48 h`) right beside it.  The
+tool now measures the RULED path's cells from the record's own authority:
+the block's recorded deploy instant and the two ruled windows' boundaries.
 
 The payload is not written into the record, so this is a labelling fix: no
 number moves, and no cell's value is decided by the payload.
@@ -301,7 +310,13 @@ class PayloadProvenanceTest(unittest.TestCase):
 
 
 class RuledPathWritesNoCellTest(unittest.TestCase):
-    """The gap and separation cells are written on the DERIVED path only."""
+    """The gap and separation cells are written on BOTH paths.
+
+    The RULED path used to leave them pending -- the writer was gated on
+    `derived` -- which left two measured cells to be written by hand with no
+    authority to check the number against, on the one path whose separation
+    is NOT the derived path's formula.
+    """
 
     def _run_fill(self, doc, read, count, admissibility):
         with tempfile.TemporaryDirectory() as tmp:
@@ -336,7 +351,7 @@ class RuledPathWritesNoCellTest(unittest.TestCase):
             written = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
             return proc, written
 
-    def test_the_ruled_path_leaves_the_gap_and_separation_cells_pending(self):
+    def test_the_ruled_path_writes_the_gap_and_separation_cells(self):
         proc, written = self._run_fill(
             RULED_DOC,
             _read(RULED_FROM, RULED_TO, "2026-12-21T19:00:01Z"),
@@ -346,8 +361,52 @@ class RuledPathWritesNoCellTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         gap = _row(written, "| Deploy gap")
         separation = _row(written, "| Before→after separation")
-        self.assertIn("pending", gap.lower())
-        self.assertIn("pending", separation.lower())
+        self.assertNotIn("pending", gap.lower())
+        self.assertNotIn("pending", separation.lower())
+        # The gap is measured from the block's recorded deploy instant
+        # (2026-12-18T19:08:12Z), floored to the hour, against the
+        # before-window's close (2026-12-18T06:00:00Z): +13 h.
+        self.assertIn("+13 h 0 m", gap)
+        self.assertIn("+13 h 8 m 12 s", gap)
+
+    def test_the_ruled_path_separation_is_measured_not_derived(self):
+        """The ruled separation is the two windows' MIDPOINTS, not the
+        derived path's `deploy gap + 48 h`.
+
+        The ruled window stands +24 h beyond the derived one, so the derived
+        formula is 24 h short of the ruled separation.  A cell written by
+        hand has nothing to check the number against, which is how a 61 h
+        separation would reach a record that says 85 h.
+        """
+        proc, written = self._run_fill(
+            RULED_DOC,
+            _read(RULED_FROM, RULED_TO, "2026-12-21T19:00:01Z"),
+            _count(RULED_FROM, RULED_TO, "2026-12-21T20:00:00Z"),
+            _admissibility(RULED_FROM, RULED_TO),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        separation = _row(written, "| Before→after separation")
+        value = separation.split(" | ")[2]
+        self.assertTrue(value.startswith("+85 h 0 m"), value)
+        self.assertNotIn("+61 h 0 m — the distance", value)
+        # ... and the cell says so, so the derived formula is not copied into
+        # the ruled path by a later hand.
+        self.assertIn("deploy gap + 48 h", value)
+
+    def test_the_ruled_path_writes_the_cells_from_the_record_authority(self):
+        """The written cells name the authority they were measured from."""
+        proc, written = self._run_fill(
+            RULED_DOC,
+            _read(RULED_FROM, RULED_TO, "2026-12-21T19:00:01Z"),
+            _count(RULED_FROM, RULED_TO, "2026-12-21T20:00:00Z"),
+            _admissibility(RULED_FROM, RULED_TO),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        separation = _row(written, "| Before→after separation")
+        self.assertIn(BEFORE_FROM, separation)
+        self.assertIn(BEFORE_TO, separation)
+        self.assertIn(RULED_FROM, separation)
+        self.assertIn(RULED_TO, separation)
 
     def test_the_derived_path_writes_the_gap_and_separation_cells(self):
         proc, written = self._run_fill(
