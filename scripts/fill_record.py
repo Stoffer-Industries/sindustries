@@ -1326,10 +1326,22 @@ def main() -> None:
                 "window_source": (
                     "the ruled window (the 'ruled-window: before' block)"
                     if args.row == "before"
-                    else "DERIVED from the recorded deploy instant "
-                         "('ruled-window: after' block)"
+                    else (
+                        "DERIVED from the recorded deploy instant "
+                        "('ruled-window: after' block)"
+                        if derived
+                        else "the ruled window (the 'ruled-window: after' block)"
+                    )
                 ),
-                "deploy_instant": ruled.get("deploy_instant") if args.row == "after" else None,
+                # The recorded instant is read under EITHER key: a derived
+                # block carries 'deploy_instant', a ruled block carries the
+                # renamed 'deploy_instant_recorded'.  Reporting null for an
+                # instant the block records is a misdescription, not a fact.
+                "deploy_instant": (
+                    (ruled.get("deploy_instant") or ruled.get("deploy_instant_recorded"))
+                    if args.row == "after"
+                    else None
+                ),
                 "reanchor_declared": bool(reanchor),
                 "series_block_written": target_name,
                 "series_objects_written": len(parsed),
