@@ -1459,6 +1459,128 @@ function checkSmokeProbesRootHealth(text, path) {
 }
 
 /**
+ * The smoke check must COMPARE the served version with the intended SHA.
+ *
+ * "The URL answers 200" is not proof that the right build is serving.
+ * The served `version` is the platform's only build-identity signal, so
+ * a stale or mis-built image passes a smoke check that only asks
+ * whether the route answers. On 2026-12-15 a production image built
+ * from a non-git export directory answered 200 for seven hours while
+ * serving no commit SHA at all.
+ *
+ * The assertion is an INVARIANT, not a transcription of the shell:
+ *
+ *   1. the INTENDED SHA must be the workflow's own commit (`github.sha`);
+ *   2. the health response body must NOT be discarded -- the served
+ *      version lives IN that body, so `curl ... >/dev/null` makes the
+ *      comparison impossible to write at all;
+ *   3. a `version` field must be read out of that body;
+ *   4. the served value must be COMPARED with the intended one;
+ *   5. the failure must name BOTH the served and the intended SHA --
+ *      "the served version is wrong" is only actionable next to "the
+ *      version we meant to deploy"; and
+ *   6. a mismatch must FAIL the workflow.
+ *
+ * The variable names are deliberately not pinned: the shell may call
+ * them anything, as long as the comparison is between the served value
+ * and the intended commit.
+ *
+ * @param {string} text
+ * @param {string} path
+ */
+function checkSmokeComparesServedVersion(text, path) {
+  const steps = readSteps(text);
+  const smokeSteps = steps.filter((step) => step.text.includes('apiOrigins.${surface}'));
+  if (smokeSteps.length === 0) {
+    fail(`${path}: has no smoke step that resolves the production origins from the manifest`);
+    return;
+  }
+  for (const step of smokeSteps) {
+    // 1. The intended SHA is the workflow's own commit.
+    const intended = /([A-Za-z_][A-Za-z0-9_]*)="?\$\{\{\s*github\.sha\s*\}\}"?/.exec(
+      step.text,
+    );
+    if (!intended) {
+      fail(
+        `${path}: the smoke step "${step.name}" does not read the INTENDED commit SHA ` +
+          '(github.sha) - a served version cannot be compared against an intent that is ' +
+          'not named',
+      );
+      continue;
+    }
+
+    // 2. The response body must survive the request.
+    const curlLines = step.text.split('\n').filter((line) => /\bcurl\b/.test(line));
+    if (curlLines.length === 0) {
+      fail(`${path}: the smoke step "${step.name}" does not call curl`);
+      continue;
+    }
+    if (curlLines.some((line) => />\s*\/dev\/null/.test(line))) {
+      fail(
+        `${path}: the smoke step "${step.name}" discards the health response body ` +
+          '(curl ... >/dev/null) - the served version lives IN that body, so discarding ' +
+          'it makes the comparison impossible to make at all',
+      );
+      continue;
+    }
+
+    // 3. The served version must be read out of the body.
+    if (!/version/.test(step.text)) {
+      fail(
+        `${path}: the smoke step "${step.name}" never reads a "version" field - the served ` +
+          'build identity is not read, so nothing is compared',
+      );
+      continue;
+    }
+
+    // 4. The comparison itself.
+    const comparison =
+      /if \[ "?\$([A-Za-z_][A-Za-z0-9_]*)"? != "?\$([A-Za-z_][A-Za-z0-9_]*)"? \]; then/.exec(
+        step.text,
+      );
+    if (!comparison) {
+      fail(
+        `${path}: the smoke step "${step.name}" does not COMPARE the served version with the ` +
+          'intended SHA - a smoke check that only asks whether the route answers accepts a ' +
+          'stale image',
+      );
+      continue;
+    }
+    const [left, right] = [comparison[1], comparison[2]];
+    if (!left.includes(intended[1]) && !right.includes(intended[1])) {
+      fail(
+        `${path}: the smoke step "${step.name}" compares "${left}" with "${right}", neither of ` +
+          `which is the intended commit SHA (${intended[1]})`,
+      );
+      continue;
+    }
+    const served = left.includes(intended[1]) ? right : left;
+
+    // 5. The failure must name BOTH sides.
+    const errorLines = step.text.split('\n').filter((line) => line.includes('::error::'));
+    const namesBoth = errorLines.some(
+      (line) => line.includes('$' + served) && line.includes('$' + intended[1]),
+    );
+    if (!namesBoth) {
+      fail(
+        `${path}: the smoke step "${step.name}" does not name BOTH the served version ` +
+          `($${served}) and the intended SHA ($${intended[1]}) in its failure message - ` +
+          '"the served version is wrong" is only actionable next to "the version we meant to ' +
+          'deploy"',
+      );
+    }
+
+    // 6. A mismatch must fail the workflow.
+    if (!/failed=1/.test(step.text) && !/exit 1/.test(step.text)) {
+      fail(
+        `${path}: the smoke step "${step.name}" does not FAIL the workflow when the served ` +
+          'version differs from the intended SHA',
+      );
+    }
+  }
+}
+
+/**
  * No live file may reference the deleted duplicate health route.
  *
  * The route answered a CONSTANT version, so a probe of it cannot
@@ -1544,13 +1666,17 @@ async function main() {
   checkProductionPlatformCaller();
 
   // The version-signal contract of the production deploy path (task
-  // a40542a6, AC3). These three assertions are written as INVARIANTS
+  // a40542a6, AC3). These assertions are written as INVARIANTS
   // so they stay true across the live-comparison slice that rewrites
   // the same smoke block.
   const platformWorkflow = readText(PLATFORM_WORKFLOW_PATH);
   if (platformWorkflow !== null) {
     checkDeployInjectsIntendedSha(platformWorkflow, PLATFORM_WORKFLOW_PATH);
     checkSmokeProbesRootHealth(platformWorkflow, PLATFORM_WORKFLOW_PATH);
+    // Slice B's half of the version-signal contract (AC3): the live
+    // comparison the smoke step makes, asserted statically so it is
+    // verified on every PR without credentials.
+    checkSmokeComparesServedVersion(platformWorkflow, PLATFORM_WORKFLOW_PATH);
   }
   checkNoDuplicateHealthRoute(REPO_ROOT);
 
