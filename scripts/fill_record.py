@@ -789,6 +789,72 @@ def derived_window(ruled: dict, name: str, before_close: str | None = None):
     return fmt_ts(start), fmt_ts(end), note, fmt_ts(floored), deploy_gap, exact_gap
 
 
+def ruled_gap_and_separation(ruled: dict, before_from: str, before_close: str,
+                             eff_from: str, eff_to: str):
+    """The deploy gap and the before->after separation for a RULED after-window.
+
+    On the DERIVED path the separation is `deploy gap + 48 h`, because the
+    derived window IS the window that gap selects.  On the RULED path the
+    window is not that window -- it is ruled in its own block and can stand
+    any distance from the derived one -- so `deploy gap + 48 h` is the DERIVED
+    window's separation and NOT this one's.  The separation is defined as the
+    distance between the two windows' MIDPOINTS, so it is measured from the
+    two ruled windows themselves.
+
+    Returns (gap_cell_text, separation_cell_text).
+    """
+    instant = ruled.get("deploy_instant_recorded") or ruled.get("deploy_instant")
+    if not instant:
+        fail(
+            "the ruled-window block records no deploy instant "
+            "('deploy_instant_recorded'), so the deploy gap cannot be measured "
+            "from the record's own authority"
+        )
+    deploy = parse_ts(str(instant))
+    close = parse_ts(str(before_close))
+    floored = deploy.replace(minute=0, second=0, microsecond=0)
+    deploy_gap = int((floored - close).total_seconds())
+    exact_gap = int((deploy - close).total_seconds())
+    if deploy_gap < 0:
+        fail(
+            f"the deploy gap is negative ({fmt_lag(deploy_gap)}) -- the "
+            f"before-window's close ({before_close}) is after the floored "
+            f"deploy instant ({fmt_ts(floored)})"
+        )
+
+    def midpoint(a: str, b: str) -> datetime:
+        start, end = parse_ts(str(a)), parse_ts(str(b))
+        return start + (end - start) / 2
+
+    separation = int(
+        round((midpoint(eff_from, eff_to) - midpoint(before_from, before_close)).total_seconds())
+    )
+    if separation <= 0:
+        fail(
+            f"the before->after separation is not positive ({fmt_lag(separation)}) "
+            f"-- the before window ({before_from} -> {before_close}) must close "
+            f"before the after window ({eff_from} -> {eff_to}) opens"
+        )
+
+    gap_text = (
+        f"{fmt_lag(deploy_gap)} — from the before-window's close "
+        f"({before_close}) to the recorded deploy instant, floored to the "
+        f"hour ({fmt_ts(floored)}); the recorded instant itself is "
+        f"{instant}, {fmt_lag(exact_gap)} from the close "
+        f"— the floor understates the exact distance by "
+        f"{fmt_lag(exact_gap - deploy_gap).lstrip('+')}"
+    )
+    derived_separation = deploy_gap + 48 * 3600
+    separation_text = (
+        f"{fmt_lag(separation)} — the distance between the two ruled windows' "
+        f"midpoints (the before window {before_from} → {before_close}, the "
+        f"after window {eff_from} → {eff_to}); on the RULED path this is NOT "
+        f"`deploy gap + 48 h` ({fmt_lag(derived_separation)}), which is the "
+        f"DERIVED window's separation"
+    )
+    return gap_text, separation_text
+
+
 def ruled_cells(ruled: dict, eff_from: str, eff_to: str, reanchor, window_cell: str,
                  label: str):
     """The row's Window and boundaries cells, written from the AUTHORITY.
@@ -975,7 +1041,7 @@ def main() -> None:
                 "close, and that bound must be read from the before row's own "
                 "authority"
             )
-        _before_from, before_close, _before_reanchor = effective_window(
+        before_from, before_close, _before_reanchor = effective_window(
             before_ruled, before_name
         )
         if window_name != args.row and (ruled.get("ruled") or {}).get("from"):
@@ -1268,6 +1334,38 @@ def main() -> None:
             "between the two windows' midpoints"
         )
         doc = _replace_row(doc, sep_offset, sep_row, "| " + " | ".join(sep_cells) + " |")
+    elif args.row == "after":
+        # The RULED path.  The deploy gap and the separation are still MEASURED
+        # facts and they are measured from the record's own authority -- the
+        # recorded deploy instant in this block and the two ruled windows'
+        # boundaries -- NOT from the derived path's `deploy gap + 48 h`, which
+        # is the DERIVED window's separation.  On this path the ruled window
+        # stands away from the derived one, so that formula is the wrong
+        # number; a hand-written cell here has no authority to check it
+        # against, which is why the tool writes it.
+        gap_text, separation_text = ruled_gap_and_separation(
+            ruled, before_from, before_close, eff_from, eff_to
+        )
+        gap_offset, gap_row, gap_cells = confound_row(doc, "| Deploy gap", scope)
+        gap_cells[2] = gap_text
+        doc = _replace_row(doc, gap_offset, gap_row, "| " + " | ".join(gap_cells) + " |")
+        sep_offset, sep_row, sep_cells = confound_row(
+            doc, "| Before→after separation", scope
+        )
+        sep_cells[2] = separation_text
+        doc = _replace_row(doc, sep_offset, sep_row, "| " + " | ".join(sep_cells) + " |")
+        # The tool must not report a write it did not make: re-read both cells
+        # out of the written document and prove they carry the computed values.
+        for prefix, expected in (
+            ("| Deploy gap", gap_text),
+            ("| Before→after separation", separation_text),
+        ):
+            _off, _row, written_cells = confound_row(doc, prefix, scope)
+            if written_cells[2] != expected:
+                fail(
+                    f"the '{prefix.strip()}' cell does not carry the value the fill "
+                    "computed -- the write did not land"
+                )
 
     # --- verify what was actually written ----------------------------------
     # The series is the record's retained witness; the tool must not report a
