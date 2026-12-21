@@ -2894,6 +2894,42 @@ class GoldenClassificationTest(unittest.TestCase):
     def test_a_test_run_is_detected_as_a_test_context(self):
         self.assertTrue(agent_task_queue._in_test_context())
 
+    def test_a_gh_api_call_that_cannot_be_run_degrades_instead_of_crashing(self):
+        """A fork that cannot be scheduled is 'unavailable', not fatal.
+
+        `subprocess.run` raises `BlockingIOError` (errno 35) when the fork
+        cannot be scheduled. That used to propagate out of the PR-hydration
+        fan-out and kill the whole queue pass: the run died before it could
+        append its ledger completion, so the projection -- which had already
+        finished -- stayed in the ledger as an unmatched start, and the
+        admissibility checker reads an unmatched start as an incomplete
+        projection pass (task feb028e2, the sanctioned window's two poisoned
+        hours).
+        """
+        class _Credentials:
+            source = "keyring"
+            token = "t"
+            reason = None
+
+        with patch.object(
+            agent_task_queue, "_resolve_github_credentials", return_value=_Credentials()
+        ), patch.object(
+            agent_task_queue,
+            "safe_run",
+            side_effect=BlockingIOError(35, "Resource temporarily unavailable"),
+        ):
+            with self.assertRaises(agent_task_queue._GhApiUnavailable):
+                agent_task_queue._gh_api(
+                    config_dir=str(pathlib.Path(tempfile.gettempdir())),
+                    token_env="GH_TOKEN_TEST",
+                    endpoint="repos/o/r/pulls/1",
+                )
+        # It must be caught by every handler that already degrades on a
+        # timeout -- that is the whole point of the subclass.
+        self.assertTrue(
+            issubclass(agent_task_queue._GhApiUnavailable, agent_task_queue._GhApiTimeout)
+        )
+
     def test_projection_hydration_is_off_by_default(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TASKS_QUEUE_PROJECTION", None)
