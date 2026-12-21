@@ -180,6 +180,28 @@ class _GhApiUnavailable(_GhApiTimeout):
     """
 
 
+def _gh_api_failure_reason(exc: BaseException) -> str:
+    """Describe a `gh api` failure in the words of what actually happened.
+
+    `_GhApiUnavailable` ("the child never started") subclasses
+    `_GhApiTimeout` ("the call exceeded its deadline"), so an
+    `isinstance(exc, _GhApiTimeout)` check labels a call that never ran
+    as "timed out after 60s". The behaviour was already right -- the repo
+    degrades and the pass continues -- but the reason string is the
+    operator-visible row in `repoCoverage.reason` and
+    `prHydrationDegraded`, and "timed out" misdescribes a fork that could
+    not be scheduled.
+
+    Kept in one place so every degrade site says the same thing.
+    """
+    if isinstance(exc, _GhApiUnavailable):
+        return "could not run"
+    if isinstance(exc, _GhApiTimeout):
+        return f"timed out after {_GH_API_TIMEOUT_SECONDS:.0f}s"
+    returncode = getattr(exc, "returncode", None)
+    return f"exit {returncode}"
+
+
 def _log(msg: str, *, verbose_only: bool = False) -> None:
     """Stderr log gated by `_VERBOSE` when `verbose_only=True`. Always logs otherwise."""
     if verbose_only and not _VERBOSE:
@@ -1387,10 +1409,8 @@ def _hydrate_pr_work_list(
             checks = _fetch_check_runs(
                 config_dir, token_env, repo, detail["head"]["sha"]
             )
-        except _GhApiTimeout:
-            return repo, None, f"timed out after {_GH_API_TIMEOUT_SECONDS:.0f}s"
-        except subprocess.CalledProcessError as exc:
-            return repo, None, f"exit {exc.returncode}"
+        except (_GhApiTimeout, subprocess.CalledProcessError) as exc:
+            return repo, None, _gh_api_failure_reason(exc)
         detail["check_runs"] = checks.get("check_runs") or []
         detail["repo"] = repo
         return repo, detail, None
@@ -1467,14 +1487,13 @@ def fetch_github_prs(
         except (_GhApiTimeout, subprocess.CalledProcessError) as exc:
             # `_GhApiTimeout` is a plain Exception, NOT a CalledProcessError
             # subclass, and `_gh_api` raises it on TimeoutExpired. The two
-            # classes share no attributes, so the reason is built per-branch:
-            # reading `exc.returncode` unconditionally would AttributeError
-            # *inside* the handler and take the whole queue down, which is the
-            # exact failure class this guard exists to prevent.
-            if isinstance(exc, _GhApiTimeout):
-                reason = f"timed out after {_GH_API_TIMEOUT_SECONDS:.0f}s"
-            else:
-                reason = f"exit {exc.returncode}"
+            # classes share no attributes, so the reason is built by
+            # `_gh_api_failure_reason`, which branches on the class instead of
+            # reading `exc.returncode` unconditionally -- that would
+            # AttributeError *inside* the handler and take the whole queue
+            # down, which is the exact failure class this guard exists to
+            # prevent.
+            reason = _gh_api_failure_reason(exc)
             _log(
                 f"gh api failure listing PRs for {repo!r} ({reason}); "
                 f"degrading that repo only. See "
@@ -1534,9 +1553,10 @@ def fetch_linked_delivery_prs(
         """Hydrate one delivery URL's PR (detail + reviews + check-runs).
 
         Returns `(url, detail_or_None)`. `None` is returned (and a WARN line is
-        printed) on per-URL `_GhApiTimeout` or `gh api` auth failure; the
-        caller continues hydrating other URLs in the fan-out rather than
-        aborting the whole call.
+        printed) on per-URL `_GhApiTimeout` (including `_GhApiUnavailable`,
+        a `gh api` call that could not be run at all) or `gh api` auth
+        failure; the caller continues hydrating other URLs in the fan-out
+        rather than aborting the whole call.
 
         The PR is fetched from the repo named by the URL, not from a constant
         and not from "the first configured repo": a delivery link into
@@ -1570,6 +1590,13 @@ def fetch_linked_delivery_prs(
             )
             detail["check_runs"] = checks.get("check_runs") or []
             detail["repo"] = repo
+        except _GhApiUnavailable as exc:
+            _log(
+                f"gh api call could not run hydrating PR #{pr_number} ({url}); "
+                f"skipping: {exc}",
+                verbose_only=False,
+            )
+            return url, None
         except _GhApiTimeout as exc:
             _log(
                 f"gh api timeout hydrating PR #{pr_number} ({url}); skipping: {exc}",

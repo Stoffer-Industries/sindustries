@@ -1587,6 +1587,57 @@ class FetchLinkedDeliveryPrsParallelTest(unittest.TestCase):
         # Two of three URLs hydrate; the first URL's timeout skips it cleanly.
         self.assertEqual(len(out), 2)
 
+    def test_linked_delivery_unavailable_call_skips_url_not_aborts(self):
+        """The fan-out that actually crashed must be pinned by behaviour.
+
+        `_GhApiUnavailable` is raised when `gh api` could not be RUN at all
+        -- a fork that could not be scheduled (errno 35). Before the fix
+        that exception escaped `_hydrate_one_pr` and killed the whole queue
+        pass, leaving an unmatched `start` in the ledger that the
+        admissibility checker reads as an incomplete projection (task
+        feb028e2).
+
+        The class relationship is already pinned elsewhere; what this pins is
+        the fan-out behaviour: the failing URL is skipped, the other URLs
+        still land, and nothing propagates out of the call.
+        """
+        tasks = [_deliverable_task(300 + i) for i in range(3)]
+
+        def flaky_detail(_config_dir, _token_env, _repo, pr_number):
+            if pr_number == 300:
+                raise agent_task_queue._GhApiUnavailable(
+                    "gh api repos/o/r/pulls/300 could not run: "
+                    "BlockingIOError: [Errno 35]"
+                )
+            return {
+                "number": pr_number,
+                "html_url": f"https://github.com/Stoffer-Industries/sindustries/pull/{pr_number}",
+                "head": {"sha": f"sha-{pr_number}"},
+                "user": {"login": "rowanstoffer"},
+                "mergeable": True,
+            }
+
+        with patch.object(
+            agent_task_queue, "_fetch_github_pr_detail", side_effect=flaky_detail
+        ), patch.object(
+            agent_task_queue, "_fetch_reviews_tolerant", return_value=[]
+        ), patch.object(
+            agent_task_queue, "_fetch_check_runs", return_value={"check_runs": []}
+        ):
+            out = agent_task_queue.fetch_linked_delivery_prs("Rowan", tasks, [])
+
+        # The URL whose call could not run is skipped; the other two land.
+        self.assertEqual(2, len(out))
+        self.assertIn(
+            "https://github.com/Stoffer-Industries/sindustries/pull/301", out
+        )
+        self.assertIn(
+            "https://github.com/Stoffer-Industries/sindustries/pull/302", out
+        )
+        self.assertNotIn(
+            "https://github.com/Stoffer-Industries/sindustries/pull/300", out
+        )
+
 
 class IdentityDegradeTest(unittest.TestCase):
     """PR #851: unprovisioned/broken GitHub identity degrades, never raises.
@@ -2159,6 +2210,46 @@ class MultiRepoScanTest(unittest.TestCase):
         self.assertEqual("degraded", rows[self.SINDUSTRIES]["status"])
         self.assertIn("exit 4", rows[self.SINDUSTRIES]["reason"])
         self.assertEqual("ok", rows[self.WORKSPACE]["status"])
+        # The healthy repo still projects.
+        self.assertEqual(1, len(prs))
+        self.assertEqual(self.WORKSPACE, prs[0]["repo"])
+
+    def test_unavailable_gh_api_call_is_not_reported_as_a_timeout(self):
+        """A call that could not be RUN is not a call that timed out.
+
+        `_GhApiUnavailable` subclasses `_GhApiTimeout`, so the repo-listing
+        handler used to report a fork that could not be scheduled as "timed
+        out after 60s". The behaviour was right (the repo degrades, the pass
+        continues) but the reason is the operator-visible row in
+        `repoCoverage.reason` and `prHydrationDegraded`, and it has to say
+        what happened.
+        """
+        calls = []
+        payloads = {
+            self.SINDUSTRIES: agent_task_queue._GhApiUnavailable(
+                "gh api repos/o/r/pulls could not run: BlockingIOError: [Errno 35]"
+            ),
+            self.WORKSPACE: [self._summary(2, self.WORKSPACE)],
+        }
+        with patch.object(
+            agent_task_queue, "_is_identity_provisioned", return_value=True
+        ), patch.object(
+            agent_task_queue, "_gh_api", side_effect=self._fake_gh_api(calls, payloads)
+        ):
+            prs = agent_task_queue.fetch_github_prs("Rowan")
+
+        rows = {row["repo"]: row for row in agent_task_queue._repo_coverage_rows(
+            list(agent_task_queue.DEFAULT_SCANNED_REPOS)
+        )}
+        self.assertEqual("degraded", rows[self.SINDUSTRIES]["status"])
+        self.assertIn("could not run", rows[self.SINDUSTRIES]["reason"])
+        self.assertNotIn("timed out", rows[self.SINDUSTRIES]["reason"])
+        self.assertEqual("ok", rows[self.WORKSPACE]["status"])
+
+        degrade_reason = agent_task_queue._PR_HYDRATION_DEGRADE_REASON or ""
+        self.assertIn("could not run", degrade_reason)
+        self.assertNotIn("timed out", degrade_reason)
+
         # The healthy repo still projects.
         self.assertEqual(1, len(prs))
         self.assertEqual(self.WORKSPACE, prs[0]["repo"])
