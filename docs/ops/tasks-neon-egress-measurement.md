@@ -943,8 +943,34 @@ NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
 
 | Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
 | --- | --- | --- | --- | --- | --- |
-| Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | **943 272 665 B** | 24 | **6 tasks touched (lower bound)** — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted (as-of `2026-12-18T06:34:09Z`, **+34 min 9 s** after close; 601 rows listed, `includeArchived=true`); measured by `scripts/count_task_writes.py`, whose count file carries the instant and the lag | **28 298 179 950 B** (28.298 GB/month; 39 303 028 B/h) |
+| Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | **943 272 665 B** | 24 | **6 tasks touched (lower bound)** — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted (as-of 2026-12-18T06:34:09Z, +0 h 34 m 9 s after close; 601 rows listed, `includeArchived=true`); measured by `scripts/count_task_writes.py`, whose count file carries the instant and the lag | **28 298 179 950 B** (28.298 GB/month; 39 303 028 B/h) |
 | After (production, post-change) | _pending — derived from the recorded deploy instant, never chosen at read time_ | _pending_ | _pending_ | _pending_ | _pending_ |
+
+**§5.2's numbers are written by the tool, and the tool needs three shapes from this section that prose cannot give it.** A window's identity is the NAME of its `ruled-window` block (`feb028e2-before`, `feb028e2-after`), and the level-2 section that block lives in is the window's SCOPE: every row, series block and admissibility artefact bound to that window lives here, so the `feb028e2-*` pair's numbers are written into this section and into no other — never into §3.3's table, and never into §3.3's blocks. The three shapes are the before row's lag marker in the tool's own form (so the after row's write-mix snapshot can be compared like-for-like against it), one series row per window with each row naming its own block, and the window's own queue-instrument evidence. All of them are placeholders until the fill writes them; **nothing here is a measurement**.
+
+| Cell | What it records | Value |
+| --- | --- | --- |
+| Deploy gap | the wall-clock distance from the before-window's close (`2026-12-18T06:00:00Z` — the close this section's own before-window authority records) to the change's last live traffic (the recorded deploy instant `2026-12-18T19:08:12Z`, floored to the hour) | _pending — measured at deploy time. Written by the fill from the same floored instant the window is derived from, so the gap and the window cannot disagree; the cell also states the exact distance to the recorded instant, because the floor understates it by up to one hour_ |
+| Before→after separation | `deploy gap + 48 h` — the distance between the two windows' midpoints (the after window is the one derived in the `ruled-window: feb028e2-after` block in §5.1) | _pending — derived from the deploy gap. Written by the fill, from the same instant_ |
+
+| Series (the retained witness) | UTC boundaries | Buckets | Contents |
+| --- | --- | --- | --- |
+| Before-window per-bucket series — route (a), the `series` field of the `2026-12-18T06:33:30Z` read's JSON output | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | 24 | the fenced JSON block **`feb028e2-before-window-series`** above this table — filled by that read |
+| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | _pending — the after window's own UTC boundaries, filled from the after read_ | _pending — the after read's own bucket count_ | the fenced JSON block **`feb028e2-after-window-series`** below this table — _pending: the after read's `series` field, pasted verbatim at the after read_ |
+
+<!-- series-block: feb028e2-after-window-series -->
+
+```json
+{"status": "PENDING"}
+```
+
+<!-- projection-admissibility: feb028e2-after -->
+
+```json
+{"status": "PENDING"}
+```
+
+**The window's queue-instrument evidence is per window, and it is here because the window is.** The compact-projection ledger is append-only and every pass writes a start/completion pair into it; the artefact built from that ledger for one window says whether that window's hours are covered, so it is evidence for one window and for no other. The anchor is therefore named (`projection-admissibility: feb028e2-after`) and the block lives in this section, beside the window it speaks for; §3.3's own anchor and block (§3.3, for the earlier task's window) are a different window's evidence and stay where they are. The fill refuses the after row unless the artefact for **this** window's exact 24 hours is admissible, and writes the artefact into this block when it does. The block is a PENDING placeholder: **the sanctioned window is not admissible** (two hours carry an unmatched projection start), and that is a fact about the measurement, not about this block.
 
 **The read's own provenance.** `read_at` **`2026-12-18T06:33:30Z`**; 24 buckets; `dropped_partial_tail` **0**; first bucket `timeframe_start` = the window start (`2026-12-17T06:00:00Z`); last bucket `timeframe_end` = the window end (`2026-12-18T06:00:00Z`); `private_network_transfer_bytes` **0** in every bucket; the series sum equals the reported total (`943 272 665 B`) — the number and the witness come from one response by construction. The named sanity band, the cumulative counter, is **`UNAVAILABLE`**: the counter route answered **HTTP 429** ("rate limit is exceeded") at the read. A 429 on the band never touches the window number (§3.1), so the window stands and the band cell keeps its evidence.
 
