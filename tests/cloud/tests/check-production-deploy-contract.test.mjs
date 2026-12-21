@@ -69,6 +69,13 @@
 //  33. A production workflow whose verifier has no if-condition at
 //      all fails.
 //
+//  41. A production workflow whose deploy injects a hard-coded SHA
+//      instead of the workflow's own commit SHA fails.
+//  42. A production workflow whose smoke check probes the duplicate
+//      health route fails.
+//  43. A deploy script that references the duplicate health route
+//      fails.
+//
 // Run with: node --test tests/cloud/tests/check-production-deploy-contract.test.mjs
 
 import { execFile } from 'node:child_process';
@@ -770,6 +777,60 @@ test('a shared platform config that defines a Fly release command fails', async 
       ),
     );
     await expectRejected(root, 'defines a Fly release command');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose deploy injects a hard-coded SHA fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+      const replaced = text.replace(
+        '--env GIT_COMMIT_SHA=${{ github.sha }}',
+        '--env GIT_COMMIT_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      );
+      assert.notEqual(replaced, text, 'the deploy step does not inject github.sha');
+      return replaced;
+    });
+    await expectRejected(
+      root,
+      'injects GIT_COMMIT_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef, which is not the ' +
+        "workflow's own commit SHA",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a production workflow whose smoke check probes the duplicate health route fails', async () => {
+  const root = copyTree();
+  try {
+    edit(root, '.github/workflows/deploy-production-platform.yml', (text) => {
+      const replaced = text.replace('URL="${origin}/health"', 'URL="${origin}/api/v1/health"');
+      assert.notEqual(replaced, text, 'the smoke step does not build the root health URL');
+      return replaced;
+    });
+    await expectRejected(
+      root,
+      'probes "/api/v1/health", but the build identity is served on "/health"',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a deploy script that references the duplicate health route fails', async () => {
+  const root = copyTree();
+  try {
+    const target = join(root, 'infra/cloud/bin/deploy');
+    mkdirSync(dirname(target), { recursive: true });
+    write(
+      root,
+      'infra/cloud/bin/deploy',
+      '#!/bin/sh\n# PLATFORM_HEALTH_URLS="${API}/api/v1/health"\n',
+    );
+    await expectRejected(root, 'references "/api/v1/health"');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

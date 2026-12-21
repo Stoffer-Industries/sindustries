@@ -42,9 +42,9 @@
 //
 // Default repo-root: three parents up from this script.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { exit, stderr, stdout } from 'node:process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -66,6 +66,61 @@ const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
 
 const API_SURFACE_IDS = ['tasks-api', 'budget-api', 'content-scheduler-api'];
 const HEALTH_PATH = '/health';
+
+// The duplicate health route that task 564fbe70 Slice B deleted.
+// It answered a CONSTANT `version: 'v1'` on every build, so a probe of
+// it cannot tell a correct image from a stale one: the route that lies
+// is the one that answers 200.
+const DUPLICATE_HEALTH_PATH = '/api/v1/health';
+
+// WHERE a live reference to that route can hide. This is deliberately
+// NOT "one file": a negative assertion pinned to the production
+// workflow alone cannot fail if the path is reintroduced somewhere
+// else -- `infra/cloud/bin/deploy`'s PLATFORM_HEALTH_URLS, a probe
+// workflow, a service's own route table. The scan therefore covers the
+// trees that can PROBE the route.
+//
+// What is NOT scanned, and why:
+//   - `docs/**` -- a tech design or a runbook that mentions the deleted
+//     route is a historical record, not a live reference.
+//   - `**/*.md` -- the same, for a README.
+//   - `**/test/**` and `**/tests/**` -- a test may legitimately assert
+//     that the route is GONE (the 404 case is the evidence).
+const HEALTH_SCAN_TREES = ['.github/workflows', 'infra', 'packages', 'services'];
+const HEALTH_SCAN_EXTENSIONS = new Set([
+  '.conf',
+  '.env',
+  '.js',
+  '.cjs',
+  '.json',
+  '.mjs',
+  '.py',
+  '.rb',
+  '.sh',
+  '.sql',
+  '.toml',
+  '.ts',
+  '.tsx',
+  '.yaml',
+  '.yml',
+]);
+const HEALTH_SCAN_SKIP_DIRECTORIES = new Set([
+  '.git',
+  'build',
+  'coverage',
+  'dist',
+  'node_modules',
+  'target',
+  'test',
+  'tests',
+  'vendor',
+  '__pycache__',
+]);
+
+// An extension-less file can still be a script -- `infra/cloud/bin/deploy`
+// is one, and it is one of the files a live reference could hide in.
+// The size bound keeps a large extension-less binary out of the scan.
+const HEALTH_SCAN_MAX_EXTENSIONLESS_BYTES = 512 * 1024;
 
 // The topology the production platform overlay must NOT be able to
 // redefine. The renderer refuses these too; this check proves the
@@ -1315,6 +1370,166 @@ function checkProbeWorkflow(manifest, matrix) {
   checkProbeSmokeUrl(text, PROBE_WORKFLOW_PATH);
 }
 
+/**
+ * The deploy must inject the INTENDED commit SHA.
+ *
+ * `GIT_COMMIT_SHA` is the platform's ONLY build-identity signal: the
+ * services serve it as `version` on their root health route. A deploy
+ * that injects no SHA produces an image whose `version` is null, and a
+ * deploy that injects the WRONG SHA produces an image that reports a
+ * build identity nobody intended -- which is the same failure wearing
+ * a value.
+ *
+ * The assertion is an INVARIANT, not a transcription of the command
+ * line: the SHA the deploy carries must be the workflow's own commit
+ * reference (`github.sha`), and not a literal. Slice B rewrites the
+ * SMOKE step of this same workflow, and an assertion pinned to the
+ * exact text of a command line would go red on a reformat.
+ *
+ * @param {string} text
+ * @param {string} path
+ */
+function checkDeployInjectsIntendedSha(text, path) {
+  const steps = readSteps(text);
+  const deploySteps = steps.filter((step) => step.text.includes('flyctl deploy'));
+  if (deploySteps.length === 0) {
+    fail(`${path}: has no "flyctl deploy" step, so the version signal cannot be checked`);
+    return;
+  }
+  for (const step of deploySteps) {
+    // The value is either a GitHub expression (`${{ github.sha }}`, which
+    // carries spaces) or a single bare token. The expression is matched
+    // FIRST so the bare-token alternative cannot truncate it.
+    const match = /--env[= ]+GIT_COMMIT_SHA=(\$\{\{[^}]*\}\}|\S+)/.exec(step.text);
+    if (!match) {
+      fail(
+        `${path}: the deploy step "${step.name}" injects no GIT_COMMIT_SHA -- the image ` +
+          'would carry no build identity',
+      );
+      continue;
+    }
+    const value = match[1];
+    if (!value.includes('github.sha')) {
+      fail(
+        `${path}: the deploy step "${step.name}" injects GIT_COMMIT_SHA=${value}, which is ` +
+          "not the workflow's own commit SHA (github.sha)",
+      );
+    }
+  }
+}
+
+/**
+ * The smoke check must probe the ROOT health route.
+ *
+ * The root route is the one that carries the build identity. A smoke
+ * check that probes any OTHER health path -- the deleted
+ * `/api/v1/health`, or a versioned prefix -- answers 200 from a route
+ * that says nothing about the build, and the smoke check passes on a
+ * stale image.
+ *
+ * The invariant is the PATH, not the line: every health path the smoke
+ * step names must be the root one. Slice B rewrites this block, and a
+ * rewritten block that still probes the root health path must stay
+ * green.
+ *
+ * @param {string} text
+ * @param {string} path
+ */
+function checkSmokeProbesRootHealth(text, path) {
+  const steps = readSteps(text);
+  const smokeSteps = steps.filter((step) => step.text.includes('apiOrigins.${surface}'));
+  if (smokeSteps.length === 0) {
+    fail(`${path}: has no smoke step that resolves the production origins from the manifest`);
+    return;
+  }
+  for (const step of smokeSteps) {
+    // A path-like token that names a health route. A URL's scheme and
+    // host are not a path, so a token that carries "//" is skipped.
+    const tokens = step.text.match(/\/[A-Za-z0-9._/-]*health\b/gi) ?? [];
+    for (const token of tokens) {
+      if (token.includes('//')) continue;
+      if (token !== HEALTH_PATH) {
+        fail(
+          `${path}: the smoke step "${step.name}" probes "${token}", but the build identity ` +
+            `is served on "${HEALTH_PATH}"`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * No live file may reference the deleted duplicate health route.
+ *
+ * The route answered a CONSTANT version, so a probe of it cannot
+ * distinguish a correct image from a stale one. It was deleted
+ * (task 564fbe70 Slice B); what this check stops is its RETURN, in
+ * any file that could carry a live probe -- the deploy tooling, a
+ * workflow, a service's own route table.
+ *
+ * @param {string} root
+ */
+function checkNoDuplicateHealthRoute(root) {
+  for (const file of listHealthScanFiles(root)) {
+    let text;
+    try {
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    if (text.includes(DUPLICATE_HEALTH_PATH)) {
+      fail(
+        `${file}: references "${DUPLICATE_HEALTH_PATH}" -- that health route was deleted ` +
+          '(it answered a constant version), and a probe of it cannot tell a correct build ' +
+          'from a stale one',
+      );
+    }
+  }
+}
+
+/**
+ * Every file in the scanned trees that could carry a live reference.
+ *
+ * @param {string} root
+ * @returns {string[]} repo-root-relative paths, sorted
+ */
+function listHealthScanFiles(root) {
+  const found = [];
+  const walk = (directory) => {
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (HEALTH_SCAN_SKIP_DIRECTORIES.has(entry.name)) continue;
+        walk(join(directory, entry.name));
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const dot = entry.name.lastIndexOf('.');
+      if (dot === -1) {
+        // An extension-less file: a script (`infra/cloud/bin/deploy`) is
+        // scannable, a large binary is not.
+        let size = 0;
+        try {
+          size = statSync(join(directory, entry.name)).size;
+        } catch {
+          continue;
+        }
+        if (size > HEALTH_SCAN_MAX_EXTENSIONLESS_BYTES) continue;
+      } else if (!HEALTH_SCAN_EXTENSIONS.has(entry.name.slice(dot).toLowerCase())) {
+        continue;
+      }
+      found.push(relative(root, join(directory, entry.name)));
+    }
+  };
+  for (const tree of HEALTH_SCAN_TREES) walk(join(root, tree));
+  return found.sort();
+}
+
 async function main() {
   const manifest = await loadManifest();
   const matrix = readJson(MATRIX_PATH);
@@ -1327,6 +1542,17 @@ async function main() {
   checkPlatformWorkflow(manifest, matrix);
   checkProbeWorkflow(manifest, matrix);
   checkProductionPlatformCaller();
+
+  // The version-signal contract of the production deploy path (task
+  // a40542a6, AC3). These three assertions are written as INVARIANTS
+  // so they stay true across the live-comparison slice that rewrites
+  // the same smoke block.
+  const platformWorkflow = readText(PLATFORM_WORKFLOW_PATH);
+  if (platformWorkflow !== null) {
+    checkDeployInjectsIntendedSha(platformWorkflow, PLATFORM_WORKFLOW_PATH);
+    checkSmokeProbesRootHealth(platformWorkflow, PLATFORM_WORKFLOW_PATH);
+  }
+  checkNoDuplicateHealthRoute(REPO_ROOT);
 
   if (errors.length > 0) {
     stderr.write('production deploy contract check failed:\n');
