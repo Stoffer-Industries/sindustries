@@ -35,6 +35,13 @@ the block's recorded deploy instant and the two ruled windows' boundaries.
 
 The payload is not written into the record, so this is a labelling fix: no
 number moves, and no cell's value is decided by the payload.
+
+The ruled path also carries three REFUSALS -- the block records no deploy
+instant, the deploy gap is negative, and the separation is not positive.
+They are the only thing standing between a malformed block and a wrong
+number being written into the egress record instead of a refusal, so each
+arm is run here: the fill exits non-zero with its own message, writes no
+output document, and leaves the record byte for byte what it was.
 """
 
 import json
@@ -229,6 +236,47 @@ def _row(text, prefix):
     return ""
 
 
+def _run_fill(doc, read, count, admissibility):
+    """Run the fill over `doc`; return (proc, out_text, record_bytes_after).
+
+    `record_bytes_after` is the INPUT record's bytes after the run: a
+    refusal must leave the record exactly as it was.  The fill writes its
+    output document only at the very end, so a refusal must leave no
+    output document either.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        doc_path = tmp_path / "record.md"
+        doc_path.write_text(doc, encoding="utf-8")
+        read_path = tmp_path / "read.json"
+        read_path.write_text(json.dumps(read), encoding="utf-8")
+        count_path = tmp_path / "count.json"
+        count_path.write_text(json.dumps(count), encoding="utf-8")
+        adm_path = tmp_path / "admissibility.json"
+        adm_path.write_text(json.dumps(admissibility), encoding="utf-8")
+        out_path = tmp_path / "out.md"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(MODULE_PATH),
+                str(read_path),
+                str(doc_path),
+                str(out_path),
+                str(count_path),
+                "--row",
+                "after",
+                "--ruled-window",
+                "beta-after",
+                "--projection-admissibility",
+                str(adm_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        written = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
+        return proc, written, doc_path.read_bytes()
+
+
 class PayloadProvenanceTest(unittest.TestCase):
     """The payload names the window's own provenance."""
 
@@ -421,6 +469,78 @@ class RuledPathWritesNoCellTest(unittest.TestCase):
         self.assertNotIn("pending", gap.lower())
         self.assertNotIn("pending", separation.lower())
         self.assertIn("deploy gap + 48 h", separation)
+
+
+class RuledPathRefusalTest(unittest.TestCase):
+    """The ruled path's three refusal guards are RUN, not assumed.
+
+    `ruled_gap_and_separation()` adds three `fail()` guards -- the block
+    records no deploy instant, the deploy gap is negative, and the
+    separation is not positive -- and a guard that is never run is not a
+    guard.  These three are the only thing standing between a malformed
+    block and a wrong number being written into the egress record instead
+    of a refusal, so each arm is run here: the fill exits non-zero with
+    its own message, no output document is written, and the record is
+    left byte for byte what it was.
+    """
+
+    def test_a_block_with_no_deploy_instant_is_refused(self):
+        # The block carries a ruled window but no recorded instant: the gap
+        # cannot be measured from the record's own authority.
+        block = {k: v for k, v in RULED_BLOCK.items() if k != "deploy_instant_recorded"}
+        doc = _doc(block, RULED_FROM, RULED_TO)
+        proc, written, record = _run_fill(
+            doc,
+            _read(RULED_FROM, RULED_TO, "2026-12-21T19:00:01Z"),
+            _count(RULED_FROM, RULED_TO, "2026-12-21T20:00:00Z"),
+            _admissibility(RULED_FROM, RULED_TO),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("records no deploy instant", proc.stderr)
+        # The refusal names the key the ruled path reads.
+        self.assertIn("deploy_instant_recorded", proc.stderr)
+        self.assertEqual(written, "")
+        self.assertEqual(record, doc.encode("utf-8"))
+
+    def test_a_deploy_instant_before_the_before_window_close_is_refused(self):
+        # The recorded instant (2026-12-17T12:00:00Z) is BEFORE the
+        # before-window's close (2026-12-18T06:00:00Z), so the gap is
+        # negative -- and a negative gap is not a distance.
+        block = dict(RULED_BLOCK)
+        block["deploy_instant_recorded"] = "2026-12-17T12:00:00Z"
+        doc = _doc(block, RULED_FROM, RULED_TO)
+        proc, written, record = _run_fill(
+            doc,
+            _read(RULED_FROM, RULED_TO, "2026-12-21T19:00:01Z"),
+            _count(RULED_FROM, RULED_TO, "2026-12-21T20:00:00Z"),
+            _admissibility(RULED_FROM, RULED_TO),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("the deploy gap is negative", proc.stderr)
+        self.assertEqual(written, "")
+        self.assertEqual(record, doc.encode("utf-8"))
+
+    def test_an_after_window_that_opens_before_the_before_window_closes_is_refused(self):
+        # The after window OPENS before the before window closes -- it
+        # overlaps it -- so the two windows' midpoints are out of order and
+        # the separation is negative.  The deploy instant still sits after
+        # the before-window's close, so the gap guard passes and the
+        # separation guard is the one that refuses.
+        after_from = "2026-12-17T00:00:00Z"
+        after_to = "2026-12-18T00:00:00Z"
+        block = dict(RULED_BLOCK)
+        block["ruled"] = {"from": after_from, "to": after_to}
+        doc = _doc(block, after_from, after_to)
+        proc, written, record = _run_fill(
+            doc,
+            _read(after_from, after_to, "2026-12-21T19:00:01Z"),
+            _count(after_from, after_to, "2026-12-18T01:00:00Z"),
+            _admissibility(after_from, after_to),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("separation is not positive", proc.stderr)
+        self.assertEqual(written, "")
+        self.assertEqual(record, doc.encode("utf-8"))
 
 
 if __name__ == "__main__":

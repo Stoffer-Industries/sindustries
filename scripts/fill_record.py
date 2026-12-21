@@ -803,7 +803,12 @@ def ruled_gap_and_separation(ruled: dict, before_from: str, before_close: str,
 
     Returns (gap_cell_text, separation_cell_text).
     """
-    instant = ruled.get("deploy_instant_recorded") or ruled.get("deploy_instant")
+    # ONE key on the ruled path: 'deploy_instant_recorded'.  The block's own
+    # note says the key is named so that the legacy 'deploy_instant' is
+    # ABSENT -- that absence is what makes the block a RULED one -- so reading
+    # the legacy key here would re-admit the ambiguity the rename removed.
+    # The refusal message names the key this path reads, and nothing else.
+    instant = ruled.get("deploy_instant_recorded")
     if not instant:
         fail(
             "the ruled-window block records no deploy instant "
@@ -1335,7 +1340,11 @@ def main() -> None:
         )
         doc = _replace_row(doc, sep_offset, sep_row, "| " + " | ".join(sep_cells) + " |")
     elif args.row == "after":
-        # The RULED path.  The deploy gap and the separation are still MEASURED
+        # The RULED path -- reached only when `derived` is False, which (see
+        # the window resolution above) means `window_name != args.row`: the
+        # window is RULED in its own block, so the block carries no 'derive'
+        # object and no 'deploy_instant'.  The deploy gap and the separation
+        # are still MEASURED
         # facts and they are measured from the record's own authority -- the
         # recorded deploy instant in this block and the two ruled windows'
         # boundaries -- NOT from the derived path's `deploy gap + 48 h`, which
