@@ -952,30 +952,577 @@ NEON_API_KEY=… node scripts/read-neon-egress-window.mjs \
 | Window | UTC boundaries | `data_transfer_bytes` | Observed hours | Task writes | Projected monthly bytes |
 | --- | --- | --- | --- | --- | --- |
 | Before (production, pre-change) | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | **943 272 665 B** | 24 | **6 tasks touched (lower bound)** — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted (as-of 2026-12-18T06:34:09Z, +0 h 34 m 9 s after close; 601 rows listed, `includeArchived=true`); measured by `scripts/count_task_writes.py`, whose count file carries the instant and the lag | **28 298 179 950 B** (28.298 GB/month; 39 303 028 B/h) |
-| After (production, post-change) | _pending — ruled in the `ruled-window: feb028e2-after` block in §5.1, never chosen at read time_ | _pending_ | _pending_ | _pending_ | _pending_ |
+| After (production, post-change) | 2026-12-20T19:00:00Z → 2026-12-21T19:00:00Z | 1 913 775 456 B | 24 | 13 tasks touched (lower bound) — distinct task rows whose last write fell in the window; rows written in the window and written again after it closed are omitted — as-of 2026-12-21T19:34:09Z, +0 h 34 m 9 s after close | 57 413 263 680 B |
 
 **§5.2's numbers are written by the tool, and the tool needs three shapes from this section that prose cannot give it.** A window's identity is the NAME of its `ruled-window` block (`feb028e2-before`, `feb028e2-after`), and the level-2 section that block lives in is the window's SCOPE: every row, series block and admissibility artefact bound to that window lives here, so the `feb028e2-*` pair's numbers are written into this section and into no other — never into §3.3's table, and never into §3.3's blocks. The three shapes are the before row's lag marker in the tool's own form (so the after row's write-mix snapshot can be compared like-for-like against it), one series row per window with each row naming its own block, and the window's own queue-instrument evidence. All of them are placeholders until the fill writes them; **nothing here is a measurement**.
 
 | Cell | What it records | Value |
 | --- | --- | --- |
-| Deploy gap | the wall-clock distance from the before-window's close (`2026-12-18T06:00:00Z` — the close this section's own before-window authority records) to the change's last live traffic (the recorded deploy instant `2026-12-18T19:08:12Z`, floored to the hour) | _pending — **written by the fill on the RULED path**: the gap is measured from the block's recorded instant (`deploy_instant_recorded`, `2026-12-18T19:08:12Z`) and the before-window's own close, floored to the hour, and the cell states the exact distance to the recorded instant, because the floor understates it by up to one hour. The after-window is RULED in §5.1's block, not derived from this gap, so the gap is a measured fact beside the window rather than its source_ |
-| Before→after separation | the distance between the two windows' midpoints — the before window is the one ruled in the `ruled-window: feb028e2-before` block in §5.1 and the after window is the one ruled in the `ruled-window: feb028e2-after` block in §5.1 (a +48 h shift from the sanctioned window the deploy gap would have derived) | _pending — **written by the fill on the RULED path**: the separation is the distance between the two ruled windows' MIDPOINTS — the before window ruled in §5.1's `ruled-window: feb028e2-before` block and the after window ruled in §5.1's `ruled-window: feb028e2-after` block. It is **not** `deploy gap + 48 h`: that is the DERIVED window's separation, and this record's ruled window stands +24 h beyond the derived one_ |
+| Deploy gap | the wall-clock distance from the before-window's close (`2026-12-18T06:00:00Z` — the close this section's own before-window authority records) to the change's last live traffic (the recorded deploy instant `2026-12-18T19:08:12Z`, floored to the hour) | +13 h 0 m — from the before-window's close (2026-12-18T06:00:00Z) to the recorded deploy instant, floored to the hour (2026-12-18T19:00:00Z); the recorded instant itself is 2026-12-18T19:08:12Z, +13 h 8 m 12 s from the close — the floor understates the exact distance by 0 h 8 m 12 s |
+| Before→after separation | the distance between the two windows' midpoints — the before window is the one ruled in the `ruled-window: feb028e2-before` block in §5.1 and the after window is the one ruled in the `ruled-window: feb028e2-after` block in §5.1 (a +48 h shift from the sanctioned window the deploy gap would have derived) | +85 h 0 m — the distance between the two ruled windows' midpoints (the before window 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z, the after window 2026-12-20T19:00:00Z → 2026-12-21T19:00:00Z); on the RULED path this is NOT `deploy gap + 48 h` (+61 h 0 m), which is the DERIVED window's separation |
 
 | Series (the retained witness) | UTC boundaries | Buckets | Contents |
 | --- | --- | --- | --- |
 | Before-window per-bucket series — route (a), the `series` field of the `2026-12-18T06:33:30Z` read's JSON output | 2026-12-17T06:00:00Z → 2026-12-18T06:00:00Z | 24 | the fenced JSON block **`feb028e2-before-window-series`** above this table — filled by that read |
-| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | _pending — the after window's own UTC boundaries, filled from the after read_ | _pending — the after read's own bucket count_ | the fenced JSON block **`feb028e2-after-window-series`** below this table — _pending: the after read's `series` field, pasted verbatim at the after read_ |
+| After-window per-bucket series — route (a), the `series` field of the after-window read's JSON output | 2026-12-20T19:00:00Z → 2026-12-21T19:00:00Z | 24 | the fenced JSON block **`feb028e2-after-window-series`** below this table — _pending: the after read's `series` field, pasted verbatim at the after read_ |
 
 <!-- series-block: feb028e2-after-window-series -->
 
 ```json
-{"status": "PENDING"}
+[
+  {
+    "timeframe_start": "2026-12-20T19:00:00Z",
+    "timeframe_end": "2026-12-20T20:00:00Z",
+    "public_network_transfer_bytes": 100545339,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-20T20:00:00Z",
+    "timeframe_end": "2026-12-20T21:00:00Z",
+    "public_network_transfer_bytes": 91569494,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-20T21:00:00Z",
+    "timeframe_end": "2026-12-20T22:00:00Z",
+    "public_network_transfer_bytes": 91159758,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-20T22:00:00Z",
+    "timeframe_end": "2026-12-20T23:00:00Z",
+    "public_network_transfer_bytes": 28317904,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-20T23:00:00Z",
+    "timeframe_end": "2026-12-21T00:00:00Z",
+    "public_network_transfer_bytes": 72780255,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T00:00:00Z",
+    "timeframe_end": "2026-12-21T01:00:00Z",
+    "public_network_transfer_bytes": 65303951,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T01:00:00Z",
+    "timeframe_end": "2026-12-21T02:00:00Z",
+    "public_network_transfer_bytes": 100000070,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T02:00:00Z",
+    "timeframe_end": "2026-12-21T03:00:00Z",
+    "public_network_transfer_bytes": 131225656,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T03:00:00Z",
+    "timeframe_end": "2026-12-21T04:00:00Z",
+    "public_network_transfer_bytes": 64259992,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T04:00:00Z",
+    "timeframe_end": "2026-12-21T05:00:00Z",
+    "public_network_transfer_bytes": 31153740,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T05:00:00Z",
+    "timeframe_end": "2026-12-21T06:00:00Z",
+    "public_network_transfer_bytes": 69317167,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T06:00:00Z",
+    "timeframe_end": "2026-12-21T07:00:00Z",
+    "public_network_transfer_bytes": 40299118,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T07:00:00Z",
+    "timeframe_end": "2026-12-21T08:00:00Z",
+    "public_network_transfer_bytes": 64152693,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T08:00:00Z",
+    "timeframe_end": "2026-12-21T09:00:00Z",
+    "public_network_transfer_bytes": 60051747,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T09:00:00Z",
+    "timeframe_end": "2026-12-21T10:00:00Z",
+    "public_network_transfer_bytes": 81209700,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T10:00:00Z",
+    "timeframe_end": "2026-12-21T11:00:00Z",
+    "public_network_transfer_bytes": 45170974,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T11:00:00Z",
+    "timeframe_end": "2026-12-21T12:00:00Z",
+    "public_network_transfer_bytes": 76104336,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T12:00:00Z",
+    "timeframe_end": "2026-12-21T13:00:00Z",
+    "public_network_transfer_bytes": 51013458,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T13:00:00Z",
+    "timeframe_end": "2026-12-21T14:00:00Z",
+    "public_network_transfer_bytes": 51297433,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T14:00:00Z",
+    "timeframe_end": "2026-12-21T15:00:00Z",
+    "public_network_transfer_bytes": 84023644,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T15:00:00Z",
+    "timeframe_end": "2026-12-21T16:00:00Z",
+    "public_network_transfer_bytes": 51407430,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T16:00:00Z",
+    "timeframe_end": "2026-12-21T17:00:00Z",
+    "public_network_transfer_bytes": 47333604,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T17:00:00Z",
+    "timeframe_end": "2026-12-21T18:00:00Z",
+    "public_network_transfer_bytes": 170566984,
+    "private_network_transfer_bytes": 0
+  },
+  {
+    "timeframe_start": "2026-12-21T18:00:00Z",
+    "timeframe_end": "2026-12-21T19:00:00Z",
+    "public_network_transfer_bytes": 245511009,
+    "private_network_transfer_bytes": 0
+  }
+]
 ```
 
 <!-- projection-admissibility: feb028e2-after -->
 
 ```json
-{"status": "PENDING"}
+{
+  "schemaVersion": 2,
+  "window": {
+    "from": "2026-12-20T19:00:00Z",
+    "to": "2026-12-21T19:00:00Z"
+  },
+  "ledger": "/Users/quinnstoffer/.openclaw/state/task-projection-runs.jsonl",
+  "admissible": true,
+  "reasons": [],
+  "hours": [
+    {
+      "from": "2026-12-20T19:00:00Z",
+      "to": "2026-12-20T20:00:00Z",
+      "admissible": true,
+      "completedRuns": 9,
+      "nonVacuousRuns": 9,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 73,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-20T20:00:00Z",
+      "to": "2026-12-20T21:00:00Z",
+      "admissible": true,
+      "completedRuns": 10,
+      "nonVacuousRuns": 10,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 76,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-20T21:00:00Z",
+      "to": "2026-12-20T22:00:00Z",
+      "admissible": true,
+      "completedRuns": 9,
+      "nonVacuousRuns": 8,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-20T22:00:00Z",
+      "to": "2026-12-20T23:00:00Z",
+      "admissible": true,
+      "completedRuns": 8,
+      "nonVacuousRuns": 8,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-20T23:00:00Z",
+      "to": "2026-12-21T00:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T00:00:00Z",
+      "to": "2026-12-21T01:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 7,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T01:00:00Z",
+      "to": "2026-12-21T02:00:00Z",
+      "admissible": true,
+      "completedRuns": 8,
+      "nonVacuousRuns": 7,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T02:00:00Z",
+      "to": "2026-12-21T03:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 7,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 78,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T03:00:00Z",
+      "to": "2026-12-21T04:00:00Z",
+      "admissible": true,
+      "completedRuns": 4,
+      "nonVacuousRuns": 4,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 59,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T04:00:00Z",
+      "to": "2026-12-21T05:00:00Z",
+      "admissible": true,
+      "completedRuns": 4,
+      "nonVacuousRuns": 2,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T05:00:00Z",
+      "to": "2026-12-21T06:00:00Z",
+      "admissible": true,
+      "completedRuns": 5,
+      "nonVacuousRuns": 4,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T06:00:00Z",
+      "to": "2026-12-21T07:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T07:00:00Z",
+      "to": "2026-12-21T08:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Ivy",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T08:00:00Z",
+      "to": "2026-12-21T09:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T09:00:00Z",
+      "to": "2026-12-21T10:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 5,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T10:00:00Z",
+      "to": "2026-12-21T11:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T11:00:00Z",
+      "to": "2026-12-21T12:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 5,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T12:00:00Z",
+      "to": "2026-12-21T13:00:00Z",
+      "admissible": true,
+      "completedRuns": 8,
+      "nonVacuousRuns": 7,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T13:00:00Z",
+      "to": "2026-12-21T14:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 5,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T14:00:00Z",
+      "to": "2026-12-21T15:00:00Z",
+      "admissible": true,
+      "completedRuns": 8,
+      "nonVacuousRuns": 7,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T15:00:00Z",
+      "to": "2026-12-21T16:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 5,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 58,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T16:00:00Z",
+      "to": "2026-12-21T17:00:00Z",
+      "admissible": true,
+      "completedRuns": 6,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 60,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T17:00:00Z",
+      "to": "2026-12-21T18:00:00Z",
+      "admissible": true,
+      "completedRuns": 7,
+      "nonVacuousRuns": 5,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 62,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Quinn",
+        "Rowan"
+      ]
+    },
+    {
+      "from": "2026-12-21T18:00:00Z",
+      "to": "2026-12-21T19:00:00Z",
+      "admissible": true,
+      "completedRuns": 15,
+      "nonVacuousRuns": 6,
+      "incompleteRuns": [],
+      "maxHydratedTaskCount": 64,
+      "maxOmissionCount": 0,
+      "omittedTaskIds": [],
+      "agents": [
+        "Ash",
+        "Lox",
+        "Quinn",
+        "Rowan"
+      ]
+    }
+  ],
+  "completedRunCount": 173,
+  "omissionCountTotal": 0
+}
 ```
 
 **The window's queue-instrument evidence is per window, and it is here because the window is.** The compact-projection ledger is append-only and every pass writes a start/completion pair into it; the artefact built from that ledger for one window says whether that window's hours are covered, so it is evidence for one window and for no other. The anchor is therefore named (`projection-admissibility: feb028e2-after`) and the block lives in this section, beside the window it speaks for; §3.3's own anchor and block (§3.3, for the earlier task's window) are a different window's evidence and stay where they are. The fill refuses the after row unless the artefact for **this** window's exact 24 hours is admissible, and writes the artefact into this block when it does. The block is a PENDING placeholder: **the sanctioned window is not admissible** (two hours carry an unmatched projection start), and that is a fact about the measurement, not about this block.
