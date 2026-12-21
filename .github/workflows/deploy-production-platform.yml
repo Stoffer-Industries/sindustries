@@ -311,7 +311,8 @@ jobs:
           FLY_ORG: ${{ steps.org.outputs.org }}
 
       # Smoke check 1 — each production API hostname answers its own
-      # health route. The origins are resolved from the environment
+      # health route AND serves the build identity THIS deploy intended.
+      # The origins are resolved from the environment
       # manifest (the owner of the production base URLs) rather than
       # written here, so a hostname change cannot leave this workflow
       # smoke-checking a host the manifest no longer names.
@@ -321,18 +322,34 @@ jobs:
       # operator order that precedes the deploy, so an unreachable
       # hostname here means the environment is not the one this deploy
       # assumed.
+      #
+      # "THE URL ANSWERS 200" IS NOT PROOF THAT THE RIGHT BUILD IS
+      # SERVING. The served `version` is the platform's only
+      # build-identity signal, so the response body is read and its
+      # version is compared with the commit this workflow is deploying.
+      # A stale or mis-built image answers 200 with the WRONG version:
+      # that is exactly the 2026-12-15 failure, and it passed the
+      # smoke check that day.
+      #
+      # The comparison is the staging harness's own (`matchesIntent` in
+      # tests/cloud/staging-workflows.mjs), and a mismatch FAILS the
+      # workflow naming BOTH the served and the intended SHA: "the
+      # served version is wrong" is only actionable next to "the
+      # version we meant to deploy".
       - name: Smoke check (production API hostnames)
         if: steps.deploy.outputs.enabled == 'true' && steps.provision.outputs.enabled == 'true'
         run: |
           set -euo pipefail
+          INTENDED_SHA="${{ github.sha }}"
           failed=0
           for surface in tasksApi budgetApi contentSchedulerApi; do
             origin="$(node infra/cloud/platform/platform-environment-facts.mjs --environment production --field "apiOrigins.${surface}")"
             URL="${origin}/health"
             echo "Checking $URL"
             ok=0
+            body=""
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl --fail --silent --show-error --max-time 10 "$URL" >/dev/null; then
+              if body="$(curl --fail --silent --show-error --max-time 10 "$URL")"; then
                 ok=1
                 echo "Smoke OK for $surface on attempt $i"
                 break
@@ -342,6 +359,12 @@ jobs:
             done
             if [ "$ok" -ne 1 ]; then
               echo "::error::Smoke check failed for $surface ($URL)"
+              failed=1
+              continue
+            fi
+            served="$(printf '%s' "$body" | node -e 'let raw="";process.stdin.on("data",(chunk)=>{raw+=chunk;});process.stdin.on("end",()=>{try{const parsed=JSON.parse(raw);process.stdout.write(String(parsed.version ?? ""));}catch{process.stdout.write("");}});')"
+            if [ "$served" != "$INTENDED_SHA" ]; then
+              echo "::error::$surface serves version '$served' but this deploy intended '$INTENDED_SHA' - the running image is not the build this workflow deployed"
               failed=1
             fi
           done
