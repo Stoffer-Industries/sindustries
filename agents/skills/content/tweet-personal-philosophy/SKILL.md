@@ -31,6 +31,7 @@ Almost never include a link. This format is explicitly standalone — a link und
 
 ## Voice rules (non-negotiable — see `no-ai-slop` for full list)
 
+- **Write for a cold, distracted reader.** Every post has to make sense to someone who has no idea who Tom/Sindustries is, doesn't care yet, and is holding a phone in one hand and a sandwich in the other. No inside references, no assumed context, no "as you know" — the post has to land standalone or it fails before the voice rules even matter. (Tom, 2026-12-21)
 - State it as fact. No "I think," "in my opinion," "personally" — the confidence is the hook.
 - No fake certainty about things that are genuinely uncertain — this is about stated values and worldview, not invented facts or predictions dressed as truth.
 - No hype language (banned list: leverage, streamline, paradigm shift, game changer, transformative, etc.) — those words are the opposite of this format's job.

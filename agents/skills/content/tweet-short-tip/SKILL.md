@@ -33,6 +33,7 @@ Include the source URL only when it's load-bearing — a specific data point, na
 
 ## Voice rules (non-negotiable — see `no-ai-slop` for full list)
 
+- **Write for a cold, distracted reader.** Every post has to make sense to someone who has no idea who Tom/Sindustries is, doesn't care yet, and is holding a phone in one hand and a sandwich in the other. No inside references, no assumed context, no "as you know" — the post has to land standalone or it fails before the voice rules even matter. (Tom, 2026-12-21)
 - Proof beats promise. Don't claim a system is good — show what it does.
 - No fake certainty, no startup theater, no hype words (banned list: leverage, streamline, robust, cutting-edge, game changer, supercharge, etc.)
 - Active voice. Things don't "get automated" — we automate them.
