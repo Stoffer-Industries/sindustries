@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -207,10 +207,11 @@ test('refuses a named block the record does not carry', () => {
 });
 
 test('the shipped record derives the window its own block states', () => {
-  // The record's feb028e2-after block derives the after window from the
-  // recorded deploy instant. The window it states is closed, so the refusal
-  // used to observe it here is the command-line DISAGREEMENT, which carries
-  // the derived window in its message.
+  // The record's feb028e2-after block STATES its after window -- it is ruled
+  // in the block, not derived from the recorded deploy instant (Quinn's
+  // ruling of 2026-12-21T08:21:42Z). The window it states has NOT closed, so
+  // the refusal observed here is the command-line DISAGREEMENT, which is
+  // checked first and carries the block's own window in its message.
   const r = runScript([
     '--doc',
     RECORD,
@@ -223,7 +224,26 @@ test('the shipped record derives the window its own block states', () => {
   ]);
   assert.equal(r.status, 1, `expected exit 1\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
   assert.match(r.stderr, /disagrees with the record's ruled window/);
-  assert.match(r.stderr, /ruled: 2026-12-19T19:00:00Z -> 2026-12-20T19:00:00Z/);
+  assert.match(r.stderr, /ruled: 2026-12-20T19:00:00Z -> 2026-12-21T19:00:00Z/);
+});
+
+test("the shipped record's after block is ruled, and its deploy instant is renamed", () => {
+  // The rename is load-bearing, not cosmetic: the read tool takes its deploy
+  // branch only when the key `deploy_instant` is present, so the key's new
+  // name is what stops the block from selecting its own window. If anyone
+  // renames it back, this block starts deriving a window that was ruled
+  // against -- so the rename is pinned here, against the shipped record.
+  const doc = readFileSync(RECORD, 'utf8');
+  const anchor = doc.indexOf('<!-- ruled-window: feb028e2-after -->');
+  assert.notEqual(anchor, -1, 'the shipped record carries the feb028e2-after block');
+  const fence = doc.indexOf('```json', anchor);
+  const body = doc.slice(fence + '```json'.length, doc.indexOf('\n```', fence));
+  const block = JSON.parse(body);
+  assert.equal(block.deploy_instant, undefined, 'the block must not carry a deploy_instant key');
+  assert.equal(block.deploy_instant_recorded, '2026-12-18T19:08:12Z');
+  assert.equal(block.ruled.from, '2026-12-20T19:00:00Z');
+  assert.equal(block.ruled.to, '2026-12-21T19:00:00Z');
+  assert.equal(block.reanchor, null);
 });
 
 test('refuses --ruled-window without --doc', () => {
