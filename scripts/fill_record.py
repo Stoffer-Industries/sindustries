@@ -236,43 +236,62 @@ def _scope_where(scope) -> str:
     return f" in section {scope!r}"
 
 
+def _replace_row(doc: str, offset: int, old: str, new: str) -> str:
+    """Replace the row at `offset`, positionally.
+
+    The lookup that found the row is scoped to the window's own section; a
+    document-wide first-occurrence replace is not.  Two windows' rows can
+    carry the SAME text -- another pair's identical pending row -- and a
+    global replace would then rewrite the FIRST one in the document, in the
+    wrong section, silently, because the text matches.  The offset the
+    scoped lookup already carries is what makes the write land in the
+    section the lookup chose.
+    """
+    if doc[offset:offset + len(old)] != old:
+        fail("the row to write is no longer at the offset it was read from")
+    return doc[:offset] + new + doc[offset + len(old):]
+
+
 def row_cells(doc: str, prefix: str, scope=None):
-    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
+    rows = _rows_with_prefix(doc, prefix, scope)
     if len(rows) != 1:
         fail(
             f"expected exactly 1 '{prefix}' row{_scope_where(scope)}, "
             f"found {len(rows)}"
         )
-    cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
+    offset, text = rows[0]
+    cells = [c.strip() for c in text.strip().strip("|").split(" | ")]
     if len(cells) != 6:
         fail(f"the {prefix!r} row has {len(cells)} cells, expected 6")
-    return rows[0], cells
+    return offset, text, cells
 
 
 def confound_row(doc: str, prefix: str, scope=None):
     """A 3-cell §3.3 row (the deploy gap, the separation): its text and cells."""
-    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
+    rows = _rows_with_prefix(doc, prefix, scope)
     if len(rows) != 1:
         fail(
             f"expected exactly 1 '{prefix}' row{_scope_where(scope)}, "
             f"found {len(rows)}"
         )
-    cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
+    offset, text = rows[0]
+    cells = [c.strip() for c in text.strip().strip("|").split(" | ")]
     if len(cells) != 3:
         fail(f"the {prefix!r} row has {len(cells)} cells, expected 3")
-    return rows[0], cells
+    return offset, text, cells
 
 
 def series_row(doc: str, window: str, scope=None):
     """The series row for one window: its text, its cells and its block name."""
     prefix = SERIES_ROW_PREFIX[window]
-    rows = [text for _offset, text in _rows_with_prefix(doc, prefix, scope)]
+    rows = _rows_with_prefix(doc, prefix, scope)
     if len(rows) != 1:
         fail(
             f"expected exactly 1 '{prefix}' series row{_scope_where(scope)}, "
             f"found {len(rows)}"
         )
-    cells = [c.strip() for c in rows[0].strip().strip("|").split(" | ")]
+    offset, text = rows[0]
+    cells = [c.strip() for c in text.strip().strip("|").split(" | ")]
     if len(cells) != 4:
         fail(f"the {prefix!r} series row has {len(cells)} cells, expected 4")
     m = BLOCK_NAME_RE.search(cells[3])
@@ -281,7 +300,7 @@ def series_row(doc: str, window: str, scope=None):
             f"the {prefix!r} series row's Contents cell names no block "
             f"(expected a backticked `<name>-series`): {cells[3]}"
         )
-    return rows[0], cells, m.group("name")
+    return offset, text, cells, m.group("name")
 
 
 def block_span(doc: str, name: str, scope=None):
@@ -997,8 +1016,8 @@ def main() -> None:
             )
 
     # --- the series blocks: one per series row, written one at a time -----
-    before_row, before_cells, before_block = series_row(doc, "before", scope)
-    after_row, after_cells, after_block = series_row(doc, "after", scope)
+    _, _, _, before_block = series_row(doc, "before", scope)
+    _, _, _, after_block = series_row(doc, "after", scope)
     if before_block == after_block:
         fail(f"both series rows name the same block ({before_block!r})")
 
@@ -1097,7 +1116,7 @@ def main() -> None:
 
     note = ""
     if args.row == "after":
-        _, before_data_cells = row_cells(doc, "| Before (production", scope)
+        _, _, before_data_cells = row_cells(doc, "| Before (production", scope)
         before_lag = lag_seconds_of(before_data_cells[4])
         if before_lag is None:
             fail(
@@ -1123,7 +1142,7 @@ def main() -> None:
     # The prefix stops before the cell separator on purpose: a row that has
     # been re-anchored carries a longer Window cell and must still be found.
     prefix = "| Before (production" if args.row == "before" else "| After (production"
-    row, cells = row_cells(doc, prefix, scope)
+    row_offset, row, cells = row_cells(doc, prefix, scope)
 
     if args.row == "after":
         # The after row's boundaries are written from the DERIVATION (the
@@ -1162,14 +1181,14 @@ def main() -> None:
 
     if any("pending" in c.lower() for c in cells):
         fail(f"the {args.row}-row still has a pending cell: {cells}")
-    doc = doc.replace(row, "| " + " | ".join(cells) + " |", 1)
+    doc = _replace_row(doc, row_offset, row, "| " + " | ".join(cells) + " |")
 
     # --- the series row of the window being filled -------------------------
     if args.row == "before":
-        srow, scells, _ = series_row(doc, "before", scope)
+        srow_offset, srow, scells, _ = series_row(doc, "before", scope)
         scells[1] = f"{eff_from} → {eff_to}"
     else:
-        srow, scells, _ = series_row(doc, "after", scope)
+        srow_offset, srow, scells, _ = series_row(doc, "after", scope)
         scells[1] = f"{eff_from} → {eff_to}"
     if "pending" not in scells[2].lower():
         # The before row's bucket count is ruled in advance (24); the after
@@ -1184,7 +1203,7 @@ def main() -> None:
             fail(f"the before series row's Buckets cell ({scells[2]}) != the read's "
                  f"bucket count ({len(series)})")
     scells[2] = str(len(series))
-    doc = doc.replace(srow, "| " + " | ".join(scells) + " |", 1)
+    doc = _replace_row(doc, srow_offset, srow, "| " + " | ".join(scells) + " |")
 
     if args.row == "after" and derived:
         # The deploy gap and the separation are DERIVED from the SAME floored
@@ -1192,7 +1211,7 @@ def main() -> None:
         # the record names but the tool leaves pending is a cell the record
         # cannot claim — and the separation is what §3.2 reads the comparison
         # against.
-        gap_row, gap_cells = confound_row(doc, "| Deploy gap", scope)
+        gap_offset, gap_row, gap_cells = confound_row(doc, "| Deploy gap", scope)
         gap_cells[2] = (
             f"{fmt_lag(deploy_gap)} — from the before-window's close "
             f"({before_close}) to the recorded deploy instant, floored to the "
@@ -1201,13 +1220,15 @@ def main() -> None:
             f"— the floor understates the exact distance by "
             f"{fmt_lag(exact_gap - deploy_gap).lstrip('+')}"
         )
-        doc = doc.replace(gap_row, "| " + " | ".join(gap_cells) + " |", 1)
-        sep_row, sep_cells = confound_row(doc, "| Before→after separation", scope)
+        doc = _replace_row(doc, gap_offset, gap_row, "| " + " | ".join(gap_cells) + " |")
+        sep_offset, sep_row, sep_cells = confound_row(
+            doc, "| Before→after separation", scope
+        )
         sep_cells[2] = (
             f"deploy gap + 48 h = {fmt_lag(deploy_gap + 48 * 3600)} — the distance "
             "between the two windows' midpoints"
         )
-        doc = doc.replace(sep_row, "| " + " | ".join(sep_cells) + " |", 1)
+        doc = _replace_row(doc, sep_offset, sep_row, "| " + " | ".join(sep_cells) + " |")
 
     # --- verify what was actually written ----------------------------------
     # The series is the record's retained witness; the tool must not report a
