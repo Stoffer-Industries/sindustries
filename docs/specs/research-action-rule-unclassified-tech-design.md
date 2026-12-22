@@ -2,8 +2,8 @@
 status: approved
 task_id: 89e43146-0b2b-477f-84ea-3f537067a43f
 product_spec: n/a
-shipped_pr: null
-shipped_date: null
+shipped_pr: 1299
+shipped_date: 2026-12-22
 ---
 
 # Tech design — an explicit research action rule, and an `UNCLASSIFIED` branch
