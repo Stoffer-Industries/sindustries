@@ -1483,3 +1483,51 @@ TASKS_API_BASE_URL=http://localhost:4001/api/v1 \
 - Removed the `## System Spec` PR-body gate entirely (2026-07-26, Tom: "docs are too vague to enforce with checks/code") rather than patching the regex — `verify_delivery` no longer reads or blocks on this section; it is reviewer-judgment only going forward
 - PR #271 — `400 INVALID_TASK_ID` on malformed path UUIDs (`get`/`patch`/`delete`/`POST /comments`), shipped 2026-07-21
 - Task `e2aba106-e1f6-4faf-ad81-3e5bec1b4574` — Remove legacy task-description approval marker, shipped as a 4-PR sequence: WS0 (structured `TaskApproval` foundation), PR #420 (WS1: Tasks API description-handling freeze — auto-uncheck removed), PR #422 (WS2: lobster-side cleanup — `ApprovalMarker` enum dropped, `product_spec_approved_by_tom` renamed to `brain_spec_approved_by_tom`, 410-line deletion), and PR #423 (WS3: regression guard `scripts/check-no-legacy-approval-marker.mjs`, full system doc at `docs/systems/approvals.md`, AC4 bookmark-workflow structural assertion). The legacy task-description checkbox is no longer preserved, auto-unchecked, or rewritten by any code path. Brain-spec and bookmark-spec file-level checkboxes remain governed by the workflow bridges documented in `docs/systems/approvals.md`.
+
+
+## Research tasks — the action rule and the `[research-verdict]` closing convention
+
+A `research` task carries **no approval gates** (`research: []` above) and is
+dispatched by **no** lobster workflow. It is not implementation work, so there is no
+delivery PR: it closes on a **deliverable plus a verdict**.
+
+**The action rule.** The task queue (`agents/skills/ops/tasks-api/scripts/agent_task_queue.py`)
+classifies a research task with an explicit rule rather than letting it fall through
+to the terminal branch, and the reason string names the closing action:
+
+- no verdict yet → `ACTIONABLE` — *"research task has no [research-verdict] comment:
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*;
+- verdict posted → `ACTIONABLE` — *"research verdict is posted; close the task by
+  setting status to done (observed path: open -> done in one PATCH, no ladder)"*;
+- verdict not visible from this path → `ACTIONABLE` — *"research task: if a
+  [research-verdict] comment is posted, close it by setting status to done; otherwise
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*.
+
+  The compact projection ships no `hasResearchVerdict` fact yet (follow-up task
+  `b1316ee5-3645-4171-a10d-a4592402ec00`), so on that path the queue cannot tell
+  whether a verdict is posted. It says so rather than asserting that the verdict is
+  missing. The detail route reads the comment thread and stays precise.
+
+The closing path is observed, not asserted: on 2026-12-22 a live research task moved
+`open` → `done` in one PATCH, with no ladder (observation task
+`0978d20d-d471-4c5b-9344-951f572b3c1b`).
+
+**What an agent must produce to close a research task**
+
+1. The deliverable named in the task description (research convention:
+   `brain/research/<slug>.md`).
+2. A task comment whose first line is `[research-verdict] <one-line verdict>` naming
+   the deliverable and the ACs it answered.
+3. The status moved to `done`.
+
+**`UNCLASSIFIED`.** A task type with no action rule is classified `UNCLASSIFIED` —
+never `WAITING_EXTERNAL` — so an unowned task type is visibly unowned. It is never
+actionable and never a `topCandidate`; the queue JSON carries `classificationCounts`,
+`unclassifiedCount` and an `unclassified` list. `content` tasks are excluded: they
+are owned by the content-task lobster, not unowned. (Task `89e43146`.)
