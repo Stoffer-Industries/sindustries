@@ -403,3 +403,55 @@ Rules:
 - Each change item becomes one `- [ ]` checkbox line
 - Omit empty sections
 - Always include `--tags "weekly-review,content-ops"`
+
+
+## Task classifications
+
+`agent_task_queue.py` classifies every task in the assignee's active queue into
+exactly one of five classifications:
+
+| Classification | Meaning |
+|---|---|
+| `ACTIONABLE` | Rowan can advance it now; the reason names the next action. |
+| `WAITING_EXTERNAL` | Waiting on someone else (a review, an approval, another lane). |
+| `DEPENDENCY_BLOCKED` | One or more task dependencies are incomplete. |
+| `BLOCKED` | The task's blocked flag is set. |
+| `UNCLASSIFIED` | The task type has **no action rule** in the queue — it is visibly unowned. |
+
+`UNCLASSIFIED` is never actionable: it can never become a `topCandidate`. It sorts
+last, so the relative order of the other four classifications is unchanged. The
+queue JSON carries `classificationCounts`, `unclassifiedCount` and an `unclassified`
+list (`id`, `title`, `status`, `taskType`, `reason`) so an unowned task type is
+visible rather than indistinguishable from a genuine external wait.
+
+`content` tasks are **not** `UNCLASSIFIED`: they are owned by the content-task
+lobster, a different lane, and keep `WAITING_EXTERNAL` with a reason naming that
+lane.
+
+### The research action rule
+
+A `research` task has no delivery PR, no tech-design gate and no QA gate
+(`research: []` in `docs/systems/tasks.md`), so it is closed by a deliverable and a
+verdict rather than by an implementation PR. The queue classifies it with an
+explicit rule that names the closing action:
+
+- **No verdict yet** → `ACTIONABLE`, reason: *"research task has no
+  [research-verdict] comment: produce the deliverable named in the task description
+  (research convention: brain/research/<slug>.md), post a [research-verdict] comment
+  naming the deliverable and the ACs answered, then set status to done (observed
+  path: open -> done in one PATCH, no ladder)"*.
+- **Verdict posted** → `ACTIONABLE`, reason: *"research verdict is posted; close the
+  task by setting status to done (observed path: open -> done in one PATCH, no
+  ladder)"*.
+
+The closing path is **observed, not asserted**: on 2026-12-22 a live research task
+moved `open` → `done` in one PATCH, with no ladder (observation task
+`0978d20d-d471-4c5b-9344-951f572b3c1b`).
+
+**What an agent must produce to close a research task**
+
+1. The deliverable named in the task description (research convention:
+   `brain/research/<slug>.md`).
+2. A task comment whose first line is `[research-verdict] <one-line verdict>` that
+   names the deliverable and the ACs it answered.
+3. The status moved to `done`.

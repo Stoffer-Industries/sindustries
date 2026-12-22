@@ -436,6 +436,9 @@ class AgentTaskQueueTest(unittest.TestCase):
                 "topCandidate",
                 "tasks",
                 "actionableTaskCount",
+                "classificationCounts",
+                "unclassifiedCount",
+                "unclassified",
                 "techDesignApprovals",
                 "reviewRequests",
                 "authoredPrConflicts",
@@ -3086,3 +3089,151 @@ class GoldenClassificationTest(unittest.TestCase):
                 self.assertEqual(hydrated, {})
                 self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
                 get_task.assert_not_called()
+
+
+class ResearchActionRuleAndUnclassifiedTests(unittest.TestCase):
+    """Task 89e43146 — the research action rule and the UNCLASSIFIED branch."""
+
+    def test_open_research_task_is_actionable_with_the_closing_action(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotEqual("WAITING_EXTERNAL", classification)
+        # The rule must name what to produce, where to post it, and how to close.
+        self.assertIn("[research-verdict]", reason)
+        self.assertIn("brain/research/", reason)
+        self.assertIn("done", reason)
+
+    def test_research_task_in_doing_still_carries_the_closing_action(self):
+        # The type-blind `status in {"ready","doing"}` branch used to call a
+        # research task ACTIONABLE with no closing action.
+        for status in ("ready", "doing"):
+            with self.subTest(status=status):
+                classification, reason = agent_task_queue.classify_task(
+                    task(taskType="research", status=status)
+                )
+                self.assertEqual("ACTIONABLE", classification)
+                self.assertIn("[research-verdict]", reason)
+
+    def test_research_task_in_acceptance_uses_the_research_rule(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="acceptance")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("[research-verdict]", reason)
+        self.assertNotIn("post-merge", reason)
+
+    def test_research_task_with_a_verdict_is_actionable_to_close(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(
+                taskType="research",
+                status="open",
+                comments=[
+                    {"text": "[research-verdict] brain/research/example.md — AC1, AC2 answered"}
+                ],
+            )
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("verdict is posted", reason)
+        self.assertIn("done", reason)
+
+    def test_research_reason_pins_the_observed_closing_path(self):
+        _classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        # Observed live on 2026-12-22 (observation task
+        # 0978d20d-d471-4c5b-9344-951f572b3c1b): open -> done in ONE PATCH.
+        self.assertIn("open -> done", reason)
+
+    def test_unknown_task_type_is_unclassified_not_waiting_external(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="spec", status="open")
+        )
+        self.assertEqual("UNCLASSIFIED", classification)
+        self.assertNotEqual("WAITING_EXTERNAL", classification)
+        self.assertIn("spec", reason)
+
+    def test_untyped_task_is_unclassified(self):
+        classification, _reason = agent_task_queue.classify_task(
+            task(taskType=None, status="open")
+        )
+        self.assertEqual("UNCLASSIFIED", classification)
+
+    def test_content_task_is_not_painted_as_unowned(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="content", status="open")
+        )
+        self.assertEqual("WAITING_EXTERNAL", classification)
+        self.assertIn("content-task lobster", reason)
+
+    def test_unclassified_appears_in_the_queue_counts_and_output(self):
+        unknown = task(
+            id="11111111-1111-1111-1111-111111111111",
+            title="Unknown type",
+            taskType="spec",
+            status="open",
+        )
+        queue = agent_task_queue.build_queue([unknown], agent="Rowan")
+        self.assertEqual(1, queue["classificationCounts"]["UNCLASSIFIED"])
+        self.assertEqual(
+            ["11111111-1111-1111-1111-111111111111"],
+            [item["id"] for item in queue["unclassified"]],
+        )
+        self.assertEqual(0, queue["actionableCount"])
+
+        work = agent_task_queue.build_work_queue([unknown], "Rowan")
+        self.assertEqual(1, work["unclassifiedCount"])
+        self.assertEqual(1, work["classificationCounts"]["UNCLASSIFIED"])
+        self.assertEqual(
+            ["11111111-1111-1111-1111-111111111111"],
+            [item["id"] for item in work["unclassified"]],
+        )
+
+    def test_unclassified_is_never_a_top_candidate(self):
+        unknown = task(
+            id="11111111-1111-1111-1111-111111111111",
+            taskType="spec",
+            status="open",
+        )
+        work = agent_task_queue.build_work_queue([unknown], "Rowan")
+        self.assertIsNone(work["topCandidate"])
+
+    def test_print_human_shows_the_unclassified_tasks(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            agent_task_queue.print_human(
+                {
+                    "actionableCount": 0,
+                    "items": [],
+                    "unclassified": [
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "status": "open",
+                            "taskType": "spec",
+                            "title": "Unknown",
+                            "reason": "no action rule",
+                        }
+                    ],
+                },
+                "Rowan",
+            )
+        output = buffer.getvalue()
+        self.assertIn("unclassified", output.lower())
+        self.assertIn("22222222", output)
+
+    def test_skill_and_system_docs_document_the_research_rule_and_unclassified(self):
+        repo_root = None
+        for parent in pathlib.Path(__file__).resolve().parents:
+            if (parent / "agents" / "skills").is_dir() and (parent / "docs").is_dir():
+                repo_root = parent
+                break
+        self.assertIsNotNone(repo_root, "repo root not found from the test file")
+        for doc in (
+            repo_root / "agents" / "skills" / "ops" / "tasks-api" / "SKILL.md",
+            repo_root / "docs" / "systems" / "tasks.md",
+        ):
+            with self.subTest(doc=str(doc)):
+                body = doc.read_text()
+                self.assertIn("[research-verdict]", body)
+                self.assertIn("UNCLASSIFIED", body)
