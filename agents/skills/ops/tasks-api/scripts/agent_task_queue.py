@@ -69,6 +69,17 @@ DELIVERY_TAGS = ("[implementer-prs]", "[rowan-prs]")
 TECH_DESIGN_TAG = "[tech-design]"
 TECH_DESIGN_WAIVER_TAG = "[tech-design-not-required]"
 PROGRESS_TAGS = ("[feature-task-progress-checklist]", "[code-task-progress-checklist]")
+# A research task has no delivery PR, no tech-design gate and no QA gate
+# (`research: []` in docs/systems/tasks.md). It closes with a
+# [research-verdict] comment naming the deliverable and the ACs it answered.
+# The convention exists in live data and was documented nowhere until task
+# 89e43146 formalised it here.
+RESEARCH_TYPE = "research"
+RESEARCH_VERDICT_TAG = "[research-verdict]"
+# Content tasks are owned by the content-task lobster — a different lane.
+# They are NOT unowned, so they keep WAITING_EXTERNAL with a reason that
+# names their owning lane (Quinn's Q1 answer on task 89e43146).
+CONTENT_TYPE = "content"
 # The scanned repository set is DATA, not a module constant. PR numbers are
 # repo-scoped, so `workspace#83` and `sindustries#83` are different PRs; a
 # single hardcoded repo made `Stoffer-Industries/workspace` structurally
@@ -322,6 +333,9 @@ def _facts_from_projection(projection: dict[str, Any]) -> dict[str, Any]:
         "hasTechDesign": bool(projection.get("hasTechDesign")),
         "hasTechDesignWaiver": bool(projection.get("hasTechDesignWaiver")),
         "hasDeliveryMarker": bool(projection.get("hasDeliveryMarker")),
+        # The server does not ship this fact yet, so it is False on the
+        # compact-projection path; the detail path derives it from the thread.
+        "hasResearchVerdict": bool(projection.get("hasResearchVerdict")),
         "deliveryUrls": [str(url) for url in urls] if isinstance(urls, list) else [],
         "reportsMissingDelivery": bool(progress.get("reportsMissingDelivery")),
     }
@@ -334,6 +348,7 @@ def _facts_from_texts(texts: list[str]) -> dict[str, Any]:
         "hasTechDesign": _has_prefix(texts, (TECH_DESIGN_TAG,)),
         "hasTechDesignWaiver": _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,)),
         "hasDeliveryMarker": _has_prefix(texts, DELIVERY_TAGS),
+        "hasResearchVerdict": _has_prefix(texts, (RESEARCH_VERDICT_TAG,)),
         "deliveryUrls": _delivery_urls(texts),
         "reportsMissingDelivery": MISSING_DELIVERY_NEEDLE in progress.lower(),
     }
@@ -693,6 +708,33 @@ def classify_task(
                 return "WAITING_EXTERNAL", waiting_reasons[0]
         return "ACTIONABLE", "implementation PR delivery has not been posted"
 
+    if task_type == RESEARCH_TYPE:
+        # A research task is closed by a deliverable and a verdict, not by a
+        # delivery PR: it carries no approval gate and no lobster workflow
+        # (`research: []`). The rule therefore covers EVERY research status —
+        # the type-blind `status in {"ready","doing"}` branch below would
+        # otherwise call a research task ACTIONABLE with no closing action,
+        # and the `acceptance` branch would ask for review/QA/post-merge
+        # mechanics that do not exist for research work (task 89e43146 AC1).
+        #
+        # The closing path is observed, not asserted: on 2026-12-22 a live
+        # research task moved `open` -> `done` in ONE PATCH, with no ladder
+        # (observation task 0978d20d-d471-4c5b-9344-951f572b3c1b).
+        if facts["hasResearchVerdict"]:
+            return (
+                "ACTIONABLE",
+                "research verdict is posted; close the task by setting status to done "
+                "(observed path: open -> done in one PATCH, no ladder)",
+            )
+        return (
+            "ACTIONABLE",
+            "research task has no [research-verdict] comment: produce the deliverable "
+            "named in the task description (research convention: "
+            "brain/research/<slug>.md), post a [research-verdict] comment naming the "
+            "deliverable and the ACs answered, then set status to done "
+            "(observed path: open -> done in one PATCH, no ladder)",
+        )
+
     if status == "acceptance":
         if task_type in IMPLEMENTATION_TYPES and facts["hasDeliveryMarker"]:
             return "WAITING_EXTERNAL", "implementer delivery posted; verify review, QA, and post-merge state"
@@ -703,7 +745,22 @@ def classify_task(
     if status in {"ready", "doing"}:
         return "ACTIONABLE", f"{task_type or 'task'} task is in {status}"
 
-    return "WAITING_EXTERNAL", f"task state {status or 'unknown'} has no agent action rule"
+    if task_type == CONTENT_TYPE:
+        # Content work is owned by the content-task lobster, so it is not
+        # unowned; it keeps WAITING_EXTERNAL with a reason naming its lane.
+        return (
+            "WAITING_EXTERNAL",
+            "content task is handled by the content-task lobster; not a task-queue action",
+        )
+
+    # No action rule for this task type. Say so instead of pretending the
+    # task is waiting on someone else: an unowned task type must be visibly
+    # unowned (task 89e43146 AC2).
+    return (
+        "UNCLASSIFIED",
+        f"task type '{task_type or 'none'}' has no action rule in the task queue "
+        f"(task state {status})",
+    )
 
 
 def top_attention_owner(task: dict[str, Any]) -> str | None:
@@ -754,10 +811,35 @@ def build_queue(
             }
         )
 
-    order = {"ACTIONABLE": 0, "WAITING_EXTERNAL": 1, "DEPENDENCY_BLOCKED": 2, "BLOCKED": 3}
+    order = {
+        "ACTIONABLE": 0,
+        "WAITING_EXTERNAL": 1,
+        "DEPENDENCY_BLOCKED": 2,
+        "BLOCKED": 3,
+        # UNCLASSIFIED sorts last so the relative order of the four existing
+        # classifications is untouched (task 89e43146).
+        "UNCLASSIFIED": 4,
+    }
     items.sort(key=lambda item: (order.get(item["classification"], 99), item.get("title") or ""))
+    classification_counts: dict[str, int] = {}
+    for item in items:
+        classification = str(item["classification"])
+        classification_counts[classification] = classification_counts.get(classification, 0) + 1
+    unclassified = [
+        {
+            "id": item.get("id"),
+            "title": item.get("title"),
+            "status": item.get("status"),
+            "taskType": item.get("taskType"),
+            "reason": item.get("reason"),
+        }
+        for item in items
+        if item["classification"] == "UNCLASSIFIED"
+    ]
     return {
         "actionableCount": sum(item["classification"] == "ACTIONABLE" for item in items),
+        "classificationCounts": classification_counts,
+        "unclassified": unclassified,
         "items": items,
     }
 
@@ -1737,6 +1819,11 @@ def build_work_queue(
         "topCandidate": next((item for item in queue if item["actionable"]), None),
         "tasks": task_queue["items"],
         "actionableTaskCount": task_queue["actionableCount"],
+        # An unowned task type is visibly unowned: counted, listed, and
+        # never actionable (task 89e43146 AC2).
+        "classificationCounts": task_queue["classificationCounts"],
+        "unclassifiedCount": len(task_queue["unclassified"]),
+        "unclassified": task_queue["unclassified"],
         "techDesignApprovals": approvals,
         **github_queue,
         "attentionOwner": attention_owner,
@@ -1753,6 +1840,14 @@ def print_human(queue: dict[str, Any], assignee: str) -> None:
             f"{item['classification']:18} [{str(item['id'])[:8]}] "
             f"{item['status']}/{item['taskType']}: {item['title']} — {item['reason']}"
         )
+    unclassified = queue.get("unclassified") or []
+    if unclassified:
+        print(f"{assignee} unclassified tasks: {len(unclassified)}")
+        for item in unclassified:
+            print(
+                f"UNCLASSIFIED       [{str(item['id'])[:8]}] "
+                f"{item['status']}/{item['taskType']}: {item['title']} — {item['reason']}"
+            )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1911,6 +2006,7 @@ def main() -> None:
             {
                 "actionableCount": queue["actionableTaskCount"],
                 "items": queue["tasks"],
+                "unclassified": queue.get("unclassified") or [],
             },
             args.assignee,
         )

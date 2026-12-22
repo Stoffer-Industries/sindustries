@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 task_id: 89e43146-0b2b-477f-84ea-3f537067a43f
 product_spec: n/a
 shipped_pr: null
@@ -8,7 +8,7 @@ shipped_date: null
 
 # Tech design — an explicit research action rule, and an `UNCLASSIFIED` branch
 
-**Status:** draft — awaiting Quinn's `tech_design` approval on task `89e43146` (approval row `19b2345c`, currently `pending`).
+**Status:** approved — Quinn granted the `tech_design` approval on task `89e43146` (approval row `19b2345c`) at 2026-12-22T06:44:54Z; implementation landed in the same PR as this document.
 
 | | |
 |---|---|
