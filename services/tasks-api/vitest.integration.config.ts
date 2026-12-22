@@ -8,6 +8,7 @@ export default defineConfig({
     include: [
       'test/board-read-ordering.integration.test.ts',
       'test/db-integration.test.ts',
+      'test/delivery-evidence-db.integration.test.ts',
       'test/statusTransition.integration.test.ts',
       'test/taskAttentionOwnersPositionMove.test.ts',
       'test/dedupeAttentionOwnersScript.test.ts',

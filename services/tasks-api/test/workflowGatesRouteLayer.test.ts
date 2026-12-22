@@ -677,11 +677,7 @@ describe('mapTask — status-scoped workflow gates', () => {
   it('keeps Ash dormant while the latest Lobster state reports delivery evidence failures', () => {
     const task = baseTaskFixture({
       status: 'doing',
-      comments: [
-        { body: '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/745' },
-        { body: '[feature-task-progress-checklist]\nDelivery evidence is incomplete.' },
-        { body: '[lobster-state]\n```json\n{"failureFingerprint":"delivery evidence missing"}\n```' }
-      ]
+      deliveryEvidenceBlocksQa: true
     });
     expect(mapTask(task, options).workflowGates).toEqual([]);
   });

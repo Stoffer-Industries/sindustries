@@ -27,7 +27,8 @@ const prismaMock = {
     findUnique: vi.fn()
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
-  $transaction: vi.fn()
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn()
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -77,6 +78,10 @@ const SUMMARY_KEY_SET = new Set(TASK_SUMMARY_KEYS);
 describe('GET /api/v1/tasks — bounded summary contract', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
@@ -124,7 +129,6 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
         'archivedAt',
         'assignee',
         'blocked',
-        'comments',
         'completedAt',
         'createdAt',
         'dependencies',
@@ -160,6 +164,10 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
 describe('GET /api/v1/tasks — conditional reads', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
