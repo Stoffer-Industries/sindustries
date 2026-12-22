@@ -31,7 +31,7 @@ import {
   cursorWhere
 } from './tasks/_ordering.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
-import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
+import { attachDeliveryEvidenceVerdicts } from './tasks/_deliveryEvidence.ts';
 import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
   buildListEtag,
@@ -409,34 +409,23 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         }
       : where;
 
-    // The list projection has to derive the same `qa_agent` gate state as the
-    // detail projection, so it loads the comments the delivery-evidence rule
-    // reads — and only those (AC4). The full comment history of every listed
-    // task is never loaded.
+    // The relation include intentionally contains no comments. Postgres derives
+    // the delivery-evidence verdict separately and returns one boolean per task.
     const taskListInclude: Prisma.TaskInclude = {
       tags: {
         include: {
           tag: true
         }
       },
-      comments: {
-        where: deliveryEvidenceCommentWhere(),
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-      },
       approvals: true,
       attentionOwners: { orderBy: { position: 'asc' } },
       ...dependencyInclude
     };
 
-    // The list response contract keeps `comments` empty for every task. The
-    // route loads marker comments only so the delivery-evidence rule reads
-    // the same evidence the detail route reads; those comments must not leak
-    // into the list payload.
+    // The list response contract keeps `comments` empty for every task.
     const mapListTask = (task) => {
       const mapped = mapTask(task, mapTaskOptionsFor(task));
-      // Restore the list contract — do not drop. The list payload carries
-      // `comments: []` for every task; without this the marker comments the
-      // delivery-evidence rule loads would leak into list responses.
+      // Restore the legacy full-list contract — do not drop.
       return { ...mapped, comments: [] };
     };
 
@@ -501,7 +490,8 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         ? tasks.slice(0, limit)
         : sortTaskRows(tasks, sortValue);
       hasNextPage = hasMore;
-      pagePayloads = pageTasks.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
+      const pageTasksWithVerdicts = await attachDeliveryEvidenceVerdicts(pageTasks);
+      pagePayloads = pageTasksWithVerdicts.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
       // The cursor is the last EMITTED row (R4), so the `limit + 1` existence
       // row is re-read by the next page instead of being dropped between two
       // pages.
@@ -554,7 +544,8 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         // duplicates, rows never re-read as silent loss). The in-memory sort
         // survives only for a read that returns the COMPLETE set in one page
         // (R2), applied once, at the end.
-        const candidates = rows
+        const rowsWithVerdicts = await attachDeliveryEvidenceVerdicts(rows);
+        const candidates = rowsWithVerdicts
           .map((row) => ({
             row,
             payload: mapListTask(row),
@@ -658,7 +649,8 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
       return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
     }
 
-    return res.status(200).json({ data: mapTask(task, mapTaskOptionsFor(task)) });
+    const [taskWithVerdict] = await attachDeliveryEvidenceVerdicts([task]);
+    return res.status(200).json({ data: mapTask(taskWithVerdict, mapTaskOptionsFor(taskWithVerdict)) });
   } catch (error) {
     return next(error);
   }

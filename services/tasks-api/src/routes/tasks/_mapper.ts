@@ -1,5 +1,4 @@
 import { taskTypeTitlePrefixes } from './_constants.ts';
-import { deliveryEvidenceBlocksQa } from './_deliveryEvidence.ts';
 import { workflowHandoffOwnerFor } from '../../config/workflowHandoffs.ts';
 import { gateOwnerFor, requiredApprovalsFor, type RequiredApprovalsConfig } from '../../config/requiredApprovals.ts';
 
@@ -159,7 +158,7 @@ export function mapTask(task, options) {
   const derivedGates = requiredApprovalTypes
     .filter((approvalType) => ACTIONABLE_STATUS_BY_APPROVAL_TYPE[approvalType] === task.status)
     .filter((approvalType) => !approvedTypes.has(approvalType))
-    .filter((approvalType) => approvalType !== 'qa_agent' || !deliveryEvidenceBlocksQa(task?.comments ?? []))
+    .filter((approvalType) => approvalType !== 'qa_agent' || task?.deliveryEvidenceBlocksQa !== true)
     .map((approvalType) => ({
       roleId: `${approvalType}_gate`,
       owner: gateOwnersByType[approvalType] ?? null,

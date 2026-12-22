@@ -36,7 +36,8 @@ const prismaMock = {
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   taskListRevision: { findUnique: vi.fn() },
-  $transaction: vi.fn()
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn()
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -44,7 +45,6 @@ vi.mock('../src/lib/prisma.ts', () => ({
 }));
 
 const { createApp } = await import('../src/app.ts');
-const { deliveryEvidenceCommentWhere } = await import('../src/routes/tasks/_deliveryEvidence.ts');
 
 function task(overrides = {}) {
   return {
@@ -77,6 +77,10 @@ function checksumForAcceptanceCriteria(criteria) {
 describe('tasks api endpoints', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const ids = query.values.filter((value) => typeof value === 'string');
+      return ids.map((taskId) => ({ taskId, blocksQa: false }));
+    });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     // The durable list revision row (task f597a4a3, AC3). The list route
     // reads it before every collection query.
@@ -1145,6 +1149,7 @@ describe('tasks api endpoints', () => {
 });
 
 describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => {
+  const blockedVerdictIds = new Set<string>();
   const FAILED_STATE = '[lobster-state]\n```json\n{"version":1,"failureFingerprint":"Missing `[implementer-prs]` comment."}\n```';
   const CLEAN_STATE = '[lobster-state]\n```json\n{"version":1,"failureFingerprint":null}\n```';
   const ASH_GATE = [{
@@ -1155,7 +1160,10 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     state: 'outstanding'
   }];
 
-  function gateTask(overrides = {}) {
+  function gateTask(overrides: Record<string, any> = {}) {
+    if ((overrides.comments ?? []).some((entry) => String(entry.body).startsWith('[lobster-state]') && String(entry.body).includes('failureFingerprint":"'))) {
+      blockedVerdictIds.add(overrides.id ?? '11111111-1111-1111-1111-111111111111');
+    }
     return task({
       status: 'doing',
       taskType: 'code',
@@ -1190,6 +1198,11 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
 
   beforeEach(() => {
     vi.clearAllMocks();
+    blockedVerdictIds.clear();
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const ids = query.values.filter((value) => typeof value === 'string');
+      return ids.map((taskId) => ({ taskId, blocksQa: blockedVerdictIds.has(taskId) }));
+    });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
   });
@@ -1256,29 +1269,17 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     expect(filtered.body.data[0].workflowGates).toEqual(ASH_GATE);
   });
 
-  it('loads only marker comments on both list query paths (AC4)', async () => {
+  it('does not load delivery-evidence comments on either list query path (AC2)', async () => {
     prismaMock.task.findMany.mockResolvedValue([]);
-
     await authedRequest(createApp()).get('/api/v1/tasks');
-
     const query = prismaMock.task.findMany.mock.calls[0][0];
     expect(query.include).toBeUndefined();
-    expect(query.select).toBeDefined();
-    expect(query.select.comments).toEqual({
-      where: deliveryEvidenceCommentWhere(),
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { body: true }
-    });
+    expect(query.select.comments).toBeUndefined();
 
-    // The gate-narrowing path uses the same bounded marker set.
     prismaMock.task.findMany.mockClear();
     await authedRequest(createApp()).get('/api/v1/tasks').query({ workflowGateOwner: 'Ash' });
     const include = prismaMock.task.findMany.mock.calls[0][0].include;
-    expect(include.comments).toEqual({
-      where: deliveryEvidenceCommentWhere(),
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-    });
-    expect(include.comments).not.toBe(true);
+    expect(include.comments).toBeUndefined();
   });
 
   it('keeps gate inputs out of the list payload while shipping the compact gate result', async () => {
@@ -1326,6 +1327,10 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
 describe('GET /api/v1/tasks — filter parameter shape validation (task 7db08a30)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const ids = query.values.filter((value) => typeof value === 'string');
+      return ids.map((taskId) => ({ taskId, blocksQa: false }));
+    });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
   });
@@ -1403,6 +1408,10 @@ describe('GET /api/v1/tasks — `q` matches a full task UUID (task 9c1ac684)', (
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const ids = query.values.filter((value) => typeof value === 'string');
+      return ids.map((taskId) => ({ taskId, blocksQa: false }));
+    });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
     prismaMock.task.findMany.mockResolvedValue([]);
@@ -1457,6 +1466,10 @@ describe('GET /api/v1/tasks — `q` matches a full task UUID (task 9c1ac684)', (
   it('does not treat a partial or undashed UUID as an id (AC2)', async () => {
     for (const term of ['39b79a40', '39b79a40e39a4378a30d9bddcbb73a1d']) {
       vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const ids = query.values.filter((value) => typeof value === 'string');
+      return ids.map((taskId) => ({ taskId, blocksQa: false }));
+    });
       prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
       prismaMock.task.findMany.mockResolvedValue([]);
 
