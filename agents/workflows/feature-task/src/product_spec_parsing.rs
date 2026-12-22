@@ -440,6 +440,22 @@ pub(crate) fn tech_design_approved_structured(task: &Task) -> bool {
     task_approvals::task_approval_granted(task, "tech_design")
 }
 
+/// The state of the structured `tech_design` TaskApproval row.
+///
+/// The row is the source of truth, so the state -- not a derived boolean --
+/// is what callers need: `revoked` and `pending` both fail
+/// `tech_design_approved_structured`, but a revoked approval is a design the
+/// reviewer cannot grant, so a FRESH design is owed by the implementer
+/// (task `3870f532`). `None` means there is no row of this type at all.
+pub(crate) fn tech_design_approval_state(task: &Task) -> Option<&str> {
+    task_approvals::task_approval_state(task, "tech_design")
+}
+
+/// True when the structured `tech_design` approval row is `revoked`.
+pub(crate) fn tech_design_approval_revoked(task: &Task) -> bool {
+    tech_design_approval_state(task).is_some_and(|state| state == "revoked")
+}
+
 /// True if any task comment starts with `[tech-design-not-required]` followed
 /// by a non-empty rationale. Used by the code-task lobster to allow code
 /// tasks to skip the tech design gate when they are small enough not to
