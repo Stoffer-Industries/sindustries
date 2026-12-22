@@ -1501,7 +1501,18 @@ to the terminal branch, and the reason string names the closing action:
   and the ACs answered, then set status to done (observed path: open -> done in one
   PATCH, no ladder)"*;
 - verdict posted → `ACTIONABLE` — *"research verdict is posted; close the task by
-  setting status to done (observed path: open -> done in one PATCH, no ladder)"*.
+  setting status to done (observed path: open -> done in one PATCH, no ladder)"*;
+- verdict not visible from this path → `ACTIONABLE` — *"research task: if a
+  [research-verdict] comment is posted, close it by setting status to done; otherwise
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*.
+
+  The compact projection ships no `hasResearchVerdict` fact yet (follow-up task
+  `b1316ee5-3645-4171-a10d-a4592402ec00`), so on that path the queue cannot tell
+  whether a verdict is posted. It says so rather than asserting that the verdict is
+  missing. The detail route reads the comment thread and stays precise.
 
 The closing path is observed, not asserted: on 2026-12-22 a live research task moved
 `open` → `done` in one PATCH, with no ladder (observation task
