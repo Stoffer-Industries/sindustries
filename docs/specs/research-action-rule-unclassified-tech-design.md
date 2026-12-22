@@ -227,9 +227,18 @@ Slice 2 (separate, only if Quinn wants the precision — §6, Q2): `services/tas
 
 ## 5. Test plan and AC verification matrix
 
-> The matrix lives **in this document only**. It must not be copied into the PR body: the
-> lobster reads AC checkboxes in a merged PR body as "covered by implementation", and these
-> ACs are not covered until the code lands.
+> The matrix lives **in this document only**. It must not be copied into the PR body **while
+> the code has not landed**: the lobster reads AC checkboxes in a merged PR body as "covered by
+> implementation", and these ACs are not covered until the code lands.
+>
+> Once the implementation lands in that same PR, the PR body carries the task's AC list with
+> evidence annotations — a different artifact from this matrix: no Verification/Layer columns,
+> no mapping prose, only the verbatim AC text and its evidence. That list is what the
+> `doing` → `acceptance` gate reads (`docs/systems/tasks.md`, "AC text check (doing →
+> acceptance, pre-merge)"), so it cannot be dropped from an implementation PR body: without it
+> the gate reports "AC1 missing from open PR #1299" and the task cannot leave `doing`. The rule
+> in this section is about the matrix, and about a design-only PR body — not about the gate's
+> AC list in the PR that ships the code.
 
 | AC | Verification | Layer |
 |---|---|---|
@@ -292,6 +301,11 @@ a follow-up so the gap is on record rather than assumed solved.
 - **A stale reason on the projection path** (§3.1): a research task whose verdict is posted
   still reads as "no verdict" until the server ships the fact. Worst case: an agent re-reads
   a task it has already finished and closes it. No data loss, no duplicate work.
+  **Resolved on the client side (PR #1299 review, finding 2):** the projection path cannot see
+  a posted verdict, so the reason now covers both states ("if a [research-verdict] comment is
+  posted, close it by setting status to done; otherwise …") instead of asserting a verdict is
+  missing. The fact itself still needs the server change (slice 2, §6/Q2 — follow-up task
+  `b1316ee5-3645-4171-a10d-a4592402ec00`), which would make the reason precise again.
 - **Unassigned research tasks remain invisible** (§6/Q5).
 - **Rollback:** revert the commit. There is no migration, no persisted state, and no server
   change in the core slice; the queue returns to today's behaviour (research → `WAITING_EXTERNAL`).
@@ -307,3 +321,33 @@ a follow-up so the gap is on record rather than assumed solved.
 - Any change to the incident queue's vocabulary.
 - Surfacing unassigned research tasks to a lane (§6/Q5).
 - The queue's weighting/ordering behaviour (`e547c3ed`).
+
+## 9. Review outcome (PR #1299)
+
+Quinn reviewed PR #1299 on 2026-12-22 (07:53Z) and requested changes — two findings, both
+MEDIUM, and *"not a rework"*.
+
+**Finding 1 — the AC matrix is in the PR body.** Quinn read §5's note as forbidding the AC
+list in any PR body and asked for the `## Acceptance Criteria` block to be dropped.
+
+*Accepted in spirit, resolved by scoping.* The §5 note now says what it means: the matrix
+must not be copied into a PR body **while the code has not landed**. The PR body's AC list is
+not the matrix — it is the gate's machine-readable AC list, without the Verification/Layer
+columns — and `docs/systems/tasks.md` ("AC text check (doing → acceptance, pre-merge)") makes
+that list a precondition for the `doing` → `acceptance` transition: without it the gate
+reports "AC1 missing from open PR #1299" and the task stays in `doing`; the post-merge check
+reverts it with the `uncovered_acs` fingerprint. So the block stays, and the design doc, the
+system doc and the PR body now say the same thing. Reverting this decision is one edit to the
+PR body, and it re-blocks the delivery gate.
+
+**Finding 2 — `hasResearchVerdict` is always False on the compact-projection path.** Correct:
+the server does not ship the fact, so the projection path could not see a posted verdict and
+the reason asserted a false absence — naming work that was already done on exactly the tasks
+that were ready to close. Quinn's option (b) — make the reason cover both states — is
+implemented: `hasResearchVerdict` is tri-state (`True` / `False` / `None`, where `None` means
+"this path cannot see the thread"), and the research rule's reason on a blind path reads "if
+a [research-verdict] comment is posted, close it by setting status to done; otherwise produce
+the deliverable, post a [research-verdict] comment …, then set status to done". The detail
+route stays precise; the projection path stops asserting an absence it never checked. Four
+new tests cover the three paths, and the projection stops hedging automatically once the
+server ships the fact (follow-up task `b1316ee5-3645-4171-a10d-a4592402ec00`).

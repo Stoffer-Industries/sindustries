@@ -293,7 +293,10 @@ def _comment_facts(task: dict[str, Any]) -> dict[str, Any]:
     A detail-hydrated task carries the thread; a projection-hydrated task
     carries the SAME facts as fields. Both shapes must produce the same
     verdict, so every reader goes through this function and no reader reads
-    prose itself.
+    prose itself. The one deliberate exception is `hasResearchVerdict`: a
+    path that cannot see the comment thread reports `None` ("cannot see")
+    rather than False ("not posted"), because the reason string must not
+    assert an absence the path never checked (PR #1299 review).
 
     The projection's structured facts (task feb028e2, slices 3a and 3b) are
     ADDITIVE: a server that predates them ships neither `techDesignRef` nor
@@ -305,7 +308,9 @@ def _comment_facts(task: dict[str, Any]) -> dict[str, Any]:
         return _facts_from_texts(_comment_texts(task))
     if _projection_carries_facts(task):
         return _facts_from_projection(task)
-    return _facts_from_texts(_legacy_projection_texts(task))
+    return _facts_from_texts(
+        _legacy_projection_texts(task), research_verdict_visible=False
+    )
 
 
 def _projection_carries_facts(projection: dict[str, Any]) -> bool:
@@ -333,22 +338,42 @@ def _facts_from_projection(projection: dict[str, Any]) -> dict[str, Any]:
         "hasTechDesign": bool(projection.get("hasTechDesign")),
         "hasTechDesignWaiver": bool(projection.get("hasTechDesignWaiver")),
         "hasDeliveryMarker": bool(projection.get("hasDeliveryMarker")),
-        # The server does not ship this fact yet, so it is False on the
-        # compact-projection path; the detail path derives it from the thread.
-        "hasResearchVerdict": bool(projection.get("hasResearchVerdict")),
+        # The server does not ship this fact yet (follow-up task
+        # b1316ee5-3645-4171-a10d-a4592402ec00), so the compact-projection
+        # path CANNOT see whether a verdict was posted. `None` means "not
+        # visible from here", which is NOT the same as "not posted": the
+        # reason must never assert a false absence (PR #1299 review).
+        "hasResearchVerdict": (
+            bool(projection.get("hasResearchVerdict"))
+            if "hasResearchVerdict" in projection
+            else None
+        ),
         "deliveryUrls": [str(url) for url in urls] if isinstance(urls, list) else [],
         "reportsMissingDelivery": bool(progress.get("reportsMissingDelivery")),
     }
 
 
-def _facts_from_texts(texts: list[str]) -> dict[str, Any]:
-    """The facts a thread of comment texts yields."""
+def _facts_from_texts(
+    texts: list[str], research_verdict_visible: bool = True
+) -> dict[str, Any]:
+    """The facts a thread of comment texts yields.
+
+    `research_verdict_visible` is False when the texts are a RECONSTRUCTION
+    from a projection that never carried the comment thread (the legacy
+    projection path). There, the absence of a `[research-verdict]` marker in
+    the texts says nothing about the thread, so the fact is `None`
+    ("cannot see"), not False.
+    """
     progress = _latest_progress_comment(texts)
     return {
         "hasTechDesign": _has_prefix(texts, (TECH_DESIGN_TAG,)),
         "hasTechDesignWaiver": _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,)),
         "hasDeliveryMarker": _has_prefix(texts, DELIVERY_TAGS),
-        "hasResearchVerdict": _has_prefix(texts, (RESEARCH_VERDICT_TAG,)),
+        "hasResearchVerdict": (
+            _has_prefix(texts, (RESEARCH_VERDICT_TAG,))
+            if research_verdict_visible
+            else None
+        ),
         "deliveryUrls": _delivery_urls(texts),
         "reportsMissingDelivery": MISSING_DELIVERY_NEEDLE in progress.lower(),
     }
@@ -720,18 +745,36 @@ def classify_task(
         # The closing path is observed, not asserted: on 2026-12-22 a live
         # research task moved `open` -> `done` in ONE PATCH, with no ladder
         # (observation task 0978d20d-d471-4c5b-9344-951f572b3c1b).
-        if facts["hasResearchVerdict"]:
+        #
+        # The reason must match what the path can actually SEE. The detail
+        # route reads the thread, so it can say "no verdict" or "verdict
+        # posted". The compact projection ships no `hasResearchVerdict` fact
+        # yet (follow-up task b1316ee5-3645-4171-a10d-a4592402ec00), so on
+        # that path the fact is None: the reason covers both states rather
+        # than asserting a verdict is missing when it may already be posted
+        # (PR #1299 review, finding 2).
+        verdict = facts["hasResearchVerdict"]
+        if verdict is True:
             return (
                 "ACTIONABLE",
                 "research verdict is posted; close the task by setting status to done "
                 "(observed path: open -> done in one PATCH, no ladder)",
             )
+        if verdict is False:
+            return (
+                "ACTIONABLE",
+                "research task has no [research-verdict] comment: produce the deliverable "
+                "named in the task description (research convention: "
+                "brain/research/<slug>.md), post a [research-verdict] comment naming the "
+                "deliverable and the ACs answered, then set status to done "
+                "(observed path: open -> done in one PATCH, no ladder)",
+            )
         return (
             "ACTIONABLE",
-            "research task has no [research-verdict] comment: produce the deliverable "
-            "named in the task description (research convention: "
-            "brain/research/<slug>.md), post a [research-verdict] comment naming the "
-            "deliverable and the ACs answered, then set status to done "
+            "research task: if a [research-verdict] comment is posted, close it by setting "
+            "status to done; otherwise produce the deliverable named in the task description "
+            "(research convention: brain/research/<slug>.md), post a [research-verdict] "
+            "comment naming the deliverable and the ACs answered, then set status to done "
             "(observed path: open -> done in one PATCH, no ladder)",
         )
 

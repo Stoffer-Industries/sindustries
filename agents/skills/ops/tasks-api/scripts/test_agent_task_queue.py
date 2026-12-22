@@ -2865,18 +2865,28 @@ class GoldenClassificationTest(unittest.TestCase):
             )
 
     def test_the_structured_projection_reads_the_facts_and_not_the_texts(self):
-        """The facts path must be the one the structured projection takes."""
+        """The facts path must be the one the structured projection takes.
+
+        One deliberate exception: `hasResearchVerdict` is tri-state.
+        The detail route reads the thread, so it knows whether a verdict is
+        posted (True/False); the compact projection ships no such fact, so
+        the path reports None ("cannot see") rather than asserting an
+        absence it never checked (PR #1299 review, finding 2).
+        """
         for detail_task in golden_corpus():
             projection_task = golden_structured_projection(detail_task)
             self.assertTrue(
                 agent_task_queue._projection_carries_facts(projection_task)
             )
             facts = agent_task_queue._comment_facts(projection_task)
+            expected = agent_task_queue._comment_facts(detail_task)
             self.assertEqual(
-                facts,
-                agent_task_queue._comment_facts(detail_task),
+                {k: v for k, v in facts.items() if k != "hasResearchVerdict"},
+                {k: v for k, v in expected.items() if k != "hasResearchVerdict"},
                 f"task {detail_task.get('id')} yields different facts",
             )
+            self.assertIsNone(facts["hasResearchVerdict"])
+            self.assertIn(expected["hasResearchVerdict"], (True, False))
 
     def test_projection_extracts_the_same_delivery_urls(self):
         for detail_task in golden_corpus():
@@ -3145,6 +3155,81 @@ class ResearchActionRuleAndUnclassifiedTests(unittest.TestCase):
         # Observed live on 2026-12-22 (observation task
         # 0978d20d-d471-4c5b-9344-951f572b3c1b): open -> done in ONE PATCH.
         self.assertIn("open -> done", reason)
+
+    @staticmethod
+    def _projected_research_task(**overrides):
+        """A research task hydrated through the compact projection.
+
+        The server ships no `hasResearchVerdict` fact yet (follow-up task
+        b1316ee5-3645-4171-a10d-a4592402ec00), so this path cannot see
+        whether a verdict was posted.
+        """
+        value = task(taskType="research", status="open")
+        value.pop("comments", None)
+        value.update(
+            {
+                "techDesignRef": None,
+                "hasTechDesign": False,
+                "hasTechDesignWaiver": False,
+                "hasDeliveryMarker": False,
+                "latestDeliveryComment": None,
+                "latestProgressComment": None,
+            }
+        )
+        value.update(overrides)
+        return value
+
+    def test_the_projection_path_does_not_assert_a_missing_verdict(self):
+        # PR #1299 review, finding 2: the projection path cannot see the
+        # comment thread, so the reason must cover BOTH states instead of
+        # claiming the verdict is missing when it may already be posted.
+        classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task()
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotIn("has no [research-verdict] comment", reason)
+        self.assertIn("if a [research-verdict] comment is posted", reason)
+        self.assertIn("set status to done", reason)
+        self.assertIn("brain/research/", reason)
+
+    def test_the_detail_path_still_reports_a_missing_verdict(self):
+        # The detail route reads the thread, so it stays precise.
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("has no [research-verdict] comment", reason)
+
+    def test_the_projection_path_is_precise_once_the_server_ships_the_fact(self):
+        # Forward-compatible: when the server ships `hasResearchVerdict`
+        # (follow-up task b1316ee5-3645-4171-a10d-a4592402ec00) the
+        # projection path reads it and stops hedging.
+        _classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task(hasResearchVerdict=True)
+        )
+        self.assertIn("verdict is posted", reason)
+
+        _classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task(hasResearchVerdict=False)
+        )
+        self.assertIn("has no [research-verdict] comment", reason)
+
+    def test_the_legacy_projection_path_does_not_assert_a_missing_verdict(self):
+        # The legacy projection rebuilds texts from booleans and never
+        # carried the comment thread, so it cannot see a verdict either.
+        legacy = task(taskType="research", status="open")
+        legacy.pop("comments", None)
+        legacy.update(
+            {
+                "hasTechDesign": False,
+                "hasTechDesignWaiver": False,
+                "hasDeliveryMarker": False,
+            }
+        )
+        classification, reason = agent_task_queue.classify_task(legacy)
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotIn("has no [research-verdict] comment", reason)
+        self.assertIn("if a [research-verdict] comment is posted", reason)
 
     def test_unknown_task_type_is_unclassified_not_waiting_external(self):
         classification, reason = agent_task_queue.classify_task(
