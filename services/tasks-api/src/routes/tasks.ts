@@ -14,6 +14,7 @@ import {
   validTaskTypes
 } from './tasks/_constants.ts';
 import {
+  acceptanceCriteriaText,
   normalizeAttentionOwners,
   normalizeDependsOnIds,
   normalizeString,
@@ -43,6 +44,7 @@ import {
 } from './tasks/_etag.ts';
 import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
+import { PR_STATES, applyWorkstreamFields } from './tasks/_workstreams.ts';
 import { statusTransitionError } from './tasks/_statusTransitions.ts';
 import {
   buildWorkflowGateOwnerWhere,
@@ -1215,6 +1217,141 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     });
 
     return res.status(200).json({ data: mapTask(task, mapTaskOptionsFor(task)) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// PATCH /tasks/:id/workstreams - narrow Workstream `Branch:`/`PR:` write.
+//
+// Task `0626a7b6` AC1/AC2: the Workstream `Branch:`/`PR:` lines must be
+// refreshed in the SAME action that opens, flips or merges a PR, so the
+// record can never read `(pending)` while a real PR exists.
+//
+// The general `PATCH /tasks/:id` takes the WHOLE description, so a caller
+// has to reproduce the acceptance-criteria text verbatim; a botched write
+// trips spec drift and revokes approvals, which is exactly why the update
+// was skipped under time pressure in the first place. This endpoint cannot
+// do that: it rewrites ONLY the `Branch:`/`PR:` lines of one workstream
+// bullet, refuses to write when the AC text would change, and never touches
+// `specChecksum` - so the stored checksum stays LOCKED and no approval can
+// be revoked by a workstream refresh.
+//
+// The write is deliberately narrow so an automated caller (the PR-event
+// webhook, the pr-open/pr-process tooling) can make it without ever holding
+// the description.
+tasksRouter.patch('/tasks/:id/workstreams', async (req, res, next) => {
+  try {
+    const id = parseTaskId(req.params.id);
+    if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
+
+    const branchRaw = req.body?.branch;
+    const prRaw = req.body?.pr;
+    const prStateRaw = req.body?.prState;
+    const ownerRaw = req.body?.owner;
+    for (const [name, value] of [
+      ['branch', branchRaw],
+      ['pr', prRaw],
+      ['prState', prStateRaw],
+      ['owner', ownerRaw]
+    ] as const) {
+      if (value !== undefined && typeof value !== 'string') {
+        return badRequest(res, 'INVALID_WORKSTREAM_FIELD', `${name} must be a string`);
+      }
+    }
+
+    const branch = branchRaw === undefined ? undefined : normalizeString(branchRaw);
+    const pr = prRaw === undefined ? undefined : normalizeString(prRaw);
+    const prState = prStateRaw === undefined ? undefined : normalizeString(prStateRaw);
+    const owner = ownerRaw === undefined ? undefined : normalizeString(ownerRaw);
+
+    if (branch === undefined && pr === undefined) {
+      return badRequest(res, 'WORKSTREAM_FIELDS_REQUIRED', 'branch and/or pr are required');
+    }
+    if (branch !== undefined && !branch) {
+      return badRequest(res, 'BRANCH_EMPTY', 'branch cannot be empty');
+    }
+    if (pr !== undefined && !pr) {
+      return badRequest(res, 'PR_EMPTY', 'pr cannot be empty');
+    }
+    if (prState !== undefined && (!prState || !PR_STATES.includes(prState as never))) {
+      return badRequest(res, 'INVALID_PR_STATE', `prState must be one of: ${PR_STATES.join(', ')}`);
+    }
+
+    const existing = await prisma.task.findFirst({
+      where: { id, archivedAt: null },
+      include: {
+        tags: { include: { tag: true } },
+        approvals: true,
+        attentionOwners: { orderBy: { position: 'asc' } },
+        ...dependencyInclude
+      }
+    });
+    if (!existing) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+
+    const current = existing.description ?? '';
+    const applied = applyWorkstreamFields(current, {
+      branch: branch ?? null,
+      pr: pr ?? null,
+      prState: prState ?? null,
+      owner: owner ?? null
+    });
+    if (applied.ok === false) {
+      if (applied.reason === 'ambiguous') {
+        return sendError(
+          res,
+          409,
+          'WORKSTREAM_OWNER_AMBIGUOUS',
+          'The task has more than one workstream bullet; name the owner explicitly'
+        );
+      }
+      if (applied.reason === 'not_found') {
+        return notFound(res, 'WORKSTREAM_OWNER_NOT_FOUND', 'No workstream bullet matches the requested owner');
+      }
+      return badRequest(res, 'WORKSTREAMS_SECTION_MISSING', 'The task description has no **Workstreams** section');
+    }
+
+    // The endpoint rewrites two lines and nothing else, so the AC text is
+    // byte-identical by construction. Assert it anyway: a workstream refresh
+    // must never be able to trip spec drift or revoke an approval.
+    if (
+      JSON.stringify(acceptanceCriteriaText(applied.description))
+      !== JSON.stringify(acceptanceCriteriaText(current))
+    ) {
+      return sendError(res, 409, 'AC_TEXT_CHANGED', 'Refusing to write: the acceptance criteria text would change');
+    }
+
+    if (!applied.changed) {
+      return res.status(200).json({ data: mapTask(existing, mapTaskOptionsFor(existing)), changed: false });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.task.update({
+        where: { id },
+        data: { description: applied.description }
+      });
+
+      // Durable change cursor (task a3eaf271) - written INSIDE the task's own
+      // transaction, so the cursor row and the task commit or roll back
+      // together.
+      await recordTaskChange(tx, {
+        taskId: id,
+        kind: 'updated',
+        actor: req.user.actor
+      });
+
+      return tx.task.findFirst({
+        where: { id },
+        include: {
+          tags: { include: { tag: true } },
+          approvals: true,
+          attentionOwners: { orderBy: { position: 'asc' } },
+          ...dependencyInclude
+        }
+      });
+    });
+
+    return res.status(200).json({ data: mapTask(updated, mapTaskOptionsFor(updated)), changed: true });
   } catch (error) {
     return next(error);
   }
