@@ -166,6 +166,27 @@ class ScannerCensusTest(unittest.TestCase):
         self.fetch = fixture_fetch(self.fixture)
         self.by_cursor = fixture_pages(self.fixture)
 
+    def _run_scanner(self, extra_args=()):
+        """Run the scanner with NO ambient base URL.
+
+        The scanner reads ``$TASKS_API_BASE_URL`` when ``--base-url`` is not
+        given. A test that relies on the ambient value passes locally and
+        fails in CI (where the variable is unset), so the base URL is passed
+        explicitly and the environment variable is blanked for the call.
+        """
+        argv = [
+            "pending_tech_design_approvals.py",
+            "--base-url",
+            "http://tasks.test/api/v1",
+            *extra_args,
+        ]
+        with patch.dict(os.environ, {scanner.DEFAULT_BASE_URL_ENV: ""}):
+            with patch.object(sys, "argv", argv):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    scanner.main()
+        return buffer.getvalue()
+
     def _conditional(self, base_url, path, headers=None, **kwargs):
         """Stand in for the client's conditional GET (status, body, cached)."""
         cursor = None
@@ -208,11 +229,7 @@ class ScannerCensusTest(unittest.TestCase):
         with patch.object(scanner, "read_tasks", return_value=read), patch.object(
             scanner, "fetch_task_for_approvals", return_value=task
         ), patch.object(scanner, "needs_tech_design_review", return_value=False):
-            buffer = io.StringIO()
-            with patch.object(sys, "argv", ["pending_tech_design_approvals.py"]):
-                with redirect_stdout(buffer):
-                    scanner.main()
-        out = buffer.getvalue()
+            out = self._run_scanner()
         self.assertIn("rows read", out)
         self.assertIn("distinct tasks", out)
         self.assertIn("pages", out)
@@ -228,13 +245,9 @@ class ScannerCensusTest(unittest.TestCase):
         )
         with patch.object(scanner, "read_tasks", return_value=read), patch.object(
             scanner, "fetch_task_for_approvals", return_value={}
-        ), patch.object(scanner, "needs_tech_design_review", return_value=False), patch.object(
-            sys, "argv", ["pending_tech_design_approvals.py", "--json"]
-        ):
-            buffer = io.StringIO()
-            with redirect_stdout(buffer):
-                scanner.main()
-        payload = json.loads(buffer.getvalue())
+        ), patch.object(scanner, "needs_tech_design_review", return_value=False):
+            out = self._run_scanner(extra_args=["--json"])
+        payload = json.loads(out)
         self.assertIn("census", payload)
         self.assertEqual(
             payload["census"]["distinctTasks"], self.fixture["distinctTaskCount"]
