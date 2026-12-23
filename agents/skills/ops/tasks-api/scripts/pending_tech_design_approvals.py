@@ -291,10 +291,17 @@ def main() -> int:
 
     census_line = (
         f"checked {len(tasks)} task(s) — rows read {read.rows_read} / "
-        f"distinct tasks {read.distinct_tasks} / pages {read.pages_read} / "
+        f"population tasks {read.population_tasks} / "
+        f"distinct tasks returned {read.returned_tasks} / "
+        f"pages {read.pages_read} / "
         f"exhausted {str(read.exhausted).lower()} / bounded {str(read.bounded).lower()}"
-        f" (filter: {read.filter})"
+        f" (server filter: {read.filter})"
     )
+    if read.status_filter:
+        census_line += (
+            f" (status filter applied {read.status_filter_applied}-side: "
+            f"{read.status_filter})"
+        )
 
     if not pending:
         print(f"No feature/code tasks pending tech-design approval ({len(tasks)} checked).")

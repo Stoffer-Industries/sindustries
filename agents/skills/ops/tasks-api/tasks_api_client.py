@@ -356,6 +356,22 @@ def normalized_list_path(params: dict) -> str:
     return "/tasks?" + urllib.parse.urlencode(sorted(params.items()))
 
 
+def _canonical_query_without_status(params: dict) -> str:
+    """The canonical server query, minus any status filter.
+
+    The server takes ONE status per query, so a multi-status read is
+    "this query, once per status" and a client-side status filter is
+    "this query, then keep the rows whose status matches". Folding the
+    statuses into the query string would describe a request the server
+    never received, and a reader who re-ran it would get a DIFFERENT
+    population — the three-incompatible-numbers disease AC2 exists to end.
+    The statuses are reported separately, with WHERE they were applied.
+    """
+    return normalized_list_path(
+        {k: v for k, v in (params or {}).items() if k != "status"}
+    ).removeprefix("/tasks?")
+
+
 @contextlib.contextmanager
 def _cache_lock(path: pathlib.Path, *, exclusive: bool):
     """Hold an advisory lock on the cache file for the duration of the block.
@@ -874,6 +890,27 @@ def list_tasks(
     return read.rows
 
 
+def list_tasks_degraded(*args, **kwargs) -> list:
+    """Read a population and DEGRADE loudly instead of raising.
+
+    A workflow caller that cannot carry a census must not CRASH on a
+    bounded read — it must make the partialness visible. This reads
+    through the completeness-aware paginator, writes a loud stderr line
+    when the read was partial, and returns the rows that WERE read.
+
+    ``list_tasks`` is the strict variant: it RAISES, because a bare list
+    cannot say "this is partial". Use this one when the caller has a
+    pipeline to finish and degrading loudly beats crashing.
+    """
+    read = list_tasks_with_census(*args, **kwargs)
+    if read.bounded:
+        sys.stderr.write(
+            "[tasks-api] WARNING: PARTIAL task read — the population was NOT "
+            f"read to exhaustion: {read.census()}\n"
+        )
+    return read.rows
+
+
 def list_tasks_with_census(
     limit: int = 20,
     status: str | list[str] | None = None,
@@ -910,22 +947,28 @@ def list_tasks_with_census(
     pages_read = 0
     exhausted = True
     bounded = False
-    filter_parts: list[str] = []
+    # The canonical server query, WITHOUT the status. The server takes one
+    # status per query, so a multi-status read is "this query, once per
+    # status" — a query string that named every status would describe a
+    # request the server never received.
+    canonical_filters = _list_query_params(
+        limit=limit,
+        status=None,
+        assignee=assignee,
+        blocked=blocked,
+        ready=ready,
+        priority=priority,
+        q=q,
+        workflow_gate_owner=workflow_gate_owner,
+        attention_owner=attention_owner,
+        **extra_params,
+    )
+    server_filter = normalized_list_path(canonical_filters).removeprefix("/tasks?")
 
     for one_status in statuses or [None]:
-        query_filters = _list_query_params(
-            limit=limit,
-            status=one_status,
-            assignee=assignee,
-            blocked=blocked,
-            ready=ready,
-            priority=priority,
-            q=q,
-            workflow_gate_owner=workflow_gate_owner,
-            attention_owner=attention_owner,
-            **extra_params,
-        )
-        filter_parts.append(normalized_list_path(query_filters).removeprefix("/tasks?"))
+        query_filters = dict(canonical_filters)
+        if one_status is not None:
+            query_filters["status"] = one_status
         page_read = _read_population(
             base,
             limit=limit,
@@ -955,8 +998,12 @@ def list_tasks_with_census(
         pages_read=pages_read,
         exhausted=exhausted,
         bounded=bounded,
-        filter="&".join(part for part in filter_parts if part),
+        filter=server_filter,
         truncated=rows_read != len(rows),
+        population_tasks=len(rows),
+        returned_tasks=len(rows),
+        status_filter=",".join(str(s) for s in statuses),
+        status_filter_applied="server" if statuses else "none",
     )
 
 
@@ -964,9 +1011,17 @@ class TaskReadResult:
     """What a filtered read actually did, so a census can be reconciled.
 
     ``rows_read`` is every row the server handed back (the "573" number),
-    ``distinct_tasks`` is the number of unique task ids in that population
-    (the "365" number). They differ when the server re-emits a band of rows
-    across pages, which is what the gate-narrowing cursor does today.
+    ``distinct_tasks`` is the number of unique task ids in the population
+    that was RETURNED (the "365" number). They differ when the server
+    re-emits a band of rows across pages, which is what the gate-narrowing
+    cursor does today.
+
+    Two populations are named, because one number cannot describe both:
+    ``population_tasks`` is the distinct task count of the population that
+    was READ (before any client-side status filter), ``returned_tasks`` is
+    the distinct task count of the rows the caller actually GOT (after it).
+    ``truncated`` says whether the returned rows still correspond to
+    everything that was read.
 
     A plain class, not a dataclass: this module is also loaded by path
     (importlib) by the tech-design scanner and its tests, and the dataclass
@@ -984,6 +1039,10 @@ class TaskReadResult:
         bounded: bool = False,
         filter: str = "",
         truncated: bool = False,
+        population_tasks: int | None = None,
+        returned_tasks: int | None = None,
+        status_filter: str = "",
+        status_filter_applied: str = "none",
     ):
         self.rows = rows
         self.rows_read = rows_read
@@ -993,15 +1052,23 @@ class TaskReadResult:
         self.bounded = bounded
         self.filter = filter
         self.truncated = truncated
+        self.population_tasks = len(rows) if population_tasks is None else population_tasks
+        self.returned_tasks = len(rows) if returned_tasks is None else returned_tasks
+        self.status_filter = status_filter
+        self.status_filter_applied = status_filter_applied
 
     def census(self) -> dict:
         return {
             "rowsRead": self.rows_read,
+            "populationTasks": self.population_tasks,
+            "returnedTasks": self.returned_tasks,
             "distinctTasks": self.distinct_tasks,
             "pagesRead": self.pages_read,
             "exhausted": self.exhausted,
             "bounded": self.bounded,
             "filter": self.filter,
+            "statusFilter": self.status_filter,
+            "statusFilterApplied": self.status_filter_applied,
             "truncated": self.truncated,
         }
 
@@ -1032,6 +1099,12 @@ def _read_population(
     ONE paginator and ONE transport, not two.
     """
     budget = budget or _ReadBudget(MAX_TASK_READ_PAGES)
+
+    # The default transport is AUTHENTICATED. A caller that does not pass
+    # headers gets this module's resolved credential — not an anonymous
+    # read that only works because the server is lenient today.
+    if headers is None:
+        headers = _auth_headers(None)
 
     if fetch is None:
         def fetch(query: dict) -> dict:
@@ -1093,6 +1166,7 @@ def _read_population(
         cursor = next_cursor
 
     population = list(seen.values())
+    status_filter = str((query_filters or {}).get("status") or "")
     return TaskReadResult(
         rows=population,
         rows_read=rows_read,
@@ -1100,8 +1174,12 @@ def _read_population(
         pages_read=pages_read,
         exhausted=exhausted,
         bounded=bounded,
-        filter=normalized_list_path(query_filters or {}).removeprefix("/tasks?"),
+        filter=_canonical_query_without_status(query_filters),
         truncated=rows_read != len(population),
+        population_tasks=len(population),
+        returned_tasks=len(population),
+        status_filter=status_filter,
+        status_filter_applied="server" if status_filter else "none",
     )
 
 
@@ -1131,17 +1209,13 @@ def list_tasks_complete(
     """
     base = (base_url or get_base_url()).rstrip("/")
 
+    # The SERVER query. The status filter is NOT in it: the server takes one
+    # status per query, so the statuses are applied to the rows AFTER the
+    # read and are reported separately, with WHERE they were applied.
     query_filters = dict(params)
+    query_filters["limit"] = str(limit)
     if include_archived is not None:
         query_filters["includeArchived"] = "true" if include_archived else "false"
-
-    filter_parts = [f"limit={limit}"]
-    if include_archived is not None:
-        filter_parts.append(f"includeArchived={'true' if include_archived else 'false'}")
-    for key, value in params.items():
-        filter_parts.append(f"{key}={value}")
-    if statuses:
-        filter_parts.append("status=" + ",".join(statuses))
 
     read = _read_population(
         base,
@@ -1151,10 +1225,27 @@ def list_tasks_complete(
         budget=_ReadBudget(max_pages),
         fetch=fetch_page,
     )
+    population_tasks = read.population_tasks
     if statuses:
         allowed = set(statuses)
         read.rows = [t for t in read.rows if (t.get("status") or "") in allowed]
-    read.filter = "&".join(filter_parts)
+    returned_tasks = len(read.rows)
+
+    # Every count now names a POPULATION: the population that was read
+    # (pre-filter) and the rows that were returned (post-filter). One
+    # number cannot describe both, and a reader who cannot reconcile the
+    # two is exactly the reader AC2 was written for.
+    read.population_tasks = population_tasks
+    read.returned_tasks = returned_tasks
+    read.distinct_tasks = returned_tasks
+    read.status_filter = ",".join(str(s) for s in statuses) if statuses else ""
+    read.status_filter_applied = "client" if statuses else "none"
+    # `truncated` describes the RETURNED rows against everything that was
+    # read: a de-duplicated duplicate AND a client-side filter that dropped
+    # rows both mean the returned rows no longer correspond to the rows read.
+    read.truncated = (read.rows_read != population_tasks) or (
+        returned_tasks != population_tasks
+    )
     return read
 
 
@@ -1337,11 +1428,28 @@ def cmd_list(args):
     fresh = bool(getattr(args, "fresh", False))
     # Heartbeat view: all Acceptance, Doing, Ready, plus 10 from Open
     if getattr(args, "heartbeat", False):
-        tasks = []
+        # `--limit` is a PAGE SIZE now, not a cap, so this view is the whole
+        # population. The census rides along with the rows: a reader can see
+        # whether the read was complete without asking the server again.
+        tasks: list = []
+        census: list[dict] = []
         for status in ["acceptance", "doing", "ready"]:
-            tasks.extend(list_tasks(limit=args.limit, status=status, base_url=base, fresh=fresh))
-        tasks.extend(list_tasks(limit=10, status="open", base_url=base, fresh=fresh))
-        print(json.dumps({"data": tasks}, indent=2))
+            read = list_tasks_with_census(
+                limit=args.limit, status=status, base_url=base, fresh=fresh
+            )
+            tasks.extend(read.rows)
+            census.append(read.census())
+        read = list_tasks_with_census(
+            limit=10, status="open", base_url=base, fresh=fresh
+        )
+        tasks.extend(read.rows)
+        census.append(read.census())
+        if any(bool(entry.get("bounded")) for entry in census):
+            sys.stderr.write(
+                "[tasks-api] ERROR: heartbeat read is PARTIAL — the population "
+                f"was NOT read to exhaustion: {census}\n"
+            )
+        print(json.dumps({"data": tasks, "readCompleteness": census}, indent=2))
         return
 
     filters: dict = {}
@@ -1630,7 +1738,13 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except TaskReadBudgetExceeded as exc:
+        # A bounded read is LOUD, not a traceback: the command says why it
+        # could not produce a complete population and exits non-zero.
+        sys.stderr.write(f"[tasks-api] ERROR: {exc}\n")
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

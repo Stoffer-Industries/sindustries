@@ -20,7 +20,7 @@ import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -155,9 +155,111 @@ class CompleteReadTest(unittest.TestCase):
             fetch_page=self.fetch,
         )
         self.assertEqual({r["status"] for r in result.rows}, {"open"})
-        # The population that was READ is still reported in full.
-        self.assertEqual(result.distinct_tasks, self.fixture["distinctTaskCount"])
-        self.assertIn("status=open", result.filter)
+        # The population that was READ is still reported in full, under its
+        # own name. `distinct_tasks` describes the rows that were RETURNED.
+        self.assertEqual(result.population_tasks, self.fixture["distinctTaskCount"])
+        self.assertEqual(result.distinct_tasks, len(result.rows))
+        # The filter is the SERVER filter: reproducible, and it does not
+        # claim a status filter the server never applied.
+        self.assertNotIn("status", result.filter)
+        self.assertEqual(result.status_filter, "open")
+        self.assertEqual(result.status_filter_applied, "client")
+
+
+class ReconcilableCensusTest(unittest.TestCase):
+    """The census must be reconcilable against a re-read (AC2).
+
+    A reader has to be able to reproduce the population from the numbers:
+    the filter has to be the filter the SERVER applied, every count has to
+    name the population it describes, and a partial read must never look
+    like a complete one.
+    """
+
+    def setUp(self):
+        self.fixture = load_fixture()
+        self.fetch = fixture_fetch(self.fixture)
+        self.by_cursor = fixture_pages(self.fixture)
+
+    def _conditional(self, base_url, path, headers=None, **kwargs):
+        """Stand in for the client's conditional GET (status, body, cached)."""
+        cursor = None
+        if "cursor=" in path:
+            cursor = path.split("cursor=", 1)[1].split("&", 1)[0]
+        page = self.by_cursor.get(cursor)
+        if page is None:
+            raise AssertionError(f"unexpected cursor {cursor!r}")
+        return 200, page, False
+
+    def test_filter_is_the_server_query_and_reproduces_the_read(self):
+        result = client.list_tasks_complete(
+            "http://tasks.test/api/v1",
+            limit=10,
+            include_archived=False,
+            statuses=["open", "ready"],
+            fetch_page=self.fetch,
+        )
+        # Exactly what went on the wire — no filter the server never saw.
+        self.assertEqual(result.filter, "includeArchived=false&limit=10")
+        # The status filter is reported separately, and says it was applied
+        # to the rows AFTER the read.
+        self.assertEqual(result.status_filter, "open,ready")
+        self.assertEqual(result.status_filter_applied, "client")
+
+    def test_counts_name_the_population_they_describe(self):
+        result = client.list_tasks_complete(
+            "http://tasks.test/api/v1",
+            limit=10,
+            include_archived=False,
+            statuses=["open"],
+            fetch_page=self.fetch,
+        )
+        census = result.census()
+        self.assertEqual(census["populationTasks"], self.fixture["distinctTaskCount"])
+        self.assertEqual(census["returnedTasks"], len(result.rows))
+        self.assertEqual(census["distinctTasks"], len(result.rows))
+
+    def test_truncated_is_not_a_false_negative_when_the_filter_drops_rows(self):
+        # Rows read == population tasks, so the old computation said "not
+        # truncated" while the returned rows no longer matched what was read.
+        page = {
+            "data": [
+                {"id": "a", "status": "open"},
+                {"id": "b", "status": "done"},
+            ],
+            "page": {"hasNextPage": False, "nextCursor": None},
+        }
+        result = client.list_tasks_complete(
+            "http://tasks.test/api/v1",
+            limit=10,
+            statuses=["open"],
+            fetch_page=lambda query: page,
+        )
+        self.assertEqual(len(result.rows), 1)
+        self.assertEqual(result.population_tasks, 2)
+        self.assertEqual(result.returned_tasks, 1)
+        self.assertTrue(result.truncated)
+
+    def test_the_default_transport_sends_an_authorization_header(self):
+        seen = {}
+
+        def fake_conditional(base, path, headers=None, **kwargs):
+            seen["headers"] = headers
+            return 200, {"data": [], "page": {"hasNextPage": False, "nextCursor": None}}, False
+
+        with patch.object(client, "resolve_default_token", return_value="test-token-abc"):
+            with patch.object(client, "conditional_get_json", side_effect=fake_conditional):
+                client.list_tasks_complete("http://tasks.test/api/v1", limit=10)
+        self.assertEqual(seen["headers"].get("authorization"), "Bearer test-token-abc")
+
+    def test_the_degraded_variant_returns_rows_and_says_it_was_partial(self):
+        stderr = io.StringIO()
+        with patch.object(client, "conditional_get_json", side_effect=self._conditional):
+            with redirect_stderr(stderr):
+                rows = client.list_tasks_degraded(
+                    base_url="http://tasks.test/api/v1", limit=10, max_pages=1
+                )
+        self.assertTrue(rows)
+        self.assertIn("PARTIAL", stderr.getvalue())
 
 
 class FlippedListTasksTest(unittest.TestCase):
@@ -320,6 +422,21 @@ class ScannerCensusTest(unittest.TestCase):
         self.assertIn("exhausted", out)
         self.assertIn(str(self.fixture["rowsReadAcrossPages"]), out)
         self.assertIn(str(self.fixture["distinctTaskCount"]), out)
+
+    def test_census_line_says_the_status_filter_was_applied_client_side(self):
+        read = client.list_tasks_complete(
+            "http://tasks.test/api/v1",
+            limit=10,
+            statuses=["open"],
+            fetch_page=self.fetch,
+        )
+        task = {"id": "gate-task-000", "status": "open", "title": "Fixture gate task 000"}
+        with patch.object(scanner, "read_tasks", return_value=read), patch.object(
+            scanner, "fetch_task_for_approvals", return_value=task
+        ), patch.object(scanner, "needs_tech_design_review", return_value=False):
+            out = self._run_scanner()
+        self.assertIn("population tasks", out)
+        self.assertIn("status filter applied client-side: open", out)
 
     def test_json_output_carries_the_census(self):
         read = client.list_tasks_complete(
