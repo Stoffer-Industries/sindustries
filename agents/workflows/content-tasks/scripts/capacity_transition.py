@@ -7,14 +7,14 @@ import sys
 import uuid
 from typing import Any
 
-from common import dump_json, is_at, is_past, list_tasks, move_task, now_iso, read_first_json_value, status, transition_result
+from common import dump_json, is_at, is_past, list_tasks_degraded, move_task, now_iso, read_first_json_value, status, transition_result
 
 
 def check_capacity(task: dict[str, Any], capacity_limit: int) -> tuple[bool, list[str]]:
     assignee = (task.get("assignee") or "").strip()
     if assignee.lower() != "ivy":
         return False, ["Task must be assigned to Ivy before it can move to Doing."]
-    doing = list_tasks(limit=100, status="doing", assignee="Ivy")
+    doing = list_tasks_degraded(limit=100, status="doing", assignee="Ivy")
     def actionable_for_assignee(candidate: dict[str, Any]) -> bool:
         owners = candidate.get("attentionOwners") or []
         if not owners:

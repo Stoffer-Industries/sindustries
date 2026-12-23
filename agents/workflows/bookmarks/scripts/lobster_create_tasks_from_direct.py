@@ -55,7 +55,7 @@ SCRIPT_ROOT = WORKSPACE / "codebases" / "sindustries" / "agents" / "skills" / "o
 if str(SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPT_ROOT))
 
-from tasks_api_client import api_request, list_tasks, service_token_env  # noqa: E402
+from tasks_api_client import api_request, list_tasks_degraded, service_token_env  # noqa: E402
 
 # Per-agent service credential for the tasks-api mutation surface
 # (task 0719a8e3). Same BOOKMARK_LOBSTER_TOKEN the approval-flow consumer
@@ -170,7 +170,7 @@ def task_reusable(task: dict) -> bool:
 
 def existing_tasks_by_marker(base_url: str, limit: int = 500) -> dict[str, dict]:
     indexed = {}
-    for task in list_tasks(limit=limit, base_url=base_url):
+    for task in list_tasks_degraded(limit=limit, base_url=base_url):
         if not task_reusable(task):
             continue
         tags = task.get('tags')
