@@ -365,6 +365,24 @@ hardcoded repo. The default set is `DEFAULT_SCANNED_REPOS`:
 repo name is a hard error, never a silent skip — a silently skipped repo is the
 same "empty list means no coverage" false-clean shape in miniature.
 
+### Attention-page routing in the agent queue
+
+The unified queue carries two task surfaces per lane: the **assignee** bucket
+(every task assigned to the agent) and the **attention page** (every task whose
+`attentionOwners[0]` is the agent). A task can be in both — addressed to the
+agent as implementer *and* as the top attention owner — and it is carried in
+**both** surfaces: the assignee bucket keeps it, and the attention page carries
+it with `kind: "attentionPage"`, `classification: "ACTIONABLE"` and reason
+`top attention owner is <agent>`. In the unified queue the task appears once,
+as the attention page, so it can become the lane's `topCandidate`.
+
+The assignee bucket used to suppress the attention page for every task it
+already held. For a lane whose only route into work is the attention-page
+surface — Lox has no task-candidate unit — such a task was invisible: no page,
+no `topCandidate`, no notification (task `58e5523b`). A task whose top
+attention owner is a *different* agent is still excluded from the lane's page,
+so a page never leaks across lanes.
+
 ### GitHub credential resolution in the agent queue
 
 The queue authenticates each agent's GitHub calls through the shared wrapper
