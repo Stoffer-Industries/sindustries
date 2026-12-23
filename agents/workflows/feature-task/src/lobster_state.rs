@@ -431,6 +431,58 @@ mod tests {
         assert_eq!(workflow_for_task(&task), WORKFLOW);
     }
 
+    // ---- implementer-doing-capacity gate (task e3a3f373 AC4) ----
+    //
+    // The counted-set rule (PR #1303) excludes a `doing` task whose
+    // implementation has already been delivered. These tests pin BOTH
+    // directions: an undelivered task still consumes a slot (the
+    // regression guard, AC4) and a delivered one does not.
+
+    fn doing_task(id: &str, delivered: bool) -> Task {
+        Task {
+            id: id.to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            comments: if delivered {
+                vec![TaskComment {
+                    text: Some(
+                        "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303"
+                            .to_string(),
+                    ),
+                    ..TaskComment::default()
+                }]
+            } else {
+                Vec::new()
+            },
+            ..Task::default()
+        }
+    }
+
+    #[test]
+    fn undelivered_task_still_consumes_capacity_slot() {
+        let tasks = vec![doing_task("undelivered-a", false), doing_task("undelivered-b", false)];
+        assert_eq!(
+            implementer_doing_capacity_count(&tasks, "current-task", "Rowan"),
+            2
+        );
+        assert_eq!(
+            implementer_doing_capacity_failures(&tasks, "current-task", "Rowan"),
+            vec![
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn delivered_task_releases_its_capacity_slot() {
+        let tasks = vec![doing_task("undelivered-a", false), doing_task("delivered-b", true)];
+        assert_eq!(
+            implementer_doing_capacity_count(&tasks, "current-task", "Rowan"),
+            1
+        );
+        assert!(implementer_doing_capacity_failures(&tasks, "current-task", "Rowan").is_empty());
+    }
+
     // ---- spec_failures ----
 
     #[test]
