@@ -1599,3 +1599,478 @@ fn a_drifted_override_grant_is_revoked_and_routed_back_to_the_assignee() {
         "the invalidation must be recorded on the task: {seen:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Doing-capacity gate over a recorded production payload
+//
+// Task `0d017d05`, design M1. The counted set is exercised against the REAL
+// Tasks API payload shape — the rows are deserialised from a recorded,
+// value-redacted production payload through the crate's own `Task` type, not
+// hand-built (AC2).
+//
+// The recording is frozen; `scripts/record_capacity_gate_fixture.py` is the
+// LIVE DETECTOR and refuses to write a fixture whose shape contradicts the
+// claim the fixture makes.
+// ---------------------------------------------------------------------------
+
+/// The recorded production payload the doing-capacity gate reads.
+const CAPACITY_GATE_FIXTURE: &str =
+    include_str!("../fixtures/capacity_gate/doing-candidate-set.json");
+
+/// The key set the production LIST route returns for a task row.
+const CAPACITY_GATE_LIST_KEYS: [&str; 17] = [
+    "archivedAt",
+    "assignee",
+    "attentionOwners",
+    "blocked",
+    "completedAt",
+    "createdAt",
+    "dependencyBlocked",
+    "dueAt",
+    "id",
+    "priority",
+    "status",
+    "statusChangedAt",
+    "tags",
+    "taskType",
+    "title",
+    "updatedAt",
+    "workflowGates",
+];
+
+/// The key set the production DETAIL route returns for a task row.
+const CAPACITY_GATE_DETAIL_KEYS: [&str; 25] = [
+    "approvals",
+    "archivedAt",
+    "assignee",
+    "attentionOwnerDetails",
+    "attentionOwners",
+    "blocked",
+    "comments",
+    "completedAt",
+    "createdAt",
+    "dependencyBlocked",
+    "dependsOn",
+    "dependsOnIds",
+    "description",
+    "dueAt",
+    "id",
+    "priority",
+    "specChecksum",
+    "status",
+    "statusChangedAt",
+    "tags",
+    "taskType",
+    "title",
+    "topAttentionOwner",
+    "updatedAt",
+    "workflowGates",
+];
+
+fn capacity_gate_fixture() -> Value {
+    serde_json::from_str(CAPACITY_GATE_FIXTURE).expect("the recorded fixture parses")
+}
+
+fn capacity_gate_rows(fixture: &Value, key: &str) -> Vec<Task> {
+    fixture[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("the recorded fixture carries a `{key}` array"))
+        .iter()
+        .map(|row| {
+            serde_json::from_value::<Task>(row.clone())
+                .expect("a recorded row deserialises into the crate's own Task type")
+        })
+        .collect()
+}
+
+fn capacity_gate_claim(fixture: &Value, key: &str) -> Vec<String> {
+    fixture["claim"][key]
+        .as_array()
+        .unwrap_or_else(|| panic!("the recording claims a `{key}` set"))
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .expect("a claim entry is a string")
+                .to_string()
+        })
+        .collect()
+}
+
+fn looks_like_uuid(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    parts.len() == 5
+        && [8usize, 4, 4, 4, 12]
+            .iter()
+            .zip(parts.iter())
+            .all(|(len, part)| {
+                part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit())
+            })
+}
+
+/// Resolve the delivery state over a recorded candidate set, exactly as the
+/// gate does: the LIST route supplies the candidates, the DETAIL route
+/// supplies the delivery evidence.
+fn capacity_gate_resolve(
+    implementer: &str,
+    list_rows: &[Task],
+    detail_rows: &[Task],
+) -> (Vec<Task>, Vec<String>) {
+    lobster_state::resolve_delivery_state(
+        |task_id| {
+            detail_rows
+                .iter()
+                .find(|row| row.id == task_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no recorded detail row for {task_id}"))
+        },
+        list_rows,
+        implementer,
+        "current-task",
+    )
+}
+
+#[test]
+fn capacity_gate_recording_is_a_frozen_shape_preserving_payload() {
+    let fixture = capacity_gate_fixture();
+    let list_rows = fixture["listRows"]
+        .as_array()
+        .expect("the recording carries list rows");
+    let detail_rows = fixture["detailRows"]
+        .as_array()
+        .expect("the recording carries detail rows");
+    assert!(!list_rows.is_empty(), "the recording is empty");
+    assert_eq!(
+        list_rows.len(),
+        detail_rows.len(),
+        "every recorded candidate has a recorded detail read"
+    );
+
+    // The LIST route does not project comment bodies — that is exactly why
+    // the gate needs one detail read per candidate. The recording keeps
+    // that shape, so the fixture cannot pass if the projection changes.
+    for row in list_rows {
+        assert!(
+            row.get("comments").is_none(),
+            "the list route projects no comment bodies: {row}"
+        );
+    }
+    for row in detail_rows {
+        assert!(
+            row.get("comments").map(|c| c.is_array()).unwrap_or(false),
+            "the detail route carries the comment bodies: {row}"
+        );
+    }
+
+    // The live key sets, verbatim.
+    let expected_list: Vec<String> = CAPACITY_GATE_LIST_KEYS
+        .iter()
+        .map(|key| key.to_string())
+        .collect();
+    let expected_detail: Vec<String> = CAPACITY_GATE_DETAIL_KEYS
+        .iter()
+        .map(|key| key.to_string())
+        .collect();
+    for row in list_rows {
+        let mut keys: Vec<String> = row.as_object().expect("a row is an object").keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, expected_list, "the recorded list row changed shape");
+    }
+    for row in detail_rows {
+        let mut keys: Vec<String> = row.as_object().expect("a row is an object").keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, expected_detail, "the recorded detail row changed shape");
+    }
+
+    // Ids stay uuid-shaped: the detail read is keyed by id.
+    for row in list_rows.iter().chain(detail_rows.iter()) {
+        let id = row["id"].as_str().expect("a row carries an id");
+        assert!(looks_like_uuid(id), "the recorded id is not uuid-shaped: {id}");
+    }
+
+    // No live identifier, name or task text entered the recording.
+    let blob = serde_json::to_string(&fixture).expect("the fixture serialises");
+    for name in ["Rowan", "Quinn", "Ash", "Lox", "Tom"] {
+        assert!(
+            !blob.contains(name),
+            "a live name entered the recording: {name}"
+        );
+    }
+    assert!(
+        !blob.contains("sindustries.co.nz"),
+        "a live host entered the recording"
+    );
+}
+
+#[test]
+fn capacity_gate_counted_set_over_the_recorded_payload_matches_the_live_claim() {
+    let fixture = capacity_gate_fixture();
+    let list_rows = capacity_gate_rows(&fixture, "listRows");
+    let detail_rows = capacity_gate_rows(&fixture, "detailRows");
+    let delivered = capacity_gate_claim(&fixture, "delivered");
+    let undelivered = capacity_gate_claim(&fixture, "undelivered");
+    let implementers = capacity_gate_claim(&fixture, "implementers");
+    assert!(!implementers.is_empty(), "the recording names no implementer");
+
+    for implementer in &implementers {
+        let (counted, warnings) = capacity_gate_resolve(implementer, &list_rows, &detail_rows);
+        assert!(
+            warnings.is_empty(),
+            "every recorded candidate has a recorded detail read: {warnings:?}"
+        );
+
+        // The INDEPENDENT derivation: over the same candidate set and the
+        // same rule, using the claim the live recording made.
+        let expected = list_rows
+            .iter()
+            .filter(|row| row.assignee.as_deref() == Some(implementer.as_str()))
+            .filter(|row| undelivered.contains(&row.id))
+            .count();
+        let count = lobster_state::implementer_doing_capacity_count(
+            &counted,
+            "current-task",
+            implementer,
+        );
+        assert_eq!(
+            count, expected,
+            "the counted set must equal the independently derived count for {implementer}"
+        );
+
+        // A delivered candidate is recognised as delivered on the detail
+        // read, so it never consumes a slot — whoever its attention row
+        // names.
+        for row in &counted {
+            if delivered.contains(&row.id) {
+                assert!(
+                    lobster_state::is_delivered(row),
+                    "a recorded delivered candidate must read as delivered: {}",
+                    row.id
+                );
+            }
+        }
+        // An UNDELIVERED candidate consumes a slot — including one whose
+        // attention row names somebody else, or names nobody at all.
+        for row in &counted {
+            if undelivered.contains(&row.id) {
+                assert!(
+                    !lobster_state::is_delivered(row),
+                    "a recorded undelivered candidate must not read as delivered: {}",
+                    row.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn capacity_gate_count_is_independent_of_an_attention_reconciliation() {
+    let fixture = capacity_gate_fixture();
+    let list_rows = capacity_gate_rows(&fixture, "listRows");
+    let detail_rows = capacity_gate_rows(&fixture, "detailRows");
+    let undelivered = capacity_gate_claim(&fixture, "undelivered");
+    let implementers = capacity_gate_claim(&fixture, "implementers");
+
+    let counts = |rows: &[Task]| -> Vec<usize> {
+        implementers
+            .iter()
+            .map(|implementer| {
+                let (counted, warnings) = capacity_gate_resolve(implementer, rows, &detail_rows);
+                assert!(warnings.is_empty(), "every recorded candidate has a detail read");
+                lobster_state::implementer_doing_capacity_count(&counted, "current-task", implementer)
+            })
+            .collect()
+    };
+
+    let before = counts(&list_rows);
+
+    // Reconcile the attention-owner stack on the SAME recorded payload:
+    // every row's stack is rewritten. Status and delivery state are
+    // untouched (AC3).
+    let mut reconciled = list_rows.clone();
+    for row in &mut reconciled {
+        row.attention_owners = vec!["Person Z".to_string()];
+    }
+    let after = counts(&reconciled);
+
+    assert_eq!(
+        before, after,
+        "reconciling the attention stack must not move the capacity count (AC3)"
+    );
+
+    // After the reconciliation the undelivered candidates' attention head
+    // names somebody ELSE, and they are still counted (AC1).
+    let (counted, _) = capacity_gate_resolve(
+        implementers
+            .iter()
+            .find(|implementer| {
+                list_rows.iter().any(|row| {
+                    row.assignee.as_deref() == Some(implementer.as_str())
+                        && undelivered.contains(&row.id)
+                })
+            })
+            .expect("the recording has an implementer with an undelivered candidate"),
+        &reconciled,
+        &detail_rows,
+    );
+    let still_counted = counted
+        .iter()
+        .filter(|row| undelivered.contains(&row.id))
+        .count();
+    assert!(
+        still_counted > 0,
+        "an undelivered candidate whose attention head names somebody else still consumes a slot"
+    );
+}
+
+#[test]
+fn capacity_gate_marker_without_a_pr_url_is_not_delivery() {
+    // AC2's third case: a `doing` task whose delivery PR is recorded but
+    // whose `[implementer-prs]` comment carries NO PR URL is NOT counted as
+    // delivered — so it consumes a slot again.
+    let fixture = capacity_gate_fixture();
+    let list_rows = capacity_gate_rows(&fixture, "listRows");
+    let mut detail_rows = capacity_gate_rows(&fixture, "detailRows");
+    let delivered = capacity_gate_claim(&fixture, "delivered");
+    let implementers = capacity_gate_claim(&fixture, "implementers");
+
+    let implementer = implementers
+        .iter()
+        .find(|implementer| {
+            let candidates: Vec<&Task> = list_rows
+                .iter()
+                .filter(|row| row.assignee.as_deref() == Some(implementer.as_str()))
+                .collect();
+            !candidates.is_empty()
+                && candidates.iter().all(|row| delivered.contains(&row.id))
+        })
+        .expect("the recording has an implementer whose candidates are all delivered");
+
+    let (counted, _) = capacity_gate_resolve(implementer, &list_rows, &detail_rows);
+    assert_eq!(
+        lobster_state::implementer_doing_capacity_count(&counted, "current-task", implementer),
+        0,
+        "a delivered candidate consumes no slot"
+    );
+
+    // Strip the PR URL from every recorded delivery-marker comment. The
+    // marker line survives; the URL does not.
+    let mut stripped = 0usize;
+    for row in &mut detail_rows {
+        for comment in &mut row.comments {
+            let Some(text) = comment.text.as_mut() else {
+                continue;
+            };
+            if !text.lines().any(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]")
+            }) {
+                continue;
+            }
+            *text = text
+                .lines()
+                .map(|line| {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]") {
+                        format!(
+                            "{} ",
+                            trimmed.split_whitespace().next().unwrap_or_default()
+                        )
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            stripped += 1;
+        }
+    }
+    assert!(stripped > 0, "the recording carries delivery-marker comments");
+
+    let (counted, _) = capacity_gate_resolve(implementer, &list_rows, &detail_rows);
+    assert_eq!(
+        lobster_state::implementer_doing_capacity_count(&counted, "current-task", implementer),
+        2,
+        "a marker without a PR URL is not delivery, so the candidate consumes a slot again"
+    );
+}
+
+#[test]
+fn capacity_gate_reported_number_matches_an_independent_derivation() {
+    // AC1's last clause: the count the gate REPORTS equals a count derived
+    // independently, over the same candidate set and the same rule.
+    let fixture = capacity_gate_fixture();
+    let list_rows = capacity_gate_rows(&fixture, "listRows");
+    let mut detail_rows = capacity_gate_rows(&fixture, "detailRows");
+    let delivered = capacity_gate_claim(&fixture, "delivered");
+    let undelivered = capacity_gate_claim(&fixture, "undelivered");
+    let implementers = capacity_gate_claim(&fixture, "implementers");
+
+    let implementer = implementers
+        .iter()
+        .find(|implementer| {
+            let candidates: Vec<&Task> = list_rows
+                .iter()
+                .filter(|row| row.assignee.as_deref() == Some(implementer.as_str()))
+                .collect();
+            !candidates.is_empty()
+                && candidates.iter().all(|row| delivered.contains(&row.id))
+        })
+        .expect("the recording has an implementer whose candidates are all delivered");
+
+    // Strip the URLs so the gate reaches its limit and its failure string
+    // names a number that can be read.
+    for row in &mut detail_rows {
+        for comment in &mut row.comments {
+            let Some(text) = comment.text.as_mut() else {
+                continue;
+            };
+            if text.lines().any(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]")
+            }) {
+                *text = text
+                    .lines()
+                    .map(|line| {
+                        let trimmed = line.trim();
+                        if trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]") {
+                            format!(
+                                "{} ",
+                                trimmed.split_whitespace().next().unwrap_or_default()
+                            )
+                        } else {
+                            line.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+    }
+
+    let (counted, _) = capacity_gate_resolve(implementer, &list_rows, &detail_rows);
+
+    // The independent derivation, from the recorded claim.
+    let expected = list_rows
+        .iter()
+        .filter(|row| row.assignee.as_deref() == Some(implementer.as_str()))
+        .filter(|row| {
+            delivered.contains(&row.id)
+                // the URL was stripped, so a recorded delivered candidate now
+                // reads as undelivered
+                || undelivered.contains(&row.id)
+        })
+        .count();
+
+    let failures = lobster_state::implementer_doing_capacity_failures(
+        &counted,
+        "current-task",
+        implementer,
+    );
+    assert_eq!(
+        failures,
+        vec![format!(
+            "Implementer `{implementer}` already has {expected} active task(s) in `doing` (limit 2)."
+        )],
+        "the reported number must equal the independent derivation, and the failure string stays byte-identical"
+    );
+}

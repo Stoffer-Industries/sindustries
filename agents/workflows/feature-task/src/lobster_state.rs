@@ -35,6 +35,10 @@
 //! - `implementer_doing_capacity_failures` / `IMPLEMENTER_DOING_CAPACITY`
 //!   — the doing-capacity gate (Tom: 2026-07-28, "im fine with increasing
 //!   the limit to 2 for implementer in doing").
+//! - `implementer_doing_capacity_count` — the COUNT the gate reports, on
+//!   its own. The failure string only appears once the count reaches the
+//!   limit, so below the limit the count would otherwise be unobservable
+//!   to a test (task `0d017d05`).
 //! - `comment_text` — `TaskComment.text || TaskComment.body || ""`.
 //!   Used by `parse_lobster_state` and by `brain_spec_lifecycle`'s
 //!   archive spec lifecycles.
@@ -201,11 +205,18 @@ where
     (candidates, warnings)
 }
 
-pub(crate) fn implementer_doing_capacity_failures(
+/// The number of the implementer's `doing` tasks that still hold
+/// implementation work — the count the capacity gate reports.
+///
+/// Exposed separately from [`implementer_doing_capacity_failures`] so the
+/// gate's number can be asserted directly: the failure string only appears
+/// once the count reaches the limit, so the count itself would otherwise be
+/// unobservable below the limit.
+pub(crate) fn implementer_doing_capacity_count(
     tasks: &[Task],
     current_id: &str,
     implementer: &str,
-) -> Vec<String> {
+) -> usize {
     // Counts every task assigned to `implementer` that is currently in
     // `doing` and has NOT yet delivered, regardless of `taskType` — feature
     // tasks and code tasks assigned to the same person share one capacity
@@ -217,7 +228,7 @@ pub(crate) fn implementer_doing_capacity_failures(
     // implementation and consumes no slot, whoever its attention row names;
     // an undelivered task consumes a slot even when its attention head names
     // somebody else.
-    let active_doing = tasks
+    tasks
         .iter()
         .filter(|task| {
             task.id != current_id
@@ -227,7 +238,15 @@ pub(crate) fn implementer_doing_capacity_failures(
                 && task.assignee.as_deref() == Some(implementer)
                 && !is_delivered(task)
         })
-        .count();
+        .count()
+}
+
+pub(crate) fn implementer_doing_capacity_failures(
+    tasks: &[Task],
+    current_id: &str,
+    implementer: &str,
+) -> Vec<String> {
+    let active_doing = implementer_doing_capacity_count(tasks, current_id, implementer);
     if active_doing >= IMPLEMENTER_DOING_CAPACITY {
         vec![format!(
             "Implementer `{implementer}` already has {active_doing} active task(s) in `doing` (limit {IMPLEMENTER_DOING_CAPACITY})."

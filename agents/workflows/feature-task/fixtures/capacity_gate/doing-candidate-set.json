@@ -1,0 +1,995 @@
+{
+  "recordedAt": "2026-12-23T00:36:13Z",
+  "recorder": "scripts/record_capacity_gate_fixture.py",
+  "task": "0d017d05-31ba-4409-b7a7-d1b09633ec9d",
+  "source": {
+    "listRoute": "GET /tasks?status=doing&limit=10000",
+    "detailRoute": "GET /tasks/:id",
+    "baseUrl": "https://<redacted-host>/api/v1",
+    "status": "doing"
+  },
+  "claim": {
+    "delivered": [
+      "67811f82-f4e2-58c4-a325-d21503cbb7f5",
+      "f79cc9e2-c143-503f-8e28-abb222f77537",
+      "e00ac25e-6b22-5402-9300-bce2f676da62"
+    ],
+    "undelivered": [
+      "910fda22-324f-5e68-866d-cfba67a74a1d",
+      "3101e489-e78f-54f6-a4e0-00531df7cf3c"
+    ],
+    "implementers": [
+      "Person A",
+      "Person C",
+      "Person D"
+    ],
+    "rule": "delivered == a comment whose line starts with [implementer-prs] or [rowan-prs] and whose text names a parseable PR URL"
+  },
+  "listRows": [
+    {
+      "id": "67811f82-f4e2-58c4-a325-d21503cbb7f5",
+      "title": "<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "urgent",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person A",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "tags": [],
+      "dependencyBlocked": false,
+      "attentionOwners": [
+        "Person A"
+      ],
+      "workflowGates": [
+        {
+          "roleId": "qa_agent_gate",
+          "owner": "Person B",
+          "gate": "qa_agent",
+          "reason": null,
+          "state": "outstanding"
+        }
+      ]
+    },
+    {
+      "id": "910fda22-324f-5e68-866d-cfba67a74a1d",
+      "title": "<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person C",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "dependencyBlocked": false,
+      "attentionOwners": [],
+      "workflowGates": []
+    },
+    {
+      "id": "f79cc9e2-c143-503f-8e28-abb222f77537",
+      "title": "<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person A",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "dependencyBlocked": false,
+      "attentionOwners": [],
+      "workflowGates": []
+    },
+    {
+      "id": "3101e489-e78f-54f6-a4e0-00531df7cf3c",
+      "title": "<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person D",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "research",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "dependencyBlocked": false,
+      "attentionOwners": [],
+      "workflowGates": []
+    },
+    {
+      "id": "e00ac25e-6b22-5402-9300-bce2f676da62",
+      "title": "<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "medium",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person C",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "dependencyBlocked": false,
+      "attentionOwners": [],
+      "workflowGates": []
+    }
+  ],
+  "detailRows": [
+    {
+      "id": "67811f82-f4e2-58c4-a325-d21503cbb7f5",
+      "title": "<redacted-line>",
+      "description": "<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state] [implementer-prs] [rowan-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state] [implementer-prs] [rowan-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "urgent",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person A",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "specChecksum": "<redacted-line>",
+      "tags": [],
+      "comments": [
+        {
+          "id": "6faebdb5-3dd3-51db-a7a9-aa1fbae37c22",
+          "author": "Person A",
+          "text": "<redacted-line> [tech-design] <redacted-url>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "979dd0b0-2fb5-5a7e-add5-55575be9248f",
+          "author": "Person D",
+          "text": "<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "cc86dc53-f927-5518-9c9a-addcd493abe8",
+          "author": "Person A",
+          "text": "[implementer-prs] https://github.com/example-org/example-repo/pull/1001",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "4fe0e2cc-adf8-5a94-95ab-44e43de4e392",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "f394dae6-793b-527f-a11d-598900207feb",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "1b866f51-b380-5f02-9a53-783ed8c26589",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> <redacted-url>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "5975cca8-c63b-5577-95d8-ca43928acf8b",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "f630a1b5-f75a-59c2-9232-7810dd8ea9f5",
+          "author": "Person A",
+          "text": "<redacted-line> [delivery-merged]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "6af21004-9daf-59ac-8acc-417a8d6d5c69",
+          "author": "Person A",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "464b492b-4a80-532d-bef4-ad611bb03beb",
+          "author": "Person E",
+          "text": "<redacted-line> [qa-agent-blocked]\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "12659872-b190-57d5-96d8-a65321ec3b3b",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "ed788ba9-4663-5118-95ad-e920cc996a73",
+          "author": "Person B",
+          "text": "<redacted-line> [qa-agent-blocked]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [0]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "44b19fa1-4a63-51e6-86e2-9517578e985e",
+          "author": "Person B",
+          "text": "<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "8f947a06-d35b-5449-b7c6-d5c355d3423b",
+          "author": "Person A",
+          "text": "<redacted-line> [ac5-measurement]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "e151cc51-1ce1-5fb8-b853-188f47f0a4aa",
+          "author": "Person B",
+          "text": "<redacted-line> [qa-agent-blocked]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [0]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "aceb85f7-4de9-5e03-94bb-904cbf41834a",
+          "author": "Person B",
+          "text": "<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "981aa219-893d-5d9c-bf7c-59cb3f9613f7",
+          "author": "Person A",
+          "text": "<redacted-line> [ac5-measurement]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "approvals": [
+        {
+          "id": "5c1bef8a-0a5d-5a32-a018-1e843eabcbf3",
+          "type": "qa_agent",
+          "owner": "Person B",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "3bff1855-2c84-580d-a3f3-f691e01f4aff",
+          "type": "accepted",
+          "owner": "Person F",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "9f01688c-0ed8-5dd7-be58-48e2d1132517",
+          "type": "tech_design",
+          "owner": "Person D",
+          "state": "approved",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "workflowGates": [
+        {
+          "roleId": "qa_agent_gate",
+          "owner": "Person B",
+          "gate": "qa_agent",
+          "reason": null,
+          "state": "outstanding"
+        }
+      ],
+      "attentionOwners": [
+        "Person A"
+      ],
+      "topAttentionOwner": "Person A",
+      "attentionOwnerDetails": [
+        {
+          "id": "7caf5f7f-f728-5476-969e-fbb06fccfc0e",
+          "owner": "Person A",
+          "addedBy": "Person B",
+          "note": "<redacted-line>",
+          "position": 0,
+          "createdAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "dependsOn": [],
+      "dependsOnIds": [],
+      "dependencyBlocked": false
+    },
+    {
+      "id": "910fda22-324f-5e68-866d-cfba67a74a1d",
+      "title": "<redacted-line>",
+      "description": "<redacted-line> [tech-design-not-required]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person C",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "specChecksum": "<redacted-line>",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "comments": [
+        {
+          "id": "357e6964-ef18-56d9-bd0e-251c148020c8",
+          "author": "Person D",
+          "text": "<redacted-line> [tech-design-not-required]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [tech-design] [tech-design-not-required]\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "0a67c2e6-7f02-5a66-ab61-d7c594ec5f6f",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "2030972d-5a81-5720-9f16-99c1ccb83b43",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "1961cef1-daf9-57fb-a651-f5330df8629d",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> [implementer-prs]\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "e810ac03-b754-52f6-a492-2b3717917ebc",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "approvals": [
+        {
+          "id": "1bda0dc6-705b-5f89-bc78-af8138e2b153",
+          "type": "tech_design",
+          "owner": "Person D",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "f6a8423e-9b72-5b30-ba57-77411e77de5f",
+          "type": "qa_agent",
+          "owner": "Person B",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "b60f4e84-c124-5098-adb4-e1af06524765",
+          "type": "accepted",
+          "owner": "Person F",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "workflowGates": [],
+      "attentionOwners": [],
+      "topAttentionOwner": null,
+      "attentionOwnerDetails": [],
+      "dependsOn": [],
+      "dependsOnIds": [],
+      "dependencyBlocked": false
+    },
+    {
+      "id": "f79cc9e2-c143-503f-8e28-abb222f77537",
+      "title": "<redacted-line>",
+      "description": "<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [x]\n<redacted-line> [x]\n<redacted-line> [x]\n<redacted-line> [x]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person A",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "specChecksum": "<redacted-line>",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "comments": [
+        {
+          "id": "5d62b6c2-13d7-52f6-80fd-3568f0610229",
+          "author": "Person E",
+          "text": "<redacted-line> [code-task-tech-design-checklist]\n<redacted-line> [tech-design] [tech-design-not-required]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "6ab0d0c2-1a71-5408-bdb2-1590d3a455bd",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [tech-design] [tech-design-not-required]\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "8718cb01-3002-5eba-8743-0921c10ccd42",
+          "author": "Person A",
+          "text": "<redacted-line> [tech-design] <redacted-url>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "db60bb37-2095-574d-85a9-f8826dbf8af4",
+          "author": "Person D",
+          "text": "<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "3d2c5686-1c54-5a4a-b4de-7b81431e3c88",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "88fc7f3b-f70d-5ad7-8c8a-55769813cfed",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "c43eea38-2ba1-52ca-b80b-dfd6f9c0ca61",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> [implementer-prs]\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "be718bd2-ff5d-50af-8fa9-4166c12e5bb8",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "f4b322e9-3a42-54fb-b5e4-a906fdbb8a6d",
+          "author": "Person A",
+          "text": "[implementer-prs] https://github.com/example-org/example-repo/pull/1002",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "2c81ace3-c628-5626-9cf8-4d8466a6ec19",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> <redacted-url>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "68f6b5b2-b1d4-59b8-8690-67a76066db15",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "ada7fc27-d041-503e-8491-163d93b13af7",
+          "author": "Person E",
+          "text": "<redacted-line> [qa-agent-blocked]\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "4fe6109f-7014-5615-a165-026ec50a7200",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "97e64520-6ac7-5955-a9da-0426723e2556",
+          "author": "Person B",
+          "text": "<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "0a3625bf-a1ed-5c27-9444-0f838bb26f97",
+          "author": "Person B",
+          "text": "<redacted-line> [qa-agent-verified]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "a9250ee3-baac-5109-acd5-afec20f9a70b",
+          "author": "Person B",
+          "text": "<redacted-line> [qa-agent-verified]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "approvals": [
+        {
+          "id": "60802164-6e98-5b23-bd89-131ddddb8f69",
+          "type": "accepted",
+          "owner": "Person F",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "e5f13d1c-bc96-5ac7-9ed7-f056b7788cb7",
+          "type": "tech_design",
+          "owner": "Person D",
+          "state": "approved",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": "<redacted-line>\n<redacted-line>\n<redacted-line> [0]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "2460a34e-2bce-56b1-bbdb-a45f18edc157",
+          "type": "qa_agent",
+          "owner": "Person B",
+          "state": "approved",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": "<redacted-line>",
+          "verifiedPrNumber": 0,
+          "verifiedPrHeadSha": "<redacted-line>",
+          "verifiedAcSectionDigest": "<redacted-line>",
+          "qaGrantSource": "<redacted-line>",
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "workflowGates": [],
+      "attentionOwners": [],
+      "topAttentionOwner": null,
+      "attentionOwnerDetails": [],
+      "dependsOn": [],
+      "dependsOnIds": [],
+      "dependencyBlocked": false
+    },
+    {
+      "id": "3101e489-e78f-54f6-a4e0-00531df7cf3c",
+      "title": "<redacted-line>",
+      "description": "<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "high",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person D",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "research",
+      "specChecksum": null,
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "comments": [
+        {
+          "id": "1bcab64b-5b75-58a5-9af5-af11c3eb19bc",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "77aecd3e-7725-5c0f-a725-9bbf25fffa2c",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "80369512-588d-50d5-a3fd-a9e364dc4800",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back] [research-verdict]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "d43367ab-7ead-5802-a83e-74e33f9ab88c",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "8158994b-64af-54bf-9e7f-450078094c5f",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "3a30c48c-f747-5855-b28d-6e0394e832e3",
+          "author": "Person D",
+          "text": "<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "a7aa1acb-8f98-59d6-8eea-7abf42bcf54b",
+          "author": "Person D",
+          "text": "<redacted-line> [research-verdict]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [research-link-back]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "approvals": [],
+      "workflowGates": [],
+      "attentionOwners": [],
+      "topAttentionOwner": null,
+      "attentionOwnerDetails": [],
+      "dependsOn": [],
+      "dependsOnIds": [],
+      "dependencyBlocked": false
+    },
+    {
+      "id": "e00ac25e-6b22-5402-9300-bce2f676da62",
+      "title": "<redacted-line>",
+      "description": "<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+      "status": "doing",
+      "statusChangedAt": "2026-01-01T00:00:00.000Z",
+      "priority": "medium",
+      "dueAt": null,
+      "completedAt": null,
+      "assignee": "Person C",
+      "archivedAt": null,
+      "blocked": false,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "taskType": "code",
+      "specChecksum": "<redacted-line>",
+      "tags": [
+        "<redacted-tags>",
+        "<redacted-tags>",
+        "<redacted-tags>"
+      ],
+      "comments": [
+        {
+          "id": "63138d0e-b638-5366-bb32-004e0251d745",
+          "author": "Person E",
+          "text": "<redacted-line> [code-task-tech-design-checklist]\n<redacted-line> [tech-design] [tech-design-not-required]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "5ae64ef2-ecc7-558c-8a6d-c7439f301c74",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [tech-design] [tech-design-not-required]\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "30d1f3dd-4741-5c0b-84d7-f034cce06137",
+          "author": "Person C",
+          "text": "<redacted-line> [tech-design-not-required]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "c1cc280b-c057-50dc-82a0-cfc07284c955",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "7f9bcea3-d50e-5b4d-86a0-909900391cd7",
+          "author": "Person E",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "f6f94701-ec76-5f70-821a-5bc14475a3b5",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> [implementer-prs]",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "baad5c98-143f-588a-a7e4-b41e37887cae",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "b5a717b3-49a4-5743-83c8-68cf97c96117",
+          "author": "Person C",
+          "text": "<redacted-line> [lox-completion-evidence]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "61c49c9b-ccb2-55b7-831b-8c00e5e46086",
+          "author": "Person C",
+          "text": "<redacted-line> [lox-completion-evidence]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "8937c2fc-ea3d-59a9-a6db-71bdb4f6965a",
+          "author": "Person C",
+          "text": "<redacted-line> [lox-correction]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> [implementer-prs]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "11d42ab6-7ee5-5a89-a286-6d7cd484dc0b",
+          "author": "Person C",
+          "text": "[implementer-prs] https://github.com/example-org/example-repo/pull/1003\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "8d4c0920-9395-5663-bc5f-e348c889309a",
+          "author": "Person E",
+          "text": "<redacted-line> [qa-agent-blocked]\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "37d529cc-fb0e-5fc7-90e2-d3a16a656b4e",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "35e7e9dd-cc30-582c-93df-65dc3b21ad83",
+          "author": "Person E",
+          "text": "<redacted-line> [feature-task-progress-checklist]\n<redacted-line> <redacted-url>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "6709b51b-205b-5b09-9692-244f0da8c39c",
+          "author": "Person E",
+          "text": "<redacted-line> [lobster-state]\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "e0951d03-e9ad-5e00-8d7d-858515ec19b2",
+          "author": "Person B",
+          "text": "<redacted-line>\n<redacted-line>\n<redacted-line> <redacted-url>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>\n<redacted-line>",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "approvals": [
+        {
+          "id": "7b8cbb34-3f8a-5690-9dfc-d058415d6019",
+          "type": "tech_design",
+          "owner": "Person D",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "d34fb98b-d755-5fe0-929b-4bfe52d54933",
+          "type": "qa_agent",
+          "owner": "Person B",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "c8914198-d58d-509a-950b-6e000ea9185f",
+          "type": "accepted",
+          "owner": "Person F",
+          "state": "pending",
+          "approvedAt": "2026-01-01T00:00:00.000Z",
+          "revokedAt": null,
+          "note": null,
+          "verifiedPrNumber": null,
+          "verifiedPrHeadSha": null,
+          "verifiedAcSectionDigest": null,
+          "qaGrantSource": null,
+          "overrideRequestId": null,
+          "overrideRequestedBy": null,
+          "overrideRequestedAt": null,
+          "overrideReason": null,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "workflowGates": [],
+      "attentionOwners": [],
+      "topAttentionOwner": null,
+      "attentionOwnerDetails": [],
+      "dependsOn": [],
+      "dependsOnIds": [],
+      "dependencyBlocked": false
+    }
+  ]
+}
