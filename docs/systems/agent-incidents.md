@@ -1,7 +1,7 @@
 ---
 title: Agent Incidents
 type: System reference
-last_updated: 2026-11-05
+last_updated: 2026-12-23
 owner: Rowan
 repos: Stoffer-Industries/sindustries
 related_pr: 214
@@ -11,7 +11,7 @@ shipped_date: 2026-07-11
 # Agent Incidents
 
 **Type:** System reference (keep updated as the unified schema evolves)
-**Last updated:** 2026-11-05
+**Last updated:** 2026-12-23
 **Owner:** Rowan
 **Repos:** `Stoffer-Industries/sindustries` (parser, schema, migration script)
 **Related PR:** https://github.com/Stoffer-Industries/sindustries/pull/214 — task 75ec1c8c
@@ -49,7 +49,7 @@ The unified entry shape (top-level `incidents` map, slug keys → entry dict):
 | Field | Type | Required | Default on read | Description |
 |---|---|---|---|---|
 | `owner` | `"lox"` \| `"quinn"` | yes | (filename-derived) | Which agent owns this entry. |
-| `status` | `"watching"` \| `"escalated"` \| `"resolved"` \| `"false_positive"` \| `"archived"` | yes | `"watching"` | Current state. `archived` retains history without claiming the underlying condition was fixed. Legacy Lox `"repair_attempted"` → `"watching"`; legacy `"blocked"` → `"escalated"`. |
+| `status` | `"watching"` \| `"escalated"` \| `"resolved"` \| `"false_positive"` \| `"archived"` \| `"decided"` | yes | `"watching"` | Current state. `archived` retains history without claiming the underlying condition was fixed. `decided` = the finding is TRUE and an operator has consciously decided not to act, so it is terminal and is never re-measured or re-armed. Legacy Lox `"repair_attempted"` → `"watching"`; legacy `"blocked"` → `"escalated"`. |
 | `scope` | `"system"` \| `"task"` | no | legacy entries are treated as `system` | Task-scoped records are retained only for historical migration/audit and are excluded from the incident queue. New task workflow findings use the Tasks API instead. |
 | `severity` | `"low"` \| `"medium"` \| `"high"` \| `"critical"` | no | `"medium"` | `high` and `critical` are auto-surfaced to Tom. |
 | `firstSeen` | ISO-8601 UTC | no | `now()` | When first observed. |
@@ -84,8 +84,8 @@ The top-level object **must** have an `incidents` key (object). An optional `_me
 - `read_state_file(path: Path, owner: str | None = None) -> StateFileRead` — read one file **exactly once** and return both its records and the reason it could not be read (`ok` / `missing` / `failed`). The records and the failure reason come from the same read, so they cannot disagree. A file is `failed` when it exists but cannot be read (iCloud dataless placeholder → `OSError [Errno 11] Resource deadlock avoided`), cannot be decoded (malformed JSON, invalid UTF-8), is valid JSON in the wrong shape (not an object, or an object with no `incidents`/`ops` object — per the schema the top level must be an object with an `incidents` object), or holds a **malformed entry** inside the incidents container (a value under `incidents` that is not an incident object — per the schema every value there must be one). A malformed entry is not skippable: silently dropping it would discard the record that may be the critical one and still report a verified zero — but the valid siblings parsed from the same file are **retained** on that failed read, so one bad record cannot hide the actionable incidents next to it. A **missing** file is genuinely empty, not a failure — *provided its registry directory exists*. When the registry directory itself is absent (an unmounted iCloud-backed `brain` symlink, or a wrong `--workspace`), the file's absence proves nothing, so the read is reported as `failed` with `registry directory not found: …`.
 - `read_registry(workspace: Path | None = None) -> RegistryRead` — read both state files exactly once and return every record plus every read failure. This is the single source of truth for the operator queue: reading each file twice (once for the failure check, once for the records) opens a window where iCloud materialises the file between the two reads and the counts disagree with the queue's own failure list.
 - `state_file_read_failures(workspace: Path | None = None) -> list[dict]` — return the state files that exist but could not be read or parsed. A file that could not be read is not a file with no incidents: `parse_file` returns `[]` for both, so without this signal a read failure renders as a clean zero. `brain/` is an iCloud-backed symlink and a state file that is only read (never written) can be evicted to a dataless placeholder that fails with `OSError [Errno 11] Resource deadlock avoided`.
-- `active_incidents(incidents: list[dict]) -> list[dict]` — exclude resolved, false-positive, and archived records.
-- `reportable_incidents(incidents: list[dict]) -> list[dict]` — retain fresh system records only; the default freshness window is 72 hours.
+- `active_incidents(incidents: list[dict]) -> list[dict]` — exclude resolved, false-positive, archived, and decided records.
+- `reportable_incidents(incidents: list[dict]) -> list[dict]` — retain fresh system records only; the default freshness window is 72 hours. A `decided` record never reaches this point: `active_incidents()` excludes it first, so it is neither reportable nor surfacing.
 - `agents.lib.incident_queue.build_queue(...)` / `render_text(...)` — the operator-queue roll-up used by heartbeat: splits the reportable set into actionable (`needs_tom()`) vs monitored, orders actionable by severity then age, and renders the exact heartbeat summary lines. CLI: `python3 -m agents.lib.incident_queue [--json] [--verbose]`. The queue carries `verified` and `readFailures`: when a state file could not be read or parsed, the summary is rendered as `UNVERIFIED` with the offending path instead of a clean zero, and the CLI exits `3`. Materialise the file and re-run (`brctl download <path>` on macOS/iCloud) before trusting the counts. **UNVERIFIED is an addition to the summary, not a replacement for it** — the counts, any `N incident(s) require Tom action.` line, and the relevant `Top Tom unblock:` or `Top agent unblock:` line for the records that *did* load are still rendered, because a partially-readable registry must never hide the top unblock behind a banner. Every agent definition that runs this CLI must document the exit-`3` path (`agents/definitions/quinn/HEARTBEAT.md`, `agents/definitions/lox/HEARTBEAT.md`). A `read_failures` list supplied by the caller is **always merged into** the result (de-duplicated on path + error), never discarded — a caller that already knows a file could not be read must not be able to produce a verified clean zero by omitting `incidents`. High/critical entries with `needsTom: false` remain agent-owned actionable work and must not be described as requiring Tom action.
 - `needs_tom(incidents: list[dict]) -> list[dict]` — filter reportable entries where `needsTom is True` or `severity in {"high", "critical"}`.
 - `validate_with_schema(state, schema_path: Path | None = None) -> None` — validate a state dict against the JSON Schema. Raises `jsonschema.ValidationError`. The `jsonschema` package is imported lazily so the hot `parse_file()` path does not need it installed.
@@ -166,6 +166,8 @@ Use `recurrenceCount` only when a previously resolved incident reappears.
 
 **Marking an incident resolved:** set `status: "resolved"` and `resolvedAt: <now>`. Do not delete the entry — keep it for `recurrenceCount` trending. If the same failure reappears, increment `recurrenceCount` rather than creating a new entry. For an entry carrying `impactTaskIds`, the resolution gate is the root cause being fixed, not every impacted task reaching a terminal state — see "Resolution semantics" above. Preserve `impactTaskIds` on resolution as impact evidence.
 
+**Marking an incident decided:** set `status: "decided"` and record the decision in the open `details` object (who decided, when, and why). `decided` means the finding is **true** and an operator has consciously decided **not to act** — it is not a claim that the condition was fixed (`resolved`), not a claim that it was untrue (`false_positive`), and not a retirement (`archived`). A decided entry is terminal: the heartbeat never re-arms, re-measures, or re-schedules it, so it drops out of the incident queue and stays out. Use it only when the finding is real and the decision not to act is deliberate — if the condition is fixed use `resolved`, if it was not real use `false_positive`, and if the record is only noise use `archived`.
+
 **Archiving historical noise:** set `status: "archived"`, preserve the
 original record, and record `archiveReason`/`archivedAt`. Archiving is for
 task-derived or stale records that should not remain in the operational queue;
@@ -196,6 +198,8 @@ The HEARTBEAT.md files (`agents/definitions/quinn/HEARTBEAT.md`, `agents/definit
 
 ## Related specs, tasks, and PRs
 
+- **Task:** 79b67168 — Give the incident schema a decided terminal state so consciously-accepted findings stop being re-measured forever
+- **Tech design:** `docs/specs/incident-decided-terminal-state-tech-design.md`
 - **Task:** 75ec1c8c — Unify agent incident schema across Quinn and Lox
 - **Tech design:** `docs/specs/unify-agent-incident-schema-tech-design.md`
 - **Idea doc:** `brain/ideas/unified-agent-incident-schema.md`
