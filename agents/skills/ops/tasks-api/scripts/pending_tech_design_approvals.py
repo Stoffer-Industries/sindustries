@@ -148,42 +148,37 @@ def tech_design_approved(task: dict) -> bool:
     )
 
 
-def list_tasks(base_url: str, statuses: list[str]) -> list[dict]:
-    """Fetch all non-archived tasks, paginated via the API's nextCursor.
+def read_tasks(base_url: str, statuses: list[str]):
+    """Read the whole in-flight population and report what was read.
 
     The list endpoint returns `{ data: [...], page: { nextCursor, hasNextPage } }`.
     `includeArchived=false` excludes archived tasks. Multi-status filtering
-    isn't supported server-side, so we filter client-side.
+    isn't supported server-side, so it is filtered client-side.
+
+    The read goes through the client's shared paginator, which follows the
+    cursor to exhaustion and de-duplicates by task id at the paginator
+    boundary. The result carries rows read / distinct tasks / pages /
+    exhausted, so the census below can be reconciled by the next reader.
     """
-    status_filter = set(statuses) if statuses else None
-    out: list[dict] = []
-    cursor: str | None = None
-    while True:
-        params: dict[str, str] = {
-            "includeArchived": "false",
-            "limit": str(DEFAULT_PAGE_SIZE),
-        }
-        if cursor:
-            params["cursor"] = cursor
-        path = tasks_api_client.normalized_list_path(params)
-        # The shared client's conditional transport: an unchanged page is a
-        # 304 answered from the durable per-agent cache, not a second
-        # collection query (task a610bbf9).
+    def fetch(query: dict) -> dict:
+        path = tasks_api_client.normalized_list_path(query)
         _status, response, _from_cache = tasks_api_client.conditional_get_json(
             base_url, path, auth_headers()
         )
-        page = response.get("data") or []
-        out.extend(page)
-        page_meta = response.get("page") or {}
-        if not page_meta.get("hasNextPage"):
-            break
-        cursor = page_meta.get("nextCursor")
-        if not cursor:
-            break
+        return response or {}
 
-    if status_filter is not None:
-        out = [t for t in out if (t.get("status") or "") in status_filter]
-    return out
+    return tasks_api_client.list_tasks_complete(
+        base_url,
+        limit=DEFAULT_PAGE_SIZE,
+        include_archived=False,
+        statuses=statuses or None,
+        fetch_page=fetch,
+    )
+
+
+def list_tasks(base_url: str, statuses: list[str]) -> list[dict]:
+    """Backwards-compatible list view over the completeness-aware read."""
+    return read_tasks(base_url, statuses).rows
 
 
 def fetch_task_detail(base_url: str, task_id: str) -> dict:
@@ -258,7 +253,8 @@ def main() -> int:
     base = (args.base_url or get_base_url()).rstrip("/")
     statuses = args.status or list(ACTIVE_STATUSES)
 
-    candidates = [t for t in list_tasks(base, statuses) if needs_tech_design_review(t)]
+    read = read_tasks(base, statuses)
+    candidates = [t for t in read.rows if needs_tech_design_review(t)]
     tasks = [fetch_task_for_approvals(base, t["id"]) for t in candidates]
     pending = []
     for task in tasks:
@@ -277,16 +273,36 @@ def main() -> int:
             }
         )
 
+    census = read.census()
+    census["candidates"] = len(candidates)
+
     if args.json:
-        json.dump({"pendingApprovals": pending, "count": len(pending)}, sys.stdout, indent=2)
+        json.dump(
+            {
+                "pendingApprovals": pending,
+                "count": len(pending),
+                "census": census,
+            },
+            sys.stdout,
+            indent=2,
+        )
         sys.stdout.write("\n")
         return 0
 
+    census_line = (
+        f"checked {len(tasks)} task(s) — rows read {read.rows_read} / "
+        f"distinct tasks {read.distinct_tasks} / pages {read.pages_read} / "
+        f"exhausted {str(read.exhausted).lower()} / bounded {str(read.bounded).lower()}"
+        f" (filter: {read.filter})"
+    )
+
     if not pending:
         print(f"No feature/code tasks pending tech-design approval ({len(tasks)} checked).")
+        print(census_line)
         return 0
 
     print(f"{len(pending)} feature/code task(s) pending tech-design approval:")
+    print(census_line)
     for item in pending:
         print(f"  - [{item['status']:11s}] {item['id'][:8]}  {item['title'][:60]}")
         print(f"      design: {item['techDesignUrl']}")

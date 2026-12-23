@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import types
 import unittest
 import urllib.request
 from unittest.mock import MagicMock, patch
@@ -17,6 +18,30 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 
 import pending_tech_design_approvals as p  # noqa: E402
+
+
+def _fake_read(rows=None):
+    """A completeness result with no rows, for tests that only care about
+    WHICH statuses the CLI asks for."""
+    census = {
+        "rowsRead": 0,
+        "distinctTasks": 0,
+        "pagesRead": 1,
+        "exhausted": True,
+        "bounded": False,
+        "filter": "limit=100",
+        "truncated": False,
+    }
+    return types.SimpleNamespace(
+        rows=rows or [],
+        rows_read=0,
+        distinct_tasks=0,
+        pages_read=1,
+        exhausted=True,
+        bounded=False,
+        filter="limit=100",
+        census=lambda: dict(census),
+    )
 
 
 class ApiRequestProxyTest(unittest.TestCase):
@@ -189,22 +214,22 @@ class ActiveStatusDefaultTest(unittest.TestCase):
     def test_no_status_flag_scopes_to_active_statuses(self):
         with patch.object(p, "get_base_url", return_value="http://tasks.test/api/v1"), \
              patch.object(sys, "argv", ["pending_tech_design_approvals.py", "--json"]), \
-             patch.object(p, "list_tasks", return_value=[]) as list_tasks, \
+             patch.object(p, "read_tasks", return_value=_fake_read()) as read_tasks, \
              patch.object(p, "fetch_task_detail", return_value={}):
             with patch.object(sys, "stdout"):
                 p.main()
 
-        list_tasks.assert_called_once_with("http://tasks.test/api/v1", list(p.ACTIVE_STATUSES))
+        read_tasks.assert_called_once_with("http://tasks.test/api/v1", list(p.ACTIVE_STATUSES))
 
     def test_explicit_status_flag_still_overrides(self):
         with patch.object(p, "get_base_url", return_value="http://tasks.test/api/v1"), \
              patch.object(sys, "argv", ["pending_tech_design_approvals.py", "--status", "done", "--json"]), \
-             patch.object(p, "list_tasks", return_value=[]) as list_tasks, \
+             patch.object(p, "read_tasks", return_value=_fake_read()) as read_tasks, \
              patch.object(p, "fetch_task_detail", return_value={}):
             with patch.object(sys, "stdout"):
                 p.main()
 
-        list_tasks.assert_called_once_with("http://tasks.test/api/v1", ["done"])
+        read_tasks.assert_called_once_with("http://tasks.test/api/v1", ["done"])
 
 
 if __name__ == "__main__":

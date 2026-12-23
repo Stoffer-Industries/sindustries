@@ -823,6 +823,159 @@ def list_tasks(
     return data if isinstance(data, list) else []
 
 
+class TaskReadResult:
+    """What a filtered read actually did, so a census can be reconciled.
+
+    ``rows_read`` is every row the server handed back (the "573" number),
+    ``distinct_tasks`` is the number of unique task ids in that population
+    (the "365" number). They differ when the server re-emits a band of rows
+    across pages, which is what the gate-narrowing cursor does today.
+
+    A plain class, not a dataclass: this module is also loaded by path
+    (importlib) by the tech-design scanner and its tests, and the dataclass
+    decorator needs the module registered in `sys.modules` to resolve string
+    annotations.
+    """
+
+    def __init__(
+        self,
+        rows: list,
+        rows_read: int = 0,
+        distinct_tasks: int = 0,
+        pages_read: int = 0,
+        exhausted: bool = False,
+        bounded: bool = False,
+        filter: str = "",
+        truncated: bool = False,
+    ):
+        self.rows = rows
+        self.rows_read = rows_read
+        self.distinct_tasks = distinct_tasks
+        self.pages_read = pages_read
+        self.exhausted = exhausted
+        self.bounded = bounded
+        self.filter = filter
+        self.truncated = truncated
+
+    def census(self) -> dict:
+        return {
+            "rowsRead": self.rows_read,
+            "distinctTasks": self.distinct_tasks,
+            "pagesRead": self.pages_read,
+            "exhausted": self.exhausted,
+            "bounded": self.bounded,
+            "filter": self.filter,
+            "truncated": self.truncated,
+        }
+
+
+# A client-side page budget. Hitting it makes the read PARTIAL and the
+# result says so; a partial read is never returned as a complete one.
+MAX_TASK_READ_PAGES = 50
+
+
+def list_tasks_complete(
+    base_url: str | None = None,
+    *,
+    limit: int = 100,
+    include_archived: bool | None = None,
+    statuses: list[str] | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
+    fetch_page=None,
+    headers: dict | None = None,
+    **params,
+) -> TaskReadResult:
+    """Read the WHOLE population, or say loudly that it is partial.
+
+    Follows ``page.nextCursor`` until the server says ``hasNextPage`` is
+    false, de-duplicates by task id at the paginator boundary, and reports
+    rows read / distinct tasks / pages / exhausted / bounded / filter.
+
+    A short page is NEVER a stop condition: the gate-narrowing route returns
+    short pages that still have more to read (the server's batch bound).
+
+    ``fetch_page(query) -> body`` is the transport seam. It defaults to this
+    module's conditional read (the same one the scanner uses), so there is
+    ONE paginator and ONE transport, not two.
+    """
+    base = (base_url or get_base_url()).rstrip("/")
+
+    def default_fetch(query: dict) -> dict:
+        path = normalized_list_path(query)
+        _status, body, _from_cache = conditional_get_json(base, path, headers)
+        return body or {}
+
+    fetch = fetch_page or default_fetch
+
+    rows_read = 0
+    pages_read = 0
+    cursor: str | None = None
+    exhausted = False
+    bounded = False
+    seen: dict = {}
+
+    while True:
+        query = {"limit": str(limit)}
+        if include_archived is not None:
+            query["includeArchived"] = "true" if include_archived else "false"
+        if cursor:
+            query["cursor"] = cursor
+        query.update(params)
+        body = fetch(query) or {}
+        rows = body.get("data") if isinstance(body, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        meta = body.get("page") if isinstance(body, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+
+        pages_read += 1
+        rows_read += len(rows)
+        for row in rows:
+            task_id = row.get("id")
+            if task_id is None:
+                continue
+            seen.setdefault(task_id, row)
+
+        has_next = bool(meta.get("hasNextPage"))
+        next_cursor = meta.get("nextCursor")
+        if not has_next:
+            exhausted = True
+            break
+        if not next_cursor:
+            # The server says there is more but gave no cursor to get it.
+            # The read is PARTIAL and must say so.
+            bounded = True
+            break
+        if pages_read >= max_pages:
+            bounded = True
+            break
+        cursor = next_cursor
+
+    population = list(seen.values())
+    rows_out = population
+    if statuses:
+        allowed = set(statuses)
+        rows_out = [t for t in population if (t.get("status") or "") in allowed]
+
+    filter_parts = [f"limit={limit}"]
+    if include_archived is not None:
+        filter_parts.append(f"includeArchived={'true' if include_archived else 'false'}")
+    for key, value in params.items():
+        filter_parts.append(f"{key}={value}")
+    if statuses:
+        filter_parts.append("status=" + ",".join(statuses))
+
+    return TaskReadResult(
+        rows=rows_out,
+        rows_read=rows_read,
+        distinct_tasks=len(population),
+        pages_read=pages_read,
+        exhausted=exhausted,
+        bounded=bounded,
+        filter="&".join(filter_parts),
+        truncated=rows_read != len(population),
+    )
+
+
 def remove_self_from_attention_owners(
     task_id: str, name: str, *, base_url: str | None = None, token: str | None = None
 ) -> dict:
