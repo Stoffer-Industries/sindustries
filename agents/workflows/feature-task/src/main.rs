@@ -603,7 +603,8 @@ pub(crate) use crate::brain_spec_reconcile::reconcile_brain_spec_approvals;
 //
 // `write_state`, `list_all_active_tasks`, `task_implementer`,
 // `IMPLEMENTER_DOING_CAPACITY`, `is_delivered`,
-// `implementer_doing_capacity_failures`, `comment_text`,
+// `implementer_doing_capacity_failures`, `implementer_doing_capacity_count`,
+// `comment_text`,
 // `parse_lobster_state`, `workflow_for_task`, `status_rank`, `is_past`,
 // `spec_failures`, `missing_spec_checksum_failures`, and `spec_is_approved`
 // moved to `lobster_state.rs` in PR-I (W37 A3 main.rs carve).
