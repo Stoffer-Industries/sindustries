@@ -64,7 +64,7 @@ use serde_json::{json, Value};
 use crate::task_approvals;
 use crate::{
     api_client, brain_spec_lifecycle, brain_spec_reconcile, lobster_state, product_spec_parsing,
-    ActiveWorkflowHandoff, Envelope, StageArgs, Task,
+    ActiveWorkflowHandoff, Envelope, LobsterState, StageArgs, Task,
 };
 
 /// `open -> ready` stage handler for feature tasks.
@@ -350,6 +350,38 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
     )
 }
 
+/// Whether the implementer-doing-capacity gate applies to the current task.
+///
+/// The gate governs STARTING implementation work (task `e3a3f373` D1): it
+/// exists to stop an implementer from opening a third concurrent
+/// implementation. A task whose implementation work has already landed — a
+/// delivery-marker line naming a PR — is not starting new work, so the
+/// gate's question does not apply to it.
+///
+/// "Delivered" is decided by the crate's EXISTING marker rule
+/// ([`lobster_state::is_delivered`]): one source of truth, no new GitHub
+/// dependency in the gate. Merged-ness stays with `code-task-verify-delivery`,
+/// the stage that already owns it — if the marker names an unmerged PR,
+/// verify-delivery blocks the task with an accurate fingerprint instead of
+/// the wrong capacity string (task `e3a3f373` D3).
+pub(crate) fn capacity_gate_applies(task: &Task) -> bool {
+    !lobster_state::is_delivered(task)
+}
+
+/// Retire a stale `failureFingerprint` from a [`LobsterState`].
+///
+/// Returns `true` when a fingerprint was present and has been cleared.
+///
+/// `transition_or_block` clears the fingerprint only when it actually
+/// transitions, so the "no transition needed" path used to leave a stale
+/// blocker standing: the latest `[lobster-state]` comment kept advertising a
+/// failure the stage had already decided does not apply, and the Tasks API's
+/// `delivery_evidence_blocks_qa` read that fingerprint and suppressed the
+/// `qa_agent` row (task `e3a3f373` AC3).
+pub(crate) fn retire_stale_fingerprint(state: &mut LobsterState) -> bool {
+    state.failure_fingerprint.take().is_some()
+}
+
 /// `ready -> doing` stage handler for `taskType: code` tasks.
 ///
 /// Pipeline (in order):
@@ -357,7 +389,8 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
 ///   2. Pin `LobsterState.workflow` to `code-task-workflow`.
 ///   3. Manual-block guard.
 ///   4. Implementer-required gate.
-///   5. Implementer-doing-capacity gate.
+///   5. Implementer-doing-capacity gate — skipped when the current task's
+///      implementation has already been delivered (task `e3a3f373` D1).
 ///   6. Transition to `doing` when satisfied.
 pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
     let mut env = api_client::read_envelope()?;
@@ -377,6 +410,33 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         env.already_past = true;
         env.criteria_met = true;
         env.action_taken = "already_past_ready".to_string();
+        // M2 (AC3, task `e3a3f373`): the "no transition needed" path must
+        // still retire a stale failure fingerprint. `transition_or_block`
+        // clears it only when it actually transitions, so a task that is
+        // already past `ready` keeps advertising a blocker the stage has
+        // just decided does not apply — and the Tasks API's
+        // `delivery_evidence_blocks_qa` reads that fingerprint off the
+        // latest `[lobster-state]` comment and suppresses the `qa_agent`
+        // row. Write only when a fingerprint is actually being retired, so
+        // the steady state stays silent.
+        if retire_stale_fingerprint(&mut env.lobster_state) && !args.dry_run {
+            if let Err(err) = lobster_state::write_state(
+                &args.base_url,
+                &env.task.id,
+                &env.lobster_state,
+                Some(
+                    "Retired a stale failure fingerprint: this stage concluded that no transition was needed.",
+                ),
+            ) {
+                if let Some(message) = api_client::spec_checksum_mismatch_message(&err) {
+                    env.criteria_met = false;
+                    env.action_taken = "code_task_ready_checks_blocked_spec_drift".to_string();
+                    env.failures = vec![message];
+                    return Ok(env);
+                }
+                return Err(err);
+            }
+        }
         return Ok(env);
     }
     let mut failures = Vec::new();
@@ -387,25 +447,35 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         failures
             .push("Task must have an assignee/implementer before moving to `doing`.".to_string());
     }
-    if let (Some(implementer), Ok(tasks)) = (
-        implementer.as_deref(),
-        lobster_state::list_all_active_tasks(&args.base_url),
-    ) {
-        let current_id = &env.task.id;
-        let (counted, warnings) = lobster_state::resolve_delivery_state(
-            |task_id| api_client::api_get_task(&args.base_url, task_id),
-            &tasks,
-            implementer,
-            current_id,
-        );
-        for warning in warnings {
-            eprintln!("warning: {warning}");
+    // M1 (AC1 + AC2, task `e3a3f373`): the capacity gate is a START-work
+    // gate. A task whose implementation work has already landed — a
+    // delivery marker naming a PR — is not starting new implementation
+    // work, so the gate's question does not apply to it. Evaluating it
+    // anyway strands the task behind a gate that guards a transition it no
+    // longer needs: `code-task-verify-delivery` is gated on this stage's
+    // `criteriaMet`, so a delivered task can never be verified or closed
+    // while the gate fails. The counted set for OTHER tasks is untouched.
+    if capacity_gate_applies(&env.task) {
+        if let (Some(implementer), Ok(tasks)) = (
+            implementer.as_deref(),
+            lobster_state::list_all_active_tasks(&args.base_url),
+        ) {
+            let current_id = &env.task.id;
+            let (counted, warnings) = lobster_state::resolve_delivery_state(
+                |task_id| api_client::api_get_task(&args.base_url, task_id),
+                &tasks,
+                implementer,
+                current_id,
+            );
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+            failures.extend(lobster_state::implementer_doing_capacity_failures(
+                &counted,
+                current_id,
+                implementer,
+            ));
         }
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
-            &counted,
-            current_id,
-            implementer,
-        ));
     }
     transition_or_block(
         &args,
@@ -1198,6 +1268,57 @@ mod tests {
             status: status.to_string(),
             ..Default::default()
         }
+    }
+
+    // ---- capacity gate on an already-delivered task (task e3a3f373) ----
+
+    fn task_with_delivery_marker() -> Task {
+        Task {
+            comments: vec![crate::TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303"
+                        .to_string(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delivered_task_is_not_blocked_by_capacity_gate() {
+        // AC1: the capacity gate is a start-work gate. A task whose
+        // implementation already landed is not starting new work, so the
+        // gate must not apply to it.
+        assert!(!capacity_gate_applies(&task_with_delivery_marker()));
+        // An undelivered task keeps the gate.
+        assert!(capacity_gate_applies(&Task::default()));
+        // A marker with no PR URL is an intent, not a delivery.
+        let marker_only = Task {
+            comments: vec![crate::TaskComment {
+                text: Some("[implementer-prs] implementation started".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(capacity_gate_applies(&marker_only));
+    }
+
+    #[test]
+    fn stale_fingerprint_is_retired_when_no_transition_is_needed() {
+        // AC3: the no-transition path must clear the fingerprint so the
+        // latest `[lobster-state]` no longer suppresses the `qa_agent` row.
+        let mut state = LobsterState {
+            failure_fingerprint: Some(
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string(),
+            ),
+            ..LobsterState::default()
+        };
+        assert!(retire_stale_fingerprint(&mut state));
+        assert!(state.failure_fingerprint.is_none());
+        // Nothing to retire -> no state write is due (the steady state stays
+        // silent).
+        assert!(!retire_stale_fingerprint(&mut state));
     }
 
     #[test]
