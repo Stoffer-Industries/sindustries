@@ -4,7 +4,7 @@ type: System reference
 last_updated: 2026-12-23
 owner: Rowan
 repos: Stoffer-Industries/sindustries
-related_pr: 214
+related_pr: 1304
 shipped_date: 2026-07-11
 ---
 
