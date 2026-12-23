@@ -735,5 +735,63 @@ class WorkspaceFileTests(unittest.TestCase):
             self.assertEqual(queue["actionable"][0]["escalatedAt"], "2026-10-19T11:19:10+00:00")
 
 
+class DecidedStateQueueTests(unittest.TestCase):
+    """A decided entry is counted nowhere in the published queue.
+
+    Task 79b67168 / AC3. The queue selects through `reportable_incidents()`
+    -> `active_incidents()`, so a decided entry must be excluded before the
+    actionable/monitored split and the published counts must stay internally
+    consistent.
+    """
+
+    def test_decided_record_is_counted_nowhere(self):
+        records = [
+            _incident("decided-entry", status="decided", severity="critical", needsTom=True),
+        ]
+        queue = iq.build_queue(records, now=NOW)
+        counts = queue["counts"]
+        self.assertEqual(counts["reportable"], 0)
+        self.assertEqual(counts["actionable"], 0)
+        self.assertEqual(counts["monitored"], 0)
+        self.assertEqual(queue["actionable"], [])
+        self.assertEqual(queue["monitored"], [])
+
+    def test_counts_stay_consistent(self):
+        records = [
+            _incident("decided-entry", status="decided"),
+            _incident("watch-entry", status="watching"),
+            _incident("tom-entry", status="escalated", severity="critical", needsTom=True),
+        ]
+        queue = iq.build_queue(records, now=NOW)
+        counts = queue["counts"]
+        self.assertEqual(counts["reportable"], 2)
+        self.assertEqual(counts["actionable"] + counts["monitored"], counts["reportable"])
+
+    def test_queue_cli_renders_a_decided_registry_as_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            state_dir = workspace / "brain" / "state"
+            state_dir.mkdir(parents=True)
+            (state_dir / "quinn-ops-state.json").write_text(json.dumps({"incidents": {
+                "decided-entry": {
+                    "owner": "quinn",
+                    "status": "decided",
+                    "severity": "critical",
+                    "needsTom": True,
+                    "lastCheckedAt": NOW.isoformat(),
+                },
+            }}))
+            (state_dir / "lox-incident-state.json").write_text(json.dumps({"incidents": {}}))
+            code = iq.main(["--workspace", str(workspace)])
+            queue = iq.build_queue(
+                [{"owner": "quinn", "status": "decided", "severity": "critical",
+                  "needsTom": True, "lastCheckedAt": NOW.isoformat()}],
+                now=NOW,
+            )
+        self.assertEqual(code, 0)
+        # A registry whose only entry is decided is a clean zero: the queue
+        # renders the no-findings line and the CLI exits 0, not 3.
+        self.assertEqual(iq.render_text(queue), "No active incident findings.")
+
 if __name__ == "__main__":
     unittest.main()

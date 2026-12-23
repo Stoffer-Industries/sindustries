@@ -27,12 +27,18 @@
 //!   advanced.
 //! - `list_all_active_tasks` — fetch every task across the four pre-`done`
 //!   statuses for the capacity gate.
-//! - `task_implementer` / `is_actionable_for` — derive the
-//!   `assignee` + `attention_owners[0]` pair that the capacity filter
-//!   keys on.
+//! - `task_implementer` — derive the `assignee` the capacity filter keys on.
+//! - `is_delivered` / `resolve_delivery_state` — read a candidate's delivery
+//!   evidence (an `[implementer-prs]` / `[rowan-prs]` comment naming a PR
+//!   URL) through the Tasks API detail route. The attention-owner stack is
+//!   NOT part of the capacity count (task `0d017d05` AC1/AC3).
 //! - `implementer_doing_capacity_failures` / `IMPLEMENTER_DOING_CAPACITY`
 //!   — the doing-capacity gate (Tom: 2026-07-28, "im fine with increasing
 //!   the limit to 2 for implementer in doing").
+//! - `implementer_doing_capacity_count` — the COUNT the gate reports, on
+//!   its own. The failure string only appears once the count reaches the
+//!   limit, so below the limit the count would otherwise be unobservable
+//!   to a test (task `0d017d05`).
 //! - `comment_text` — `TaskComment.text || TaskComment.body || ""`.
 //!   Used by `parse_lobster_state` and by `brain_spec_lifecycle`'s
 //!   archive spec lifecycles.
@@ -55,6 +61,7 @@ use crate::{
     LobsterState, Task, TaskComment, CODE_TASK_WORKFLOW, STATE_TAG, STATUS_ORDER, WORKFLOW,
 };
 use anyhow::Result;
+use regex::Regex;
 use serde_json::Value;
 use std::{fs, path::Path};
 
@@ -116,22 +123,127 @@ pub(crate) fn task_implementer(task: &Task) -> Option<String> {
         .map(ToString::to_string)
 }
 
-pub(crate) fn is_actionable_for(task: &Task, implementer: &str) -> bool {
-    task.attention_owners
-        .first()
-        .map(|owner| owner.trim().eq_ignore_ascii_case(implementer.trim()))
-        .unwrap_or(true)
+/// The delivery-marker vocabulary the capacity gate reads. This is the ONE
+/// copy in the crate: the platform's own vocabulary lives in
+/// `services/tasks-api/prisma/migrations/20261222090000_delivery_evidence_gate_function/migration.sql`
+/// and the unit test `delivery_marker_vocabulary_matches_the_server_sql`
+/// pins this constant against that file, so the two cannot drift.
+pub(crate) const DELIVERY_MARKERS: [&str; 2] = ["[implementer-prs]", "[rowan-prs]"];
+
+/// A GitHub pull-request URL — the shape a delivery marker must name for the
+/// task to count as delivered.
+pub(crate) const DELIVERY_PR_URL_PATTERN: &str =
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+";
+
+/// True when the task carries a delivery-marker LINE that names at least one
+/// parseable PR URL **on that same line**.
+///
+/// A marker line that carries NO PR URL is NOT delivery (task `0d017d05`
+/// AC2, third case): the marker alone records an intent, the URL records the
+/// delivery.
+///
+/// The URL must be on the MARKER LINE, not anywhere in the comment body. The
+/// platform's own rule is line-scoped — `migration.sql:69-71` splits the
+/// comment body with `regexp_split_to_table` and matches the marker with
+/// `starts_with` on each line — so the crate's rule is scoped the same way.
+/// Matching the URL across the whole body instead would fail OPEN, which is
+/// the one direction that matters: a comment whose marker line names no PR but
+/// which quotes an unrelated PR URL later in the same body would read as
+/// delivered and RELEASE a capacity slot on a stranger's URL.
+///
+/// The crate's rule is stricter than the server's clause (the server treats a
+/// line-start marker as delivery evidence with no URL requirement at all), so
+/// the crate's counted set is a subset of the server's delivered set: it can
+/// only ever count MORE tasks against the limit, never fewer. That divergence
+/// and its direction are recorded in the tech design §4.5.
+pub(crate) fn is_delivered(task: &Task) -> bool {
+    let re = Regex::new(DELIVERY_PR_URL_PATTERN).expect("delivery PR URL pattern is valid");
+    task.comments.iter().any(|comment| {
+        let text = comment_text(comment);
+        text.lines().any(|line| {
+            let line = line.trim();
+            DELIVERY_MARKERS.iter().any(|m| line.starts_with(m)) && re.is_match(line)
+        })
+    })
 }
 
-pub(crate) fn implementer_doing_capacity_failures(
+/// Resolve the delivery state of the implementer's `doing` candidates.
+///
+/// The Tasks API list route does not project comment bodies, so delivery
+/// evidence has to come from the detail route (`GET /tasks/:id`). The
+/// candidate set is the implementer's `doing` tasks only, so this is one
+/// detail read per candidate — a handful of reads, never a board scan.
+///
+/// Failure policy: a candidate whose detail read fails is COUNTED (a
+/// capacity limit must not be released by a transport blip) and a warning
+/// naming the task id is returned. The warning never enters the failure
+/// string — that string is byte-identical by contract (task `0d017d05`
+/// AC1 + the approval's condition 2).
+pub(crate) fn resolve_delivery_state<F>(
+    fetch: F,
+    tasks: &[Task],
+    implementer: &str,
+    current_id: &str,
+) -> (Vec<Task>, Vec<String>)
+where
+    F: Fn(&str) -> Result<Task>,
+{
+    let mut candidates = Vec::new();
+    let mut warnings = Vec::new();
+    for task in tasks {
+        if task.id == current_id
+            || task.status != "doing"
+            || task.blocked
+            || task.dependency_blocked
+            || task.assignee.as_deref() != Some(implementer)
+        {
+            continue;
+        }
+        match fetch(&task.id) {
+            Ok(detail) => {
+                let mut resolved = task.clone();
+                resolved.comments = detail.comments;
+                candidates.push(resolved);
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "Task `{}` is counted against the doing-capacity limit because its delivery evidence could not be read: {err}",
+                    task.id
+                ));
+                // Counted: keep the task in the candidate set with whatever
+                // evidence the list route carried (usually none), so it reads
+                // as undelivered and consumes a slot.
+                candidates.push(task.clone());
+            }
+        }
+    }
+    (candidates, warnings)
+}
+
+/// The number of the implementer's `doing` tasks that still hold
+/// implementation work — the count the capacity gate reports.
+///
+/// Exposed separately from [`implementer_doing_capacity_failures`] so the
+/// gate's number can be asserted directly: the failure string only appears
+/// once the count reaches the limit, so the count itself would otherwise be
+/// unobservable below the limit.
+pub(crate) fn implementer_doing_capacity_count(
     tasks: &[Task],
     current_id: &str,
     implementer: &str,
-) -> Vec<String> {
+) -> usize {
     // Counts every task assigned to `implementer` that is currently in
-    // `doing`, regardless of `taskType` — feature tasks and code tasks
-    // assigned to the same person share one capacity pool.
-    let active_doing = tasks
+    // `doing` and has NOT yet delivered, regardless of `taskType` — feature
+    // tasks and code tasks assigned to the same person share one capacity
+    // pool.
+    //
+    // The attention-owner stack is NOT read here. It is a ROUTING stack
+    // ("who acts next"), not a statement of who still holds implementation
+    // work (task `0d017d05` AC1/AC3). A delivered task has left
+    // implementation and consumes no slot, whoever its attention row names;
+    // an undelivered task consumes a slot even when its attention head names
+    // somebody else.
+    tasks
         .iter()
         .filter(|task| {
             task.id != current_id
@@ -139,9 +251,17 @@ pub(crate) fn implementer_doing_capacity_failures(
                 && !task.blocked
                 && !task.dependency_blocked
                 && task.assignee.as_deref() == Some(implementer)
-                && is_actionable_for(task, implementer)
+                && !is_delivered(task)
         })
-        .count();
+        .count()
+}
+
+pub(crate) fn implementer_doing_capacity_failures(
+    tasks: &[Task],
+    current_id: &str,
+    implementer: &str,
+) -> Vec<String> {
+    let active_doing = implementer_doing_capacity_count(tasks, current_id, implementer);
     if active_doing >= IMPLEMENTER_DOING_CAPACITY {
         vec![format!(
             "Implementer `{implementer}` already has {active_doing} active task(s) in `doing` (limit {IMPLEMENTER_DOING_CAPACITY})."
@@ -548,8 +668,15 @@ mod tests {
         );
     }
 
+    /// Was `implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owners`
+    /// — the name states the rule this change removes, so it was renamed when
+    /// the test was updated to the new counted-set rule (AC2).
     #[test]
-    fn implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owners() {
+    fn implementer_capacity_counts_undelivered_tasks_whose_attention_head_is_another_person() {
+        // The attention stack is a ROUTING stack, not a statement of who still
+        // holds implementation work (task `0d017d05` AC1): an UNDELIVERED
+        // `doing` task consumes a slot even when its attention head names
+        // somebody else.
         let tasks = vec![
             Task {
                 id: "other-doing-1".to_string(),
@@ -567,11 +694,17 @@ mod tests {
             },
         ];
 
-        assert!(implementer_doing_capacity_failures(&tasks, "current-task", "Rowan").is_empty());
+        assert_eq!(
+            implementer_doing_capacity_failures(&tasks, "current-task", "Rowan"),
+            vec![
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2)."
+                    .to_string()
+            ]
+        );
     }
 
     #[test]
-    fn implementer_capacity_counts_repeated_assignee_when_they_are_top_owner() {
+    fn implementer_capacity_counts_undelivered_tasks_regardless_of_attention_head() {
         let tasks = vec![
             Task {
                 id: "other-doing-1".to_string(),
@@ -590,8 +723,253 @@ mod tests {
         ];
 
         assert_eq!(
-            implementer_doing_capacity_failures(&tasks, "current-task", "Rowan").len(),
-            1
+            implementer_doing_capacity_failures(&tasks, "current-task", "Rowan"),
+            vec![
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2)."
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn implementer_capacity_does_not_count_delivered_doing_tasks() {
+        // A `doing` task that has delivered has left implementation and
+        // consumes no slot, whoever its attention row names (task
+        // `0d017d05` AC1). This is the live shape: `61a4a22b` and
+        // `3870f532` are both delivered, so the real in-flight count is 0.
+        let tasks = vec![
+            Task {
+                id: "delivered-1".to_string(),
+                status: "doing".to_string(),
+                assignee: Some("Rowan".to_string()),
+                attention_owners: vec!["Rowan".to_string()],
+                comments: vec![TaskComment {
+                    text: Some(
+                        "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                            .to_string(),
+                    ),
+                    ..TaskComment::default()
+                }],
+                ..Task::default()
+            },
+            Task {
+                id: "delivered-2".to_string(),
+                status: "doing".to_string(),
+                assignee: Some("Rowan".to_string()),
+                comments: vec![TaskComment {
+                    text: Some(
+                        "[rowan-prs] https://github.com/Stoffer-Industries/sindustries/pull/1302"
+                            .to_string(),
+                    ),
+                    ..TaskComment::default()
+                }],
+                ..Task::default()
+            },
+        ];
+
+        assert!(implementer_doing_capacity_failures(&tasks, "current-task", "Rowan").is_empty());
+    }
+
+    #[test]
+    fn is_delivered_requires_a_marker_that_names_a_pr_url() {
+        let delivered = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(is_delivered(&delivered));
+
+        // A progress-checklist marker is not a delivery marker.
+        let checklist_only = Task {
+            comments: vec![TaskComment {
+                text: Some("[feature-task-progress-checklist] delivery pending".to_string()),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&checklist_only));
+
+        // AC2's third case: the marker is present but names no PR URL.
+        let marker_without_url = Task {
+            comments: vec![TaskComment {
+                text: Some("[implementer-prs]".to_string()),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&marker_without_url));
+    }
+
+    /// The delivery URL must be on the MARKER LINE.
+    ///
+    /// A marker line that names no PR, with an unrelated PR URL quoted
+    /// elsewhere in the same comment, is NOT delivery. Matching the URL
+    /// across the whole body would read that comment as delivered and
+    /// RELEASE a capacity slot on a stranger's URL — the gate failing OPEN in
+    /// the one direction that matters. This is the mirror of
+    /// `is_delivered_requires_a_marker_that_names_a_pr_url` and it pins the
+    /// error direction so it cannot regress.
+    #[test]
+    fn is_delivered_requires_the_pr_url_on_the_marker_line() {
+        // The marker line names no PR; an unrelated PR URL appears later in
+        // the same comment. Not delivery.
+        let unrelated_url_elsewhere = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs]\nquoting an unrelated PR: \
+                     https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&unrelated_url_elsewhere));
+
+        // The marker line names no PR and the URL sits on the NEXT line. The
+        // platform's rule is line-scoped, so this is not delivery either.
+        let url_on_the_next_line = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs]\nhttps://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&url_on_the_next_line));
+
+        // The marker line names its own PR: delivered — even though the body
+        // also quotes an unrelated PR URL.
+        let marker_line_names_its_own_pr = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303\n\
+                     also see https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(is_delivered(&marker_line_names_its_own_pr));
+    }
+
+    #[test]
+    fn resolve_delivery_state_replaces_candidate_comments_and_leaves_others_alone() {
+        let tasks = vec![
+            Task {
+                id: "candidate".to_string(),
+                status: "doing".to_string(),
+                assignee: Some("Rowan".to_string()),
+                ..Task::default()
+            },
+            Task {
+                id: "not-a-candidate".to_string(),
+                status: "ready".to_string(),
+                assignee: Some("Rowan".to_string()),
+                ..Task::default()
+            },
+        ];
+        let (candidates, warnings) = resolve_delivery_state(
+            |task_id| {
+                Ok(Task {
+                    id: task_id.to_string(),
+                    comments: vec![TaskComment {
+                        text: Some(
+                            "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                                .to_string(),
+                        ),
+                        ..TaskComment::default()
+                    }],
+                    ..Task::default()
+                })
+            },
+            &tasks,
+            "Rowan",
+            "current-task",
+        );
+
+        assert!(warnings.is_empty());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, "candidate");
+        assert!(is_delivered(&candidates[0]));
+    }
+
+    #[test]
+    fn resolve_delivery_state_counts_a_candidate_whose_detail_read_fails() {
+        let tasks = vec![Task {
+            id: "candidate".to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            ..Task::default()
+        }];
+        let (candidates, warnings) = resolve_delivery_state(
+            |_task_id| Err(anyhow::anyhow!("detail route unavailable")),
+            &tasks,
+            "Rowan",
+            "current-task",
+        );
+
+        assert_eq!(candidates.len(), 1, "the candidate must still be counted");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("candidate"),
+            "the warning must name the unresolved task id: {}",
+            warnings[0]
+        );
+        // With no readable delivery evidence the candidate reads as
+        // undelivered and therefore consumes a slot.
+        assert!(!is_delivered(&candidates[0]));
+    }
+
+    /// AC2 / design §4.5 — the marker vocabulary is pinned against the
+    /// server's own SQL, not against a local copy, so the crate cannot drift
+    /// from the platform's delivery-evidence rule.
+    #[test]
+    fn delivery_marker_vocabulary_matches_the_server_sql() {
+        const SERVER_SQL: &str = include_str!(
+            "../../../../services/tasks-api/prisma/migrations/20261222090000_delivery_evidence_gate_function/migration.sql"
+        );
+        for marker in DELIVERY_MARKERS {
+            assert!(
+                SERVER_SQL.contains(marker),
+                "the server's delivery-evidence vocabulary does not carry `{marker}`; \
+                 re-derive DELIVERY_MARKERS rather than letting the crate drift"
+            );
+        }
+    }
+
+    /// The server's delivery-evidence clause is LINE-SCOPED: it splits the
+    /// comment body into lines and matches the marker at the start of a line.
+    ///
+    /// The crate's rule is STRICTER than the server's clause — the server
+    /// needs no PR URL at all, the crate needs one ON THE MARKER LINE — and
+    /// that divergence, with its direction, is recorded in the tech design
+    /// §4.5. This test pins the clause's SHAPE, not only its vocabulary: if
+    /// the server's clause is rewritten to match the marker across the whole
+    /// body, the pin fails and `is_delivered` is re-derived rather than the
+    /// two copies drifting apart unseen.
+    #[test]
+    fn the_server_delivery_clause_is_line_scoped() {
+        const SERVER_SQL: &str = include_str!(
+            "../../../../services/tasks-api/prisma/migrations/20261222090000_delivery_evidence_gate_function/migration.sql"
+        );
+        assert!(
+            SERVER_SQL.contains(r#"regexp_split_to_table(c."body", E'\n')"#),
+            "the server's delivery-evidence clause no longer splits the comment body into \
+             lines; re-derive is_delivered rather than letting the crate drift"
+        );
+        assert!(
+            SERVER_SQL.contains("starts_with(ltrim(line,"),
+            "the server's delivery-evidence clause no longer matches the marker at the start \
+             of a line; re-derive is_delivered rather than letting the crate drift"
         );
     }
 

@@ -232,8 +232,17 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         lobster_state::list_all_active_tasks(&args.base_url),
     ) {
         let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
+        let (counted, warnings) = lobster_state::resolve_delivery_state(
+            |task_id| api_client::api_get_task(&args.base_url, task_id),
             &tasks,
+            implementer,
+            current_id,
+        );
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        failures.extend(lobster_state::implementer_doing_capacity_failures(
+            &counted,
             current_id,
             implementer,
         ));
@@ -383,8 +392,17 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         lobster_state::list_all_active_tasks(&args.base_url),
     ) {
         let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
+        let (counted, warnings) = lobster_state::resolve_delivery_state(
+            |task_id| api_client::api_get_task(&args.base_url, task_id),
             &tasks,
+            implementer,
+            current_id,
+        );
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        failures.extend(lobster_state::implementer_doing_capacity_failures(
+            &counted,
             current_id,
             implementer,
         ));
@@ -455,7 +473,18 @@ pub(crate) fn workflow_attention_owner(task: &Task) -> Option<String> {
             if !product_spec_parsing::tech_design_approved_structured(task)
                 && !product_spec_parsing::tech_design_waived(task) =>
         {
-            Some("Quinn".to_string())
+            if product_spec_parsing::tech_design_approval_revoked(task) {
+                // A revoked approval is a design the reviewer cannot grant:
+                // the implementer owes a FRESH design, so Quinn must not hold
+                // the head (task `3870f532`). Resolving to `None` would not
+                // clear her row -- the removal branch needs a positive
+                // predicate and none holds for a `ready` task with a
+                // revoked row -- so the delivery owner owns the head and
+                // the persisted note names the fresh design owed.
+                task.assignee.clone()
+            } else {
+                Some("Quinn".to_string())
+            }
         }
         "doing"
             if !product_spec_parsing::implementer_pr_urls(task).is_empty()
@@ -747,7 +776,31 @@ pub(crate) fn reconciled_attention_owners(task: &Task) -> Vec<String> {
         owners.remove(0);
     }
     enforce_tom_acceptance_only(task, &mut owners);
+    if task.status == "ready" && product_spec_parsing::tech_design_approval_revoked(task) {
+        if let Some(delivery_owner) = task.assignee.as_deref() {
+            dedupe_owner(&mut owners, delivery_owner);
+        }
+    }
     owners
+}
+
+/// De-duplicate one managed owner (case-insensitive, first occurrence wins).
+///
+/// Replacing a stale Quinn head with the delivery owner can collide with an
+/// existing delivery-owner tail. Remove only that collision: unrelated tail
+/// slots are copied byte-for-byte by contract, including repeated names.
+fn dedupe_owner(owners: &mut Vec<String>, target: &str) {
+    let mut seen = false;
+    owners.retain(|owner| {
+        if !owner.eq_ignore_ascii_case(target) {
+            true
+        } else if seen {
+            false
+        } else {
+            seen = true;
+            true
+        }
+    });
 }
 
 /// Older sweeps represented an ordinary delivery checklist as a Rowan
@@ -798,6 +851,22 @@ fn is_managed_attention_owner(task: &Task, owner: &str) -> bool {
 /// note is persisted on any automated row created or repaired by Lobster so
 /// an escalation is never a silent `addedBy = null, note = null` mutation.
 pub(crate) fn workflow_attention_reason(task: &Task, owner: &str) -> String {
+    // A revoked tech-design approval is a different reason from a pending
+    // one, and the delivery owner owes a fresh design rather than an
+    // approval. The guard is narrow on purpose: only a `ready` task whose
+    // tech-design row is revoked, and only the delivery owner. Every other
+    // note (including the delivery-evidence note below, whose string
+    // `automated_delivery_checklist_slot` matches on) is untouched.
+    if task.status == "ready"
+        && product_spec_parsing::tech_design_approval_revoked(task)
+        && task
+            .assignee
+            .as_deref()
+            .is_some_and(|assignee| owner.eq_ignore_ascii_case(assignee))
+    {
+        return "The tech design approval was revoked; the implementer owes a fresh tech design before delivery can proceed."
+            .to_string();
+    }
     match owner.to_ascii_lowercase().as_str() {
         "quinn" if task.status == "ready" => {
             "Tech design approval is required before delivery can proceed.".to_string()
@@ -1291,6 +1360,109 @@ mod tests {
             attention_owners: owner.iter().map(|value| (*value).to_string()).collect(),
             ..Task::default()
         }
+    }
+
+    // --- AC1-AC4: a revoked tech_design approval must not keep Quinn at the
+    // attention head of a `ready` task (task 3870f532) ---
+
+    /// A `ready` task whose structured `tech_design` approval row is
+    /// `revoked`: the reviewer cannot grant that design again, so a fresh
+    /// one is owed by the delivery owner.
+    fn revoked_tech_design_task() -> Task {
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "revoked")];
+        task
+    }
+
+    #[test]
+    fn tech_design_approval_state_reports_the_row_state() {
+        // AC1: the resolver reads the row STATE, not a derived boolean.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("pending")
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(&task));
+
+        task.approvals = vec![approval_row("tech_design", "revoked")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("revoked")
+        );
+        assert!(product_spec_parsing::tech_design_approval_revoked(&task));
+
+        task.approvals = vec![approval_row("tech_design", "approved")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("approved")
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(&task));
+
+        let mut other_type = routing_task("ready", &[]);
+        other_type.approvals = vec![approval_row("qa_agent", "approved")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&other_type),
+            None
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(
+            &other_type
+        ));
+    }
+
+    #[test]
+    fn revoked_tech_design_resolves_to_the_delivery_owner_not_quinn() {
+        // AC2: the head is the delivery owner, never Quinn.
+        let task = revoked_tech_design_task();
+        assert_eq!(
+            workflow_attention_owner(&task),
+            Some("Rowan".to_string())
+        );
+    }
+
+    #[test]
+    fn revoked_tech_design_note_names_the_fresh_design() {
+        // AC2: the persisted note names the fresh design the implementer
+        // owes, not "Tech design approval is required before delivery can
+        // proceed."
+        let task = revoked_tech_design_task();
+        assert_eq!(
+            workflow_attention_reason(&task, "Rowan"),
+            "The tech design approval was revoked; the implementer owes a fresh tech design before delivery can proceed."
+        );
+    }
+
+    #[test]
+    fn revoked_tech_design_never_yields_quinn_and_pending_still_does() {
+        // AC3: the fix and the preserved behaviour, asserted together.
+        let revoked = revoked_tech_design_task();
+        assert_ne!(
+            workflow_attention_owner(&revoked),
+            Some("Quinn".to_string())
+        );
+
+        let mut pending = routing_task("ready", &[]);
+        pending.approvals = vec![approval_row("tech_design", "pending")];
+        assert_eq!(
+            workflow_attention_owner(&pending),
+            Some("Quinn".to_string())
+        );
+        assert_eq!(
+            workflow_attention_reason(&pending, "Quinn"),
+            "Tech design approval is required before delivery can proceed."
+        );
+    }
+
+    #[test]
+    fn reconciled_attention_owners_does_not_duplicate_the_delivery_owner() {
+        // AC4: no duplicate managed row for the same owner.
+        let mut task = revoked_tech_design_task();
+        task.attention_owners = vec!["Quinn".to_string(), "Rowan".to_string()];
+        assert_eq!(reconciled_attention_owners(&task), vec!["Rowan"]);
+
+        let mut already = revoked_tech_design_task();
+        already.attention_owners = vec!["Rowan".to_string()];
+        assert_eq!(reconciled_attention_owners(&already), vec!["Rowan"]);
     }
 
     // --- AC1-AC4: attention_stack_after_qa_revocation (task 7ae48b33) ---

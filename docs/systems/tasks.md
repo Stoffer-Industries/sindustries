@@ -1,7 +1,7 @@
 # Tasks
 
 **Type:** System reference (data plane + workflows)
-**Last updated:** 2026-11-19 (description interaction contract, task 88cd00e0)
+**Last updated:** 2026-12-23 (implementer capacity gate delivery marker is line-scoped, task 0d017d05)
 **Owner:** Rowan (engineering) · Quinn (workflow orchestration) · Tom (product)
 **Repos:** `Stoffer-Industries/sindustries`
 **App spec:** `apps/tasks/SPEC.md`
@@ -227,6 +227,8 @@ Task responses include:
 - Not an incident lifecycle. Attention ownership is a durable signal for possible future incident ingest, but this feature does not implement incident processing.
 
 **How to use it.** `attentionOwners[0]` is the explicit attention/escalation action slot. When that stack is empty, the owner of the exact current outstanding workflow gate is the normal next actor (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`). The `qa_agent` fallback is exposed only after Lobster's latest delivery-evidence sweep has cleared; while the latest Lobster state carries an unresolved delivery/progress failure, the gate remains dormant and the delivery assignee remains actionable. A delivery checklist is ordinary assignee work, not an escalation: it must not create an explicit assignee attention row merely to expose the work in the queue. Explicit rows are reserved for genuine blockers and cross-role handoffs. Assignee says who delivers and remains the final fallback when no gate is outstanding. Gate ownership is derived for queue/card presentation; it is never copied into or persisted as an attention-owner row. OpenClaw/runtime blockers route to Quinn at position 0. Legacy bracketed comments (including `[openclaw-needed]`) may remain as audit history but never route work.
+
+**A revoked `tech_design` approval routes a `ready` task to its delivery owner, not to Quinn (2026-12-23, task `3870f532`).** The `ready` stage resolves the managed head to Quinn when the structured `tech_design` approval is neither approved nor waived. A `revoked` row is not a pending one: the reviewer has already declined that design and cannot grant it again, so the next design is owed by the implementer. The resolver therefore reads the approval row's *state* (`TaskApproval.state`, which is the source of truth) and resolves the head to the delivery assignee for a revoked row, and the persisted note names the fresh design the implementer owes rather than repeating "Tech design approval is required before delivery can proceed." Resolving to no owner at all would not clear Quinn's row -- the removal branch fires only on a positive predicate, and none holds for a `ready` task with a revoked row -- so the stale head would survive the next sweep and the stack would oscillate. If replacing Quinn would collide with the same delivery owner in the tail, the reconciler removes only that managed-owner duplicate; unrelated tail slots retain their existing order and multiplicity. The `tech_design` *gate* row is a separate surface and still names Quinn; it is recorded as a follow-up task rather than folded into the same change.
 
 **Baseline acceptance is never explicitly paged (2026-10-09).** Reaching `acceptance` without a prior attention stack means only "Tom's normal sign-off is outstanding" -- a state the derived gate fallback above already surfaces. `reconciled_attention_owners` does not create an explicit `attentionOwners = ["Tom"]` row for that baseline case; doing so duplicated the already-derived signal and paged Tom for his own expected next step. A non-empty stack at acceptance headed by an owner the workflow does not manage (an unrelated name) still gets corrected to Tom normally -- that case is a genuine routing fix, not the baseline state.
 
@@ -1117,6 +1119,33 @@ A code task implementation PR should:
 - include validation results;
 - update relevant `docs/systems/` docs, or include `[no-system-spec-change] <reason>`;
 - update the source audit ledger line if the task came from an audit.
+
+### Implementer capacity gate (feature + code tasks)
+
+Both the feature-task and code-task readiness stages run the same implementer-capacity check (`agents/workflows/feature-task/src/spec_check_ready.rs` — the call sites in `ready_checks` and `code_task_ready_checks`). The gate asks one question: **does this implementer still have room to take on another `doing` task?** The limit is `IMPLEMENTER_DOING_CAPACITY = 2`.
+
+**The counted set.** A task consumes a slot when ALL of these hold:
+
+- its status is `doing`;
+- it is assigned to the implementer being checked;
+- it is not `blocked` and not `dependencyBlocked`;
+- it has **not yet delivered** — see the delivery marker below.
+
+Everything else is ignored. In particular the count does **not** read `attentionOwners`: a `doing` task whose attention head names somebody else still consumes the implementer's slot until it delivers, and reconciling the attention stack cannot move the count at all (task `0d017d05`).
+
+**The delivery marker.** A task counts as *delivered* when one of its comments contains a line starting with `[implementer-prs]` (or its `[rowan-prs]` sibling) **and** that same **line** names a parseable GitHub PR URL. A marker line carrying no PR URL is **not** delivery — the marker records the intent, the URL records the delivery — so the task still consumes a slot. The URL must be on the **marker line** itself: an unrelated PR URL quoted elsewhere in the same comment does **not** make the task delivered, because matching the URL across the whole comment body would fail open and release a capacity slot on a stranger's URL. The marker vocabulary lives in one constant in the crate (`lobster_state.rs::DELIVERY_MARKERS`); one unit test pins that constant against the server's own source (`include_str!` over the delivery-evidence migration SQL) and a second pins the server clause's **line-scoped shape**, so the two copies cannot drift silently. The crate's rule is **stricter** than the server's clause — the server treats a line-start marker as delivery evidence with no URL requirement — so the crate can only ever count **more** tasks against the limit, never fewer. The divergence and its direction are recorded in `docs/specs/feature-task-capacity-gate-doing-count-tech-design.md` §4.5.
+
+**Delivery evidence comes from the detail route.** The Tasks API list route does not project comment bodies, so each candidate needs one detail-route read (`GET /tasks/:id`) before its delivery state is known. That read is bounded to the implementer's own `doing` candidates — never a board scan — so it does not re-create the bulk comment join that task `61a4a22b` measured and PR #1300 removed. A detail read that **fails** counts the candidate as undelivered (a capacity limit must not be released by a transport blip) and raises a warning naming the task id.
+
+**Failure policy.** When the count reaches the limit the gate emits exactly one failure string:
+
+```
+Implementer `<name>` already has <n> active task(s) in `doing` (limit 2).
+```
+
+The string is byte-stable: only the number moves. The count is also exposed on its own (`implementer_doing_capacity_count`), because the failure string only appears at the limit and the count would otherwise be unobservable below it.
+
+**Where the warning goes.** `LobsterState` has no persisted warning channel, so count-and-warn output is emitted on `stderr` (`eprintln!`, precedent `analytics.rs`). Adding a persisted field would change the lobster-state JSON shape and was out of scope for task `0d017d05`.
 
 ### Content-task workflow
 
