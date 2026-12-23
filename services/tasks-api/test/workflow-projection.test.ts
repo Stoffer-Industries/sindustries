@@ -170,11 +170,19 @@ describe('workflow projection', () => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     workflowFacts = [factsRow()];
-    prismaMock.$queryRaw.mockImplementation(async (query) =>
-      String(query.sql ?? query.text ?? '').includes('delivery_evidence_blocks_qa')
-        ? [{ taskId: TASK_ID, blocksQa: false }]
-        : workflowFacts
-    );
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const sql = String(query.sql ?? query.text ?? '');
+      if (sql.includes('delivery_evidence_blocks_qa')) {
+        return [{ taskId: TASK_ID, blocksQa: false }];
+      }
+      if (sql.includes('AS "hasTechDesignWaiver"')) {
+        return [{
+          taskId: TASK_ID,
+          hasTechDesignWaiver: workflowFacts[0]?.hasTechDesignWaiver === true
+        }];
+      }
+      return workflowFacts;
+    });
     // Task feb028e2, slice 4: the compact read is conditional on the durable
     // PER-TASK revision. A task that exists has a revision row.
     prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
@@ -421,10 +429,12 @@ describe('workflow projection', () => {
   it('derives the facts with a trim-then-startsWith SQL predicate', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     await authedRequest(createApp()).get(`/api/v1/tasks/${TASK_ID}/workflow-projection`);
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(2);
-    const query = prismaMock.$queryRaw.mock.calls.map((call) => call[0]).find((candidate) =>
-      !String(candidate.sql ?? candidate.text ?? '').includes('delivery_evidence_blocks_qa')
-    );
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(3);
+    const query = prismaMock.$queryRaw.mock.calls.map((call) => call[0]).find((candidate) => {
+      const sql = String(candidate.sql ?? candidate.text ?? '');
+      return !sql.includes('delivery_evidence_blocks_qa')
+        && !sql.includes('AS "hasTechDesignWaiver"');
+    });
     const sql = String(query.sql ?? query.text ?? '');
     expect(sql).toContain('starts_with(btrim(c."body"');
     expect(sql).toContain('ORDER BY c."createdAt" DESC, c."id" DESC');
@@ -442,7 +452,6 @@ describe('workflow projection', () => {
     const values = (query.values ?? []).map((value) => String(value));
     for (const prefix of [
       '[tech-design]',
-      '[tech-design-not-required]',
       '[implementer-prs]',
       '[rowan-prs]',
       '[feature-task-progress-checklist]',

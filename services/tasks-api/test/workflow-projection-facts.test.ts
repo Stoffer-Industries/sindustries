@@ -200,11 +200,19 @@ describe('compact projection facts (slices 3a and 3c)', () => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     workflowFacts = [factsRow()];
-    prismaMock.$queryRaw.mockImplementation(async (query) =>
-      String(query.sql ?? query.text ?? '').includes('delivery_evidence_blocks_qa')
-        ? [{ taskId: '11111111-1111-1111-1111-111111111111', blocksQa: false }]
-        : workflowFacts
-    );
+    prismaMock.$queryRaw.mockImplementation(async (query) => {
+      const sql = String(query.sql ?? query.text ?? '');
+      if (sql.includes('delivery_evidence_blocks_qa')) {
+        return [{ taskId: '11111111-1111-1111-1111-111111111111', blocksQa: false }];
+      }
+      if (sql.includes('AS "hasTechDesignWaiver"')) {
+        return [{
+          taskId: '11111111-1111-1111-1111-111111111111',
+          hasTechDesignWaiver: workflowFacts[0]?.hasTechDesignWaiver === true
+        }];
+      }
+      return workflowFacts;
+    });
     // Task feb028e2, slice 4: the compact read is conditional on the durable
     // PER-TASK revision. A task that exists has a revision row.
     prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
