@@ -77,3 +77,7 @@ agents/evals/results/
 # committed. The human-facing half of the record is
 # docs/infra/production-cloud-cutover-<YYYY-MM-DD>.md.
 artifacts/
+
+# OpenClaw local runtime scratch (TLS keys, build caches, compile cache).
+# Never committed: it holds locally-generated private key material.
+.openclaw/tmp/
