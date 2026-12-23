@@ -2206,7 +2206,11 @@ fn delivered_task_contract_test() {
     );
 
     // Drive the real stage body. It must not make an API call, so the
-    // unreachable base URL is safe.
+    // unreachable base URL is safe. The recorded candidate set is handed to
+    // the stage through the seam, so the capacity gate is genuinely
+    // EVALUATED here: with the pre-fix gate this task would be refused,
+    // because the implementer is at the capacity limit in the recorded
+    // candidate set.
     let envelope = Envelope {
         task,
         ..Envelope::default()
@@ -2214,6 +2218,10 @@ fn delivered_task_contract_test() {
     let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
         hermetic_stage_args(),
         envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
     )
     .expect("the ready-checks stage must not fail on a delivered task");
 
@@ -2237,10 +2245,57 @@ fn delivered_task_contract_test() {
 }
 
 #[test]
+fn capacity_gate_seam_refuses_an_undelivered_task_at_the_limit() {
+    // The control for the two tests above. The SAME recorded candidate set,
+    // driven through the SAME seam, must refuse a task that has NOT
+    // delivered. If this test ever passes, the seam is a no-op and the
+    // delivered-task tests are vacuous again — the exact failure mode the
+    // seam exists to remove.
+    let (implementer, list_rows, detail_rows) = recorded_candidate_set_at_the_limit();
+
+    let mut task = delivered_task_in_ready(&implementer);
+    // Strip the delivery marker: this task has NOT delivered, so the
+    // start-work gate applies to it.
+    task.comments.clear();
+
+    let envelope = Envelope {
+        task,
+        ..Envelope::default()
+    };
+    let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
+        hermetic_stage_args(),
+        envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
+    )
+    .expect("the ready-checks stage must not fail on an undelivered task");
+
+    assert!(
+        !env.failures.is_empty(),
+        "the recorded candidate set puts the implementer at the capacity limit, so an \
+         undelivered task must be refused by the gate"
+    );
+    assert!(
+        env.failures
+            .iter()
+            .any(|failure| failure.contains("active task(s) in `doing`")),
+        "the refusal must name the capacity limit, not something else: {:?}",
+        env.failures
+    );
+    assert!(
+        !env.criteria_met,
+        "a refused task must not report its criteria as met: {:?}",
+        env.failures
+    );
+}
+
+#[test]
 fn delivered_task_reaches_verify_delivery_stage() {
     // AC2: the stage gating must not strand a delivered task behind a
     // start-work gate — the pipeline can reach `code-task-verify-delivery`.
-    let (implementer, _, _) = recorded_candidate_set_at_the_limit();
+    let (implementer, list_rows, detail_rows) = recorded_candidate_set_at_the_limit();
     let envelope = Envelope {
         task: delivered_task_in_ready(&implementer),
         ..Envelope::default()
@@ -2248,6 +2303,10 @@ fn delivered_task_reaches_verify_delivery_stage() {
     let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
         hermetic_stage_args(),
         envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
     )
     .expect("the ready-checks stage must not fail on a delivered task");
     let envelope_json = serde_json::to_string(&env).expect("the envelope must serialise");

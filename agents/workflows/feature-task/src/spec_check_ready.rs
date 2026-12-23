@@ -368,6 +368,33 @@ pub(crate) fn capacity_gate_applies(task: &Task) -> bool {
     !lobster_state::is_delivered(task)
 }
 
+/// Where the implementer-doing-capacity gate reads its candidate set.
+///
+/// Production reads it from the Tasks API. [`CapacityGateCandidates::Recorded`]
+/// is the test seam (task `e3a3f373` AC5): it hands the stage a recorded
+/// candidate set — the list rows AND the per-candidate detail rows — so the
+/// gate is genuinely evaluated inside the contract test.
+///
+/// The seam exists because the previous contract test could not fail for the
+/// reason it existed to check: with an unreachable base URL the list read
+/// errored, the gate block never ran, and `criteria_met` was true whatever
+/// the fix did. Driving the stage with a recorded candidate set at the
+/// capacity limit makes the test able to fail against the pre-fix gate.
+// The `Recorded` variant is constructed only by the test target; the
+// production binary never builds it, so `dead_code` would fire on it there.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum CapacityGateCandidates {
+    /// Read the candidate set from the live Tasks API (production path).
+    Live,
+    /// A recorded candidate set (test seam).
+    Recorded {
+        /// The list rows the capacity gate would have read.
+        tasks: Vec<Task>,
+        /// The detail rows the per-candidate delivery read would have fetched.
+        detail: Vec<Task>,
+    },
+}
+
 /// Retire a stale `failureFingerprint` from a [`LobsterState`].
 ///
 /// Returns `true` when a fingerprint was present and has been cleared.
@@ -394,7 +421,7 @@ pub(crate) fn retire_stale_fingerprint(state: &mut LobsterState) -> bool {
 ///   6. Transition to `doing` when satisfied.
 pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
     let env = api_client::read_envelope()?;
-    code_task_ready_checks_with_envelope(args, env)
+    code_task_ready_checks_with_envelope(args, env, CapacityGateCandidates::Live)
 }
 
 /// The `code_task_ready_checks` body, with the envelope supplied by the
@@ -406,9 +433,17 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
 /// without a live Tasks API (task `e3a3f373` AC5). The behaviour of the
 /// stage is identical either way — the seam only moves where the envelope
 /// comes from.
+///
+/// `candidates` is the second seam: it says where the capacity gate reads
+/// its candidate set. [`CapacityGateCandidates::Live`] is the production
+/// path; the recorded variant lets the contract test drive the gate with a
+/// candidate set that is genuinely at the capacity limit, so the test can
+/// fail against the pre-fix gate instead of passing because the gate never
+/// ran.
 pub(crate) fn code_task_ready_checks_with_envelope(
     args: StageArgs,
     mut env: Envelope,
+    candidates: CapacityGateCandidates,
 ) -> Result<Envelope> {
     reconcile_workflow_attention(&args, &mut env)?;
     env.lobster_state.workflow = lobster_state::workflow_for_task(&env.task);
@@ -472,17 +507,40 @@ pub(crate) fn code_task_ready_checks_with_envelope(
     // `criteriaMet`, so a delivered task can never be verified or closed
     // while the gate fails. The counted set for OTHER tasks is untouched.
     if capacity_gate_applies(&env.task) {
-        if let (Some(implementer), Ok(tasks)) = (
-            implementer.as_deref(),
-            lobster_state::list_all_active_tasks(&args.base_url),
-        ) {
+        if let Some(implementer) = implementer.as_deref() {
             let current_id = &env.task.id;
-            let (counted, warnings) = lobster_state::resolve_delivery_state(
-                |task_id| api_client::api_get_task(&args.base_url, task_id),
-                &tasks,
-                implementer,
-                current_id,
-            );
+            let (counted, warnings) = match &candidates {
+                CapacityGateCandidates::Live => {
+                    // A failing list read leaves the gate silent, exactly as
+                    // before the seam was introduced: the gate fails open on
+                    // a transport error. The seam must not change that.
+                    match lobster_state::list_all_active_tasks(&args.base_url) {
+                        Ok(tasks) => lobster_state::resolve_delivery_state(
+                            |task_id| api_client::api_get_task(&args.base_url, task_id),
+                            &tasks,
+                            implementer,
+                            current_id,
+                        ),
+                        Err(_) => (Vec::new(), Vec::new()),
+                    }
+                }
+                CapacityGateCandidates::Recorded { tasks, detail } => {
+                    lobster_state::resolve_delivery_state(
+                        |task_id| {
+                            detail
+                                .iter()
+                                .find(|row| row.id == task_id)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("no recorded detail row for {task_id}")
+                                })
+                        },
+                        tasks,
+                        implementer,
+                        current_id,
+                    )
+                }
+            };
             for warning in warnings {
                 eprintln!("warning: {warning}");
             }
