@@ -68,17 +68,80 @@ def feature_task_manifest() -> pathlib.Path:
     return repo / "agents" / "workflows" / "feature-task" / "Cargo.toml"
 
 
+# The source files that determine what the crate's binary computes.
+# `target/` is excluded: it holds the binary itself, and comparing the binary
+# against its own mtime would make every build look stale.
+_FEATURE_TASK_SOURCE_SUFFIXES = (".rs",)
+_FEATURE_TASK_SOURCE_NAMES = ("Cargo.toml", "Cargo.lock")
+_FEATURE_TASK_IGNORED_TOP_LEVEL = ("target", "__pycache__")
+
+
+def _feature_task_source_mtime(crate_dir: pathlib.Path) -> float:
+    """Newest mtime across the crate's sources; 0.0 when there are none.
+
+    The binary is compared against the source it WOULD BE BUILT FROM — the
+    checkout the ``cargo run`` fallback uses — not against git history. A
+    lagging checkout is a different problem (and it lags the Lobster's own
+    ``cargo run`` identically), so comparing against history here would turn a
+    lagging checkout into a rebuild on every single mint.
+    """
+    newest = 0.0
+    for path in crate_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(crate_dir)
+        if relative.parts[0] in _FEATURE_TASK_IGNORED_TOP_LEVEL:
+            continue
+        if (
+            path.suffix not in _FEATURE_TASK_SOURCE_SUFFIXES
+            and path.name not in _FEATURE_TASK_SOURCE_NAMES
+        ):
+            continue
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
 def feature_task_binary() -> pathlib.Path | None:
-    """Path to a prebuilt ``feature-task`` release binary, if one exists.
+    """Path to a prebuilt ``feature-task`` release binary, if one exists AND is current.
 
     The mint path is the write path for a QA approval, so it should not pay a
     compile inside an approval write. ``cargo run`` blocks on the target-dir
     lock held by a concurrent feature-task build and does a full build on a
     cold cache, which is why the prebuilt binary is preferred when present.
+
+    BUT the preference is only safe while the binary is NEWER than the source
+    it was built from. Nothing in the fleet refreshes the release profile: the
+    Lobster builds the DEV profile on every run, and ``target/`` is gitignored,
+    so the release binary survives the Edge webhook's rewrite of the canonical
+    checkout and ages indefinitely. Measured 2026-12-23: the prebuilt binary
+    was dated 2026-12-18 while the crate's newest source commit was
+    2026-12-23T01:59:09Z, so the QA attestation path could attest against
+    stale logic — silently, because a stale binary still returns a
+    structurally valid attestation.
+
+    So the binary is used only when it is at least as new as the newest source
+    file. A stale binary falls back to ``cargo run --release``, which rebuilds
+    it: a slow build inside an approval write is the correct outcome, and a
+    wrong verdict is not.
     """
     manifest = feature_task_manifest()
     binary = manifest.parent / "target" / "release" / "feature-task"
-    return binary if binary.exists() else None
+    if not binary.exists():
+        return None
+    source_mtime = _feature_task_source_mtime(manifest.parent)
+    binary_mtime = binary.stat().st_mtime
+    if source_mtime and binary_mtime < source_mtime:
+        print(
+            "note: the prebuilt feature-task binary is stale "
+            f"(binary mtime {binary_mtime:.0f} < newest source mtime {source_mtime:.0f}); "
+            "rebuilding it rather than trusting it.",
+            file=sys.stderr,
+        )
+        return None
+    return binary
 
 
 # A prebuilt binary only does network calls, so it is bounded tightly. The
