@@ -135,20 +135,35 @@ pub(crate) const DELIVERY_MARKERS: [&str; 2] = ["[implementer-prs]", "[rowan-prs
 pub(crate) const DELIVERY_PR_URL_PATTERN: &str =
     r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+";
 
-/// True when the task carries a delivery marker comment that names at least
-/// one parseable PR URL.
+/// True when the task carries a delivery-marker LINE that names at least one
+/// parseable PR URL **on that same line**.
 ///
-/// A marker comment that carries NO PR URL is NOT delivery (task `0d017d05`
+/// A marker line that carries NO PR URL is NOT delivery (task `0d017d05`
 /// AC2, third case): the marker alone records an intent, the URL records the
 /// delivery.
+///
+/// The URL must be on the MARKER LINE, not anywhere in the comment body. The
+/// platform's own rule is line-scoped — `migration.sql:69-71` splits the
+/// comment body with `regexp_split_to_table` and matches the marker with
+/// `starts_with` on each line — so the crate's rule is scoped the same way.
+/// Matching the URL across the whole body instead would fail OPEN, which is
+/// the one direction that matters: a comment whose marker line names no PR but
+/// which quotes an unrelated PR URL later in the same body would read as
+/// delivered and RELEASE a capacity slot on a stranger's URL.
+///
+/// The crate's rule is stricter than the server's clause (the server treats a
+/// line-start marker as delivery evidence with no URL requirement at all), so
+/// the crate's counted set is a subset of the server's delivered set: it can
+/// only ever count MORE tasks against the limit, never fewer. That divergence
+/// and its direction are recorded in the tech design §4.5.
 pub(crate) fn is_delivered(task: &Task) -> bool {
     let re = Regex::new(DELIVERY_PR_URL_PATTERN).expect("delivery PR URL pattern is valid");
     task.comments.iter().any(|comment| {
         let text = comment_text(comment);
-        let has_marker = text
-            .lines()
-            .any(|line| DELIVERY_MARKERS.iter().any(|m| line.trim().starts_with(m)));
-        has_marker && re.is_match(text)
+        text.lines().any(|line| {
+            let line = line.trim();
+            DELIVERY_MARKERS.iter().any(|m| line.starts_with(m)) && re.is_match(line)
+        })
     })
 }
 
@@ -790,6 +805,62 @@ mod tests {
         assert!(!is_delivered(&marker_without_url));
     }
 
+    /// The delivery URL must be on the MARKER LINE.
+    ///
+    /// A marker line that names no PR, with an unrelated PR URL quoted
+    /// elsewhere in the same comment, is NOT delivery. Matching the URL
+    /// across the whole body would read that comment as delivered and
+    /// RELEASE a capacity slot on a stranger's URL — the gate failing OPEN in
+    /// the one direction that matters. This is the mirror of
+    /// `is_delivered_requires_a_marker_that_names_a_pr_url` and it pins the
+    /// error direction so it cannot regress.
+    #[test]
+    fn is_delivered_requires_the_pr_url_on_the_marker_line() {
+        // The marker line names no PR; an unrelated PR URL appears later in
+        // the same comment. Not delivery.
+        let unrelated_url_elsewhere = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs]\nquoting an unrelated PR: \
+                     https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&unrelated_url_elsewhere));
+
+        // The marker line names no PR and the URL sits on the NEXT line. The
+        // platform's rule is line-scoped, so this is not delivery either.
+        let url_on_the_next_line = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs]\nhttps://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(!is_delivered(&url_on_the_next_line));
+
+        // The marker line names its own PR: delivered — even though the body
+        // also quotes an unrelated PR URL.
+        let marker_line_names_its_own_pr = Task {
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303\n\
+                     also see https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        };
+        assert!(is_delivered(&marker_line_names_its_own_pr));
+    }
+
     #[test]
     fn resolve_delivery_state_replaces_candidate_comments_and_leaves_others_alone() {
         let tasks = vec![
@@ -873,6 +944,33 @@ mod tests {
                  re-derive DELIVERY_MARKERS rather than letting the crate drift"
             );
         }
+    }
+
+    /// The server's delivery-evidence clause is LINE-SCOPED: it splits the
+    /// comment body into lines and matches the marker at the start of a line.
+    ///
+    /// The crate's rule is STRICTER than the server's clause — the server
+    /// needs no PR URL at all, the crate needs one ON THE MARKER LINE — and
+    /// that divergence, with its direction, is recorded in the tech design
+    /// §4.5. This test pins the clause's SHAPE, not only its vocabulary: if
+    /// the server's clause is rewritten to match the marker across the whole
+    /// body, the pin fails and `is_delivered` is re-derived rather than the
+    /// two copies drifting apart unseen.
+    #[test]
+    fn the_server_delivery_clause_is_line_scoped() {
+        const SERVER_SQL: &str = include_str!(
+            "../../../../services/tasks-api/prisma/migrations/20261222090000_delivery_evidence_gate_function/migration.sql"
+        );
+        assert!(
+            SERVER_SQL.contains(r#"regexp_split_to_table(c."body", E'\n')"#),
+            "the server's delivery-evidence clause no longer splits the comment body into \
+             lines; re-derive is_delivered rather than letting the crate drift"
+        );
+        assert!(
+            SERVER_SQL.contains("starts_with(ltrim(line,"),
+            "the server's delivery-evidence clause no longer matches the marker at the start \
+             of a line; re-derive is_delivered rather than letting the crate drift"
+        );
     }
 
     #[test]

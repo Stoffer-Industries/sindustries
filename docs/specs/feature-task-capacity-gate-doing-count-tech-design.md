@@ -115,6 +115,17 @@ The delivery markers are the same ones the platform already owns: `[implementer-
 
 **Risk of a second source of truth, and the mitigation.** The Rust gate would hold its own copy of a 2-marker subset of a vocabulary whose canonical home is SQL. That is the same drift shape task `7db08a30` already hit once, so the mitigation is mechanical, not prose: the crate's marker list lives in **one constant**, and a unit test pins that constant against the server's own source using `include_str!` on the migration file — the same mechanism `spec_check_ready.rs` already uses to pin the stack shape against `taskAttentionOwners.ts` (recorded in `docs/systems/tasks.md`). If the SQL vocabulary changes and the Rust copy does not, the test fails.
 
+**The crate's rule is STRICTER than the server's clause, and the divergence is deliberate — recorded here so the two copies cannot drift apart unseen.** The server's clause (`migration.sql:69-71`) splits the comment body into lines with `regexp_split_to_table` and treats a **line-start marker as delivery evidence full stop** — it requires no PR URL at all. The crate requires more: the marker line must ALSO name a parseable PR URL, **on that same line** (`lobster_state.rs::is_delivered`).
+
+The divergence is conservative in the one direction that matters. The crate's delivered set is a **subset** of the server's, so the crate can only ever count **more** tasks against the capacity limit, never fewer — a slot is released only when the marker line itself names the PR. It can never release a slot the server would keep held.
+
+Two cases follow from that, and only one of them was a bug:
+
+- **A marker line that names no PR.** The server reads delivery; the crate does not. Conservative — the crate counts the task, so the gate refuses more, not less. Not a bug.
+- **A marker line that names no PR, plus an unrelated PR URL quoted elsewhere in the same comment.** The server reads delivery; the crate must too, and the crate originally did NOT — `is_delivered` matched the PR URL against the **whole comment body** while finding the marker line-scoped. That mismatch read as DELIVERY in the crate, so the gate failed **open** and released a capacity slot on a stranger's URL. **This was a bug, and it is fixed here:** the URL must be on the marker line, and `is_delivered_requires_the_pr_url_on_the_marker_line` pins the error direction so it cannot regress.
+
+The mechanical mitigation is the vocabulary pin, extended to the clause's **shape**: `delivery_marker_vocabulary_matches_the_server_sql` pins the marker strings, and `the_server_delivery_clause_is_line_scoped` pins the server clause's line-scoped construction (the body is split into lines and the marker is matched at the start of a line). If the server's clause is rewritten, the pin fails and the crate's rule is re-derived rather than drifting.
+
 The alternative — asking the Tasks API for the derived delivery state — is **rejected**: it needs either a new route or a change to the list-route projection, i.e. a `services/` change, which AC4 forbids and which would create a Fly release and a merge hold. See §8.
 
 ### 4.6 Egress: this fix must not re-create the Neon problem
