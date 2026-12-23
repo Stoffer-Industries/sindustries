@@ -216,6 +216,39 @@ def list_audited_tasks(base_url: str, limit: int = 200) -> list[dict]:
     return tasks
 
 
+def hydrate_candidate(task: dict, base_url: str) -> dict:
+    """Return one candidate with approval state from its compact projection.
+
+    The list summary owns discovery and display fallbacks only. Approval state
+    always comes from the workflow projection; accepting a malformed projection
+    as an absent gate row would turn an incomplete read into a false audit
+    finding, so contract violations fail the whole run.
+    """
+    task_id = task.get("id")
+    if not task_id:
+        raise ValueError("task-list candidate is missing its task ID")
+
+    projection = tasks_api_client.get_workflow_projection(
+        task_id, base_url=base_url
+    )
+    if not isinstance(projection, dict):
+        raise ValueError(
+            f"workflow projection for task {task_id} is not an object"
+        )
+    if projection.get("id") != task_id:
+        raise ValueError(
+            f"workflow projection for task {task_id} returned an invalid task ID"
+        )
+    if not isinstance(projection.get("approvals"), list):
+        raise ValueError(
+            f"workflow projection for task {task_id} is missing approval rows"
+        )
+
+    # Preserve compact-list identity fields as fallbacks, but let the fresher
+    # projection control status, task type and (critically) approvals.
+    return {**task, **projection}
+
+
 def identify(base_url: str, limit: int = 200) -> dict:
     """Find every task in `acceptance`/`done` whose QA gate was not satisfied.
 
@@ -228,7 +261,10 @@ def identify(base_url: str, limit: int = 200) -> dict:
     for task in list_audited_tasks(base_url, limit=limit):
         task_type = task.get("taskType") or ""
         required = required_approvals_for(task_type, base_url, cache)
-        finding = classify_task(task, QA_APPROVAL_TYPE in required)
+        if QA_APPROVAL_TYPE not in required:
+            continue
+        hydrated = hydrate_candidate(task, base_url)
+        finding = classify_task(hydrated, requires_qa_agent=True)
         if finding:
             findings.append(finding)
 
