@@ -34,16 +34,15 @@
 //      delivery comment reads client-side as "no delivery posted" and inverts
 //      a verdict, so there is no cap.
 //
-// The gate is derived by the SAME helpers the detail projection uses
-// (`deliveryEvidenceCommentWhere()` + `mapTask`), from the SAME rows, so the
-// projection's `workflowGates` cannot drift from the detail's.
+// The gate is derived by the same Postgres function the list and detail routes
+// use, so the projection's `workflowGates` cannot drift from either contract.
 
 import { Prisma } from '../../../generated/prisma/index.js';
 import { prisma } from '../../lib/prisma.ts';
 import { mapTask } from './_mapper.ts';
 import { mapTaskOptionsFor } from './_deps.ts';
 import { dependencyInclude } from './_constants.ts';
-import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
+import { attachDeliveryEvidenceVerdicts } from './_deliveryEvidence.ts';
 import { qualifiedRelation } from '../../lib/schemaPreflight.ts';
 
 // The six client prefixes. These mirror the queue script's constants
@@ -470,12 +469,6 @@ export async function loadWorkflowProjection(taskId: string) {
           tag: true
         }
       },
-      // Only the comments the delivery-evidence rule can read — the same
-      // bounded filter the list route uses. The full thread is never loaded.
-      comments: {
-        where: deliveryEvidenceCommentWhere(),
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-      },
       approvals: true,
       attentionOwners: { orderBy: { position: 'asc' } },
       ...dependencyInclude
@@ -484,8 +477,12 @@ export async function loadWorkflowProjection(taskId: string) {
 
   if (!task) return null;
 
-  const [facts] = await Promise.all([loadWorkflowFacts(taskId)]);
-  const mapped = mapTask(task, mapTaskOptionsFor(task));
+  const [facts, tasksWithVerdict] = await Promise.all([
+    loadWorkflowFacts(taskId),
+    attachDeliveryEvidenceVerdicts([task])
+  ]);
+  const taskWithVerdict = tasksWithVerdict[0];
+  const mapped = mapTask(taskWithVerdict, mapTaskOptionsFor(taskWithVerdict));
 
   return {
     id: mapped.id,

@@ -193,11 +193,18 @@ function factsRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+let workflowFacts = [factsRow()];
+
 describe('compact projection facts (slices 3a and 3c)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
-    prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+    workflowFacts = [factsRow()];
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      String(query.sql ?? query.text ?? '').includes('delivery_evidence_blocks_qa')
+        ? [{ taskId: '11111111-1111-1111-1111-111111111111', blocksQa: false }]
+        : workflowFacts
+    );
     // Task feb028e2, slice 4: the compact read is conditional on the durable
     // PER-TASK revision. A task that exists has a revision row.
     prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
@@ -250,7 +257,7 @@ describe('compact projection facts (slices 3a and 3c)', () => {
     // remainder the way `taggedValue` does — from the TRIMMED body. Slicing
     // the raw body makes a comment with whitespace before the tag look
     // non-empty, and it then shadows a later, valid comment.
-    prismaMock.$queryRaw.mockResolvedValue([]);
+    workflowFacts = [];
     await loadWorkflowFacts(TASK_ID, prismaMock as unknown as WorkflowFactsClient);
     const query = prismaMock.$queryRaw.mock.calls[0]?.[0] as { text: string };
     expect(query.text).toContain('substr(btrim(c."body"');
@@ -267,7 +274,7 @@ describe('compact projection facts (slices 3a and 3c)', () => {
 
   it('ships the facts the reader needs and no comment body', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
-    prismaMock.$queryRaw.mockResolvedValue([
+    workflowFacts = [
       factsRow({
         hasTechDesign: true,
         techDesignBody:
@@ -284,7 +291,7 @@ describe('compact projection facts (slices 3a and 3c)', () => {
         progressCreatedAt: new Date('2026-12-11T01:00:00.000Z'),
         progressUpdatedAt: new Date('2026-12-11T01:00:00.000Z')
       })
-    ]);
+    ];
     const response = await authedRequest(createApp()).get(
       `/api/v1/tasks/${TASK_ID}/workflow-projection`
     );

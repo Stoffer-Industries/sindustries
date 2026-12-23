@@ -13,6 +13,8 @@
 //! `feedback_aggregate.rs`, and `post_merge.rs`):
 //!
 //! - `task_approval_granted` — predicate over a single approval row.
+//! - `task_approval_state` — the state of the first approval row of a type,
+//!   so a `revoked` row stays distinguishable from a `pending` one.
 //! - `accepted_structured` — `accepted` approval is approved.
 //! - `accepted_structured_failures` — failure strings for the
 //!   `accepted` gate (consumed by `post_merge` and the cross-stage
@@ -57,6 +59,23 @@ pub(crate) fn task_approval_granted(task: &Task, approval_type: &str) -> bool {
     task.approvals
         .iter()
         .any(|a| a.approval_type == approval_type && a.state == "approved")
+}
+
+/// Return the state of the first structured approval row of `approval_type`.
+///
+/// The row state is the source of truth for the approval's meaning. The
+/// boolean above answers only "is this approved?", and that question cannot
+/// tell a `revoked` row from a `pending` one -- but they are different
+/// facts: a revoked approval is a decision the reviewer has already made and
+/// cannot grant again, so a fresh design is owed by the implementer (task
+/// `3870f532`). A missing row is `None`; unknown states are returned
+/// verbatim so the caller decides what they mean rather than having them
+/// collapsed into "not approved".
+pub(crate) fn task_approval_state<'a>(task: &'a Task, approval_type: &str) -> Option<&'a str> {
+    task.approvals
+        .iter()
+        .find(|a| a.approval_type == approval_type)
+        .map(|a| a.state.as_str())
 }
 
 /// The structured approval row is the source of truth regardless of actor.

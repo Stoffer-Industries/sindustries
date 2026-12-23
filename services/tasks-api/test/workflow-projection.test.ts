@@ -66,6 +66,7 @@ const {
 
 const TASK_ID = '11111111-1111-1111-1111-111111111111';
 const OTHER_ID = '33333333-3333-3333-3333-333333333333';
+let workflowFacts = [factsRow()];
 
 const DELIVERY_EVIDENCE_MARKERS = [
   '[lobster-state]',
@@ -168,7 +169,12 @@ describe('workflow projection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
-    prismaMock.$queryRaw.mockResolvedValue([factsRow()]);
+    workflowFacts = [factsRow()];
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      String(query.sql ?? query.text ?? '').includes('delivery_evidence_blocks_qa')
+        ? [{ taskId: TASK_ID, blocksQa: false }]
+        : workflowFacts
+    );
     // Task feb028e2, slice 4: the compact read is conditional on the durable
     // PER-TASK revision. A task that exists has a revision row.
     prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({
@@ -306,7 +312,7 @@ describe('workflow projection', () => {
 
   it('exposes the comment facts in place of the thread', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
-    prismaMock.$queryRaw.mockResolvedValue([
+    workflowFacts = [
       factsRow({
         hasTechDesign: true,
         hasTechDesignWaiver: false,
@@ -321,7 +327,7 @@ describe('workflow projection', () => {
         progressCreatedAt: new Date('2026-12-11T01:00:00.000Z'),
         progressUpdatedAt: new Date('2026-12-11T01:00:00.000Z')
       })
-    ]);
+    ];
     const response = await authedRequest(createApp()).get(
       `/api/v1/tasks/${TASK_ID}/workflow-projection`
     );
@@ -415,8 +421,10 @@ describe('workflow projection', () => {
   it('derives the facts with a trim-then-startsWith SQL predicate', async () => {
     prismaMock.task.findFirst.mockResolvedValue(task());
     await authedRequest(createApp()).get(`/api/v1/tasks/${TASK_ID}/workflow-projection`);
-    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
-    const query = prismaMock.$queryRaw.mock.calls[0][0];
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(2);
+    const query = prismaMock.$queryRaw.mock.calls.map((call) => call[0]).find((candidate) =>
+      !String(candidate.sql ?? candidate.text ?? '').includes('delivery_evidence_blocks_qa')
+    );
     const sql = String(query.sql ?? query.text ?? '');
     expect(sql).toContain('starts_with(btrim(c."body"');
     expect(sql).toContain('ORDER BY c."createdAt" DESC, c."id" DESC');
@@ -453,7 +461,7 @@ describe('workflow projection', () => {
       })
     );
     prismaMock.task.findFirst.mockResolvedValue(task({ comments }));
-    prismaMock.$queryRaw.mockResolvedValue([
+    workflowFacts = [
       factsRow({
         hasTechDesign: true,
         deliveryId: comments[499].id,
@@ -467,7 +475,7 @@ describe('workflow projection', () => {
         progressCreatedAt: comments[498].createdAt,
         progressUpdatedAt: comments[498].updatedAt
       })
-    ]);
+    ];
     const response = await authedRequest(createApp()).get(
       `/api/v1/tasks/${TASK_ID}/workflow-projection`
     );

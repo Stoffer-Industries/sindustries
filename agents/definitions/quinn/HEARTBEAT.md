@@ -5,7 +5,7 @@
 ## Scheduler policy
 
 - **Fresh-pass contract:** run required discovery in the order below before any silent result. The unified queue is read-only and its topCandidate is routed to the matching unit.
-- **Order:** (1) assigned active-task discovery, including global tech-design approvals, review/feedback/conflict items, merge candidates, and attention-owner handoffs; (2) separate open Quinn-assigned no-taskType ops query; (3) tech-design approvals and attention-owner unblock; (4) Quinn ops task action; (5) PR review/merge; (6) content notes; (7) workflow-stall detection; (8) ops-state queue/escalation; (9) retro scan.
+- **Order:** (1) assigned active-task discovery, including global tech-design approvals, review/feedback/conflict items, merge candidates, and attention-owner handoffs; (2) separate open Quinn-assigned ops query over missing/falsey `taskType` **and** un-routed `taskType: research` rows (Quinn's approved Q4 closing order); (3) tech-design approvals and attention-owner unblock; (4) Quinn ops task action; (5) PR review/merge; (6) content notes; (7) workflow-stall detection; (8) ops-state queue/escalation; (9) retro scan.
 - **Budget:** target one bounded pass of 10 minutes and one model turn; hard stop at 12 minutes. Each unit gets at most one concrete action or newly evidenced blocker.
 - **Action cap:** at most one task action, one attention-owner unblock, one review/merge action, one content note, and one incident-state mutation per pass. A unit stops after its action.
 - **Concurrency:** independent discovery reads may be batched. Serialize task mutations, approvals, attention-owner writes, GitHub actions, and state writes. Never run infrastructure probes or recovery commands.
@@ -40,17 +40,17 @@ Tasks is hosted on Fly at `https://tasks-api.sindustries.co.nz/api/v1`. The loca
 
 ## Unit: open-quinn-ops-task-discovery
 
-**Purpose:** find open Quinn-assigned operations tasks excluded from the typed active-task queue.
+**Purpose:** find open Quinn-assigned operations tasks excluded from the typed active-task queue — either because they carry no `taskType` at all, or because they are `taskType: research` rows that the unified queue classified but did not route as this pass's `topCandidate`.
 
 **Trigger:** every pass after unified discovery; required before silence.
 
-**Inputs and state:** live TASKS_API_BASE_URL loaded from ~/.openclaw/.env; /tasks?assignee=Quinn&status=open filtered to missing/falsey taskType. Tasks API owns task state; this unit may write only the selected task status/comment through that API.
+**Inputs and state:** live TASKS_API_BASE_URL loaded from ~/.openclaw/.env; `GET /tasks?assignee=Quinn&status=open` filtered to (a) missing/falsey `taskType`, or (b) `taskType: research` rows that the unified queue did NOT route as this pass's `topCandidate` and did NOT classify `BLOCKED`. Research rows are ordered oldest-first by `createdAt` — except a row that declares itself the super-task/coordination record, which is closed LAST, only once every open research row that names it as super-task is closed — and closed one per pass, per Quinn's approved Q4 closing order. Tasks API owns task state; this unit may write only the selected task's status and comments, plus one `[research-link-back]` comment on the super-task named by the row, through that API.
 
-**Action boundary:** sort by createdAt, select the oldest, read its full description, and follow the tasks-api skill. Self-contained work may be marked doing, completed, and done; input blockers get one comment and a Tom page; multi-step work gets one meaningful chunk and a progress comment while remaining doing. Never implement another agent’s product work.
+**Action boundary:** sort by createdAt, select the oldest, read its full description, and follow the tasks-api skill. For a `taskType: research` row: produce a real deliverable (research only — no product implementation), write it to `brain/research/`, post a `[research-verdict]` comment on the task naming the deliverable and the ACs answered, then post a `[research-link-back]` comment on the super-task ONLY when the row's description names a super-task other than itself — a row that names no super-task records that fact in the `[research-verdict]` comment and skips the link-back, and a row that declares itself the super-task skips it too — then one status PATCH to `done`, and read the task back before the write to prove no verdict already exists, because the Tasks API has no comment-delete endpoint. Never select a row the unified queue already routed this pass. Never select a row the unified queue classified `BLOCKED`; and if the row's description carries an explicit hold or block decision (for example `move back to TODO and blocked`), post one comment naming the block and leave the status untouched — no PATCH, no verdict. Self-contained work may be marked doing, completed, and done; input blockers get one comment and a Tom page; multi-step work gets one meaningful chunk and a progress comment while remaining doing. Never implement another agent’s product work.
 
 **Output contract:** silent when empty. Report only completed/actioned work or new Tom input required. A dependency failure reports the failed target and stops; it never becomes infrastructure repair or a Quinn ops-state incident.
 
-**Stop condition:** one task per pass; a task doing for more than three heartbeats without Quinn progress is escalated once to Tom.
+**Stop condition:** one task per pass; one research row per pass, oldest-first, and never a row already routed as this pass's `topCandidate`, never a row the unified queue classified `BLOCKED`, and never a super-task row while one of the research rows naming it as super-task is still open. A task doing for more than three heartbeats without Quinn progress is escalated once to Tom.
 
 **Growth trigger:** distinct cadence, repeated long actions, or optional maintenance means special cron; serialized multi-task handling means workflow.
 
