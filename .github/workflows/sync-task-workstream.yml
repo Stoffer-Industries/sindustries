@@ -89,11 +89,6 @@ jobs:
             exit 0
           fi
 
-          if [[ -z "${TASKS_API_TOKEN:-}" ]]; then
-            echo "::error::sync-task-workstream: no Tasks API credential is configured (PRODUCTION_TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN / TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN)."
-            exit 1
-          fi
-
           # The branch name is the only existing link from a PR back to a task:
           # `task-{first 8 chars of the task UUID}-{slug}`.
           if [[ ! "$HEAD_REF" =~ ^task-([0-9a-fA-F]{8})-[a-zA-Z0-9._-]+$ ]]; then
@@ -102,6 +97,15 @@ jobs:
             exit 0
           fi
           TASK_PREFIX="${BASH_REMATCH[1],,}"
+
+          # The credential is only required once the PR is known to be a task PR, so a
+          # missing credential turns the task-PR checks red instead of every PR in the
+          # repo. A missing credential is a hard failure on purpose: a silent skip
+          # would hide a mechanism that never works.
+          if [[ -z "${TASKS_API_TOKEN:-}" ]]; then
+            echo "::error::sync-task-workstream: no Tasks API credential is configured (PRODUCTION_TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN / TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN)."
+            exit 1
+          fi
 
           # Resolve the task id. `q` narrows by title/description, so it is the cheap
           # path; the full board read is the fallback for a task whose description does
