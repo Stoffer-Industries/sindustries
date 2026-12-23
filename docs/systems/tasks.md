@@ -1,7 +1,7 @@
 # Tasks
 
 **Type:** System reference (data plane + workflows)
-**Last updated:** 2026-12-23 (implementer capacity gate delivery marker is line-scoped, task 0d017d05)
+**Last updated:** 2026-12-23 (narrow Workstream `Branch:`/`PR:` write section, task 0626a7b6)
 **Owner:** Rowan (engineering) · Quinn (workflow orchestration) · Tom (product)
 **Repos:** `Stoffer-Industries/sindustries`
 **App spec:** `apps/tasks/SPEC.md`
@@ -572,6 +572,7 @@ Base path: `/api/v1`
 | `POST` | `/tasks` | Create task |
 | `GET` | `/tasks/:id` | Get the complete task with comments, tags, dependencies, approvals, attention owners, derived workflowGates — the detail half of the [list summary](#list-summary-and-conditional-read) split |
 | `PATCH` | `/tasks/:id` | Partial update — status, priority, assignee, tags, specChecksum, description, dependsOnIds, attentionOwners. A status transition that violates an approval prerequisite is rejected with `409` and leaves the task unchanged — see [Enforced status transitions](#enforced-status-transitions) |
+| `PATCH` | `/tasks/:id/workstreams` | Narrow write for the `**Workstreams**` block's `Branch:`/`PR:` lines — it never accepts acceptance-criteria text, so it cannot trip the spec drift guard. See [Narrow Workstream `Branch:`/`PR:` write](#narrow-workstream-branchpr-write-patch-tasksidworkstreams) |
 | `DELETE` | `/tasks/:id` | Soft archive (sets archivedAt) |
 | `GET` | `/tasks/:id/comments` | List comments |
 | `POST` | `/tasks/:id/comments` | Add comment (drift-tolerant) |
@@ -768,6 +769,94 @@ buffer it. `infra/cloud/platform/nginx.conf.template` routes
 `/api/v1/tasks/stream` (and the provider host's `/tasks-api/api/v1/tasks/stream`
 fallback) with `proxy_buffering off` and a long read timeout. With default
 buffering the frames are held until the buffer fills and the stream looks dead.
+
+---
+
+### Narrow Workstream `Branch:`/`PR:` write (`PATCH /tasks/:id/workstreams`)
+
+`PATCH /api/v1/tasks/:id/workstreams` (task `0626a7b6`) is a **narrow** write for the two
+record-only lines of a task's `**Workstreams**` block. It exists because the general
+`PATCH /tasks/:id` takes the **whole** description: a caller that only wants to refresh
+`Branch:`/`PR:` must reproduce the acceptance-criteria text byte-for-byte, and a botched
+reproduction trips the spec drift guard and flags the approval for revocation. That cost is
+why the update was skipped under time pressure in the first place — the record was allowed to
+go stale because the safe write was too scary to make. This endpoint makes the write narrow
+enough that an automated caller (a PR-event webhook, the `pr-open` tooling) can make it
+without ever holding the description.
+
+**The request.** Every field is an optional string, but at least one of `branch` / `pr` must
+be present.
+
+| Field | Meaning |
+|---|---|
+| `branch` | The branch name to record on the selected bullet's `Branch:` line. Empty (after trimming) is rejected. |
+| `pr` | The PR URL to record. Empty (after trimming) is rejected. |
+| `prState` | Optional state annotation for `pr` — one of `opened`, `ready_for_review`, `merged`, `closed`. |
+| `owner` | Which workstream bullet to write. Needed only when the task has more than one bullet. |
+
+**The response.** `200` with the full task payload under `data`, plus `changed: true|false`.
+A replay that produces the same description answers `changed: false` and writes nothing —
+the write is idempotent by construction.
+
+**Which bullet is written.** The section shape mirrors the Lobster's Rust parser
+(`agents/workflows/feature-task/src/product_spec_parsing.rs`): a `**Workstreams**` heading,
+then top-level `- ` bullets, each carrying an `Owner:` tag. A bullet with no `Owner:` tag
+defaults to `Implementer`.
+
+- With `owner` given, the bullet whose owner matches (case-insensitively) is selected.
+- With no `owner`, a task that has exactly one bullet is unambiguous and that bullet is selected.
+- **Anything else is refused.** More than one candidate is `409 WORKSTREAM_OWNER_AMBIGUOUS`
+  ("name the owner explicitly"); an owner that is not on the task is
+  `404 WORKSTREAM_OWNER_NOT_FOUND`. An ambiguous task must not be silently mis-recorded —
+  guessing which bullet was meant writes a truthful-looking value into the wrong place.
+
+**The AC-text-invariance guarantee.** The endpoint never accepts acceptance-criteria text,
+and it rewrites only the `Branch:` / `PR:` lines of the selected bullet (inserting them
+directly after that bullet's `Owner:` line when the bullet has neither). Every other byte of
+the description comes back unchanged, so the AC text is byte-identical **by construction** —
+and the route asserts it anyway before writing: if `acceptanceCriteriaText(new)` ever differs
+from `acceptanceCriteriaText(old)`, the write is refused with `409 AC_TEXT_CHANGED`. The
+stored `specChecksum` is never recomputed and never resynced by this endpoint; it stays
+LOCKED, so a workstream refresh can never flag spec drift and can never revoke a Tom or Quinn
+approval. (Contrast `PATCH /tasks/:id` with `resyncSpecChecksum: true`, which is restricted
+to Tom and Quinn precisely because that write *does* change the AC baseline.)
+
+**The PR list is additive, never destructive.** A task may legitimately list many PRs (one
+task in the field lists 29). Existing entries are kept, de-duplicated by URL, and the new URL
+is appended; a URL that is already present keeps its position and only has its state
+annotation refreshed, so replaying an event is a no-op. The `(pending)` sentinel is treated as
+an empty list and is replaced on the first real write. The list is never truncated.
+
+**Concurrency and change notification.** The description update and the durable change-cursor
+row commit in one transaction. Two concurrent writers can still race on the description (the
+row is not locked), so a lost update can at worst revert another workstream field — it can
+never revert the AC text, because no writer sends AC text. The `TaskListRevision` and
+`TaskProjectionRevision` database triggers fire on the `Task` row update, so the list and
+projection ETags invalidate automatically; no manual revision bump is needed and none is done.
+
+**Auth.** The route sits behind the same `requireAuthenticatedUser` chain as the rest of
+`/api/v1/tasks` — no separate credential, no new auth path. The authenticated actor is
+recorded as the change actor.
+
+**Errors.**
+
+| Status | Code | Cause |
+|---|---|---|
+| `400` | `INVALID_TASK_ID` | The id is not a 36-char UUID. |
+| `400` | `INVALID_WORKSTREAM_FIELD` | A supplied field is not a string. |
+| `400` | `WORKSTREAM_FIELDS_REQUIRED` | Neither `branch` nor `pr` was supplied. |
+| `400` | `BRANCH_EMPTY` / `PR_EMPTY` | The value is empty after trimming. |
+| `400` | `INVALID_PR_STATE` | `prState` is not one of the four known states. |
+| `400` | `WORKSTREAMS_SECTION_MISSING` | The description has no `**Workstreams**` section. |
+| `404` | `TASK_NOT_FOUND` | No live (unarchived) task with that id. |
+| `404` | `WORKSTREAM_OWNER_NOT_FOUND` | The named owner has no bullet on this task. |
+| `409` | `WORKSTREAM_OWNER_AMBIGUOUS` | More than one candidate bullet; name the owner. |
+| `409` | `AC_TEXT_CHANGED` | The write would change the AC text; refused by the invariance guard. |
+
+**What it does not do.** `Branch:`/`PR:` remain **record-only**: no gate reads them, so a
+stale value still blocks nothing. The value of this endpoint is that the record stops lying
+at the moment the PR event happens — the correctness of the field comes from the write being
+in the same action as the PR, not from a sweep that repairs it afterwards.
 
 ---
 
@@ -1388,6 +1477,7 @@ The `409 SPEC_CHECKSUM_MISMATCH` response names the task id, the stored `specChe
 | `services/tasks-api/prisma/migrations/*_add_task_list_revision/`, `.../*_add_tag_list_revision_trigger/` | The `TaskListRevision` singleton row and the statement-level triggers that advance it (`Task`, `TaskTag`, `Tag`) |
 | `services/tasks-api/scripts/measure-list-egress.mjs` | The seeded, repeatable before/after egress measurement harness (`npm run measure:list-egress`) |
 | `services/tasks-api/src/routes/tasks/_spec.ts` | Canonical AC checksum, marker-only exception (`descriptionsDifferOnlyByApprovalMarker`), drift detection |
+| `services/tasks-api/src/routes/tasks/_workstreams.ts` | The narrow Workstream `Branch:`/`PR:` parser and writer behind `PATCH /tasks/:id/workstreams` |
 | `services/tasks-api/src/app.ts` | App wiring (middleware, CORS, route mounting) |
 | `agents/workflows/feature-task/src/main.rs` | Rust CLI dispatch and shared crate types; gate, reconciliation, archive, and resync behavior lives in focused sibling modules |
 | `agents/workflows/feature-task/Cargo.toml` | Crate manifest, deps (`serde`, `serde_json`, `ureq`, `clap`, `toml`) |
