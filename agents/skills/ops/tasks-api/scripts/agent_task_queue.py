@@ -1154,10 +1154,16 @@ def _build_attention_page_items(
 ) -> list[dict[str, Any]]:
     """Normalise attention-owner-fetched tasks into queue items.
 
-    A task already surfaced via the assignee bucket is skipped; the assignee
-    surface is always the primary signal. New entries carry ``kind:
-    ``attentionPage```, are always ``actionable``, and carry a reason that
-    identifies the page owner.
+    A task whose TOP attention owner is this lane's owner is always carried,
+    even when the same agent is also the assignee. The old rule dropped every
+    task already surfaced via the assignee bucket, which made an
+    ``assignee == X AND attentionOwners == [X]`` task invisible in X's
+    ``attentionPages`` - and therefore invisible as a top candidate for any
+    lane whose only route into work is the attention-page surface.
+
+    The task is NOT removed from the assignee bucket: it is carried in BOTH
+    surfaces. ``seen_ids`` is kept for callers that track what the assignee
+    bucket already holds, but it no longer suppresses a page item.
     """
     items: list[dict[str, Any]] = []
     for task in tasks:
@@ -1165,7 +1171,6 @@ def _build_attention_page_items(
         top_owner = top_attention_owner(task)
         if (
             not task_id
-            or task_id in seen_ids
             or not top_owner
             or top_owner.casefold() != attention_owner.strip().casefold()
         ):
@@ -1798,7 +1803,19 @@ def build_unified_queue(
                 "assignee": item.get("assignee"),
             }
         )
+    # A task that is BOTH the assignee's and this lane's attention page is
+    # carried once, as the attention page: the page is the more specific
+    # routing signal and it must be able to become the lane's top candidate.
+    # The task stays in the assignee bucket itself (and in actionableTaskCount)
+    # - only the unified queue de-duplicates it.
+    attention_page_ids = {
+        str(item.get("id") or "")
+        for item in (routed_task_items or [])
+        if item.get("kind") == "attentionPage" and item.get("id")
+    }
     for item in task_items:
+        if str(item.get("id") or "") in attention_page_ids:
+            continue
         items.append(
             {
                 "kind": "task",
