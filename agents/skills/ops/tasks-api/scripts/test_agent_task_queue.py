@@ -1275,8 +1275,12 @@ class AgentTaskQueueTest(unittest.TestCase):
 
         self.assertEqual([], approvals)
 
-    def test_attention_page_dedups_against_assignee_bucket(self):
-        # Same task id returned through both surfaces must surface ONCE.
+    def test_attention_page_survives_the_assignee_bucket(self):
+        # A task that is BOTH this lane's assignee task AND its attention page
+        # is carried in BOTH surfaces: the page is no longer suppressed by the
+        # assignee bucket (task 58e5523b - the old rule made such a task
+        # invisible in the only surface some lanes have). It is still carried
+        # ONCE in the unified queue - as the attention page.
         shared_task = implementation_task(
             id="00000000-0000-0000-0000-000000000099",
             title="Already in my queue",
@@ -1296,8 +1300,36 @@ class AgentTaskQueueTest(unittest.TestCase):
             ],
             seen,
         )
-        self.assertEqual(1, len(items))
-        self.assertEqual("New attention page", items[0]["title"])
+        self.assertEqual(2, len(items))
+        self.assertEqual(
+            ["Already in my queue", "New attention page"],
+            [item["title"] for item in items],
+        )
+        # The task stays in the assignee bucket too.
+        self.assertIn(
+            "00000000-0000-0000-0000-000000000099",
+            {str(item.get("id") or "") for item in task_queue["items"]},
+        )
+        # ... and the unified queue carries it once, as the attention page.
+        queue = agent_task_queue.build_unified_queue(
+            task_queue["items"],
+            [],
+            {
+                "authoredPrConflicts": [],
+                "authoredPrFeedback": [],
+                "mergeCandidates": [],
+                "authoredDraftPrs": [],
+                "reviewRequests": [],
+            },
+            items,
+        )
+        shared_rows = [
+            row
+            for row in queue
+            if row.get("id") == "00000000-0000-0000-0000-000000000099"
+        ]
+        self.assertEqual(1, len(shared_rows))
+        self.assertEqual("attentionPage", shared_rows[0]["kind"])
 
     def test_attention_page_items_carry_actionable_flag_and_owner(self):
         task = implementation_task(
