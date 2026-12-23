@@ -1050,27 +1050,43 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
         return {}
 
 
+# The completeness facts of every filtered read this run made (task
+# 1d2143a2 AC3). The queue envelope carries them, so a reader can tell a
+# complete population from a partial one instead of reading a truncated
+# list as the whole board.
+_READ_COMPLETENESS: list[dict[str, Any]] = []
+
+
+def _record_read_completeness(read_name: str, read) -> None:
+    """Record one filtered read's census (rows read / distinct / pages / ...)."""
+    census = read.census()
+    census["read"] = read_name
+    _READ_COMPLETENESS.append(census)
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=50,
         status=list(ACTIVE_STATUSES),
         assignee=assignee,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("assignee", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> list[dict[str, Any]]:
     """Fetch active tasks whose current outstanding gate is owned by ``name``."""
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         workflow_gate_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("workflowGateOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _current_outstanding_gate_for_owner(
@@ -1138,13 +1154,14 @@ def fetch_attention_owner_tasks(name: str, base_url: str | None = None) -> list[
     merging into the heartbeat queue (task ``d8fbe750``).
     """
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         attention_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("attentionOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _build_attention_page_items(
@@ -1958,6 +1975,7 @@ def main() -> None:
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
     reset_task_detail_cache()
+    _READ_COMPLETENESS.clear()
     global _PR_HYDRATION_DEGRADE_REASON, _REPO_COVERAGE, _CREDENTIAL_RESOLUTION
     _PR_HYDRATION_DEGRADE_REASON = None
     _REPO_COVERAGE = {}
@@ -2050,6 +2068,23 @@ def main() -> None:
     # PRs" — see infra/runbooks/agent-github-identity-profile-unprovisioned.md.
     if _PR_HYDRATION_DEGRADE_REASON is not None:
         queue["prHydrationDegraded"] = _PR_HYDRATION_DEGRADE_REASON
+    # Every filtered read this run made, with its completeness facts (task
+    # 1d2143a2 AC3). A reader that gets a population without this cannot
+    # tell a complete read from a bounded one.
+    queue["readCompleteness"] = list(_READ_COMPLETENESS)
+    bounded_reads = [row for row in _READ_COMPLETENESS if row.get("bounded")]
+    if bounded_reads:
+        # A bounded read is PARTIAL. It is never dressed as complete: the
+        # envelope says so, and stderr says so too.
+        queue["taskReadDegraded"] = {
+            "reason": "filtered-task-read-bounded",
+            "reads": bounded_reads,
+        }
+        _log(
+            "a filtered task read hit the client page budget; the reported "
+            "population is PARTIAL",
+            verbose_only=False,
+        )
     queue["taskProjectionOmissionCount"] = len(_TASK_PROJECTION_OMITTED_IDS)
     if _TASK_PROJECTION_OMITTED_IDS:
         queue["taskProjectionDegraded"] = {

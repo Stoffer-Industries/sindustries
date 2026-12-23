@@ -40,6 +40,33 @@ def task(**overrides):
     return value
 
 
+def _fake_read(rows=(), *, bounded=False):
+    """A stand-in for the client's ``TaskReadResult`` (rows + census).
+
+    The queue reads through the census-carrying read, so a test that
+    intercepts the client has to answer with a census as well as rows.
+    """
+
+    class _Read:
+        def __init__(self):
+            self.rows = list(rows)
+            self.bounded = bounded
+            self.exhausted = not bounded
+
+        def census(self):
+            return {
+                "rowsRead": len(self.rows),
+                "distinctTasks": len(self.rows),
+                "pagesRead": 1,
+                "exhausted": self.exhausted,
+                "bounded": self.bounded,
+                "filter": "test",
+                "truncated": False,
+            }
+
+    return _Read()
+
+
 def implementation_task(**overrides):
     value = task(
         comments=[{"text": "[tech-design] https://example.test/design"}],
@@ -391,7 +418,7 @@ class AgentTaskQueueTest(unittest.TestCase):
 
     def test_fetch_keeps_open_untyped_ops_tasks_outside_active_classifier(self):
         with (
-            patch.object(agent_task_queue.tasks_api_client, "list_tasks", return_value=[]) as list_tasks,
+            patch.object(agent_task_queue.tasks_api_client, "list_tasks_with_census", return_value=_fake_read([])) as list_tasks,
             patch.object(agent_task_queue.tasks_api_client, "get_base_url", return_value="http://test/api/v1"),
         ):
             agent_task_queue.fetch_agent_tasks("Quinn")
@@ -918,7 +945,7 @@ class AgentTaskQueueTest(unittest.TestCase):
 
     def test_workflow_gate_owner_tasks_calls_current_gate_filter(self):
         with patch.object(
-            agent_task_queue.tasks_api_client, "list_tasks", return_value=[]
+            agent_task_queue.tasks_api_client, "list_tasks_with_census", return_value=_fake_read([])
         ) as list_tasks, patch.object(
             agent_task_queue.tasks_api_client,
             "get_base_url",
@@ -1067,8 +1094,8 @@ class AgentTaskQueueTest(unittest.TestCase):
     def test_attention_owner_tasks_calls_list_with_attention_owner_filter(self):
         with patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[],
+            "list_tasks_with_census",
+            return_value=_fake_read([],)
         ) as list_tasks, patch.object(
             agent_task_queue.tasks_api_client,
             "get_base_url",
@@ -1090,8 +1117,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1116,8 +1143,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=summaries,
+            "list_tasks_with_census",
+            return_value=_fake_read(summaries,)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1141,8 +1168,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1179,8 +1206,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1207,8 +1234,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1231,8 +1258,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1256,8 +1283,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1784,6 +1811,50 @@ class IdentityDegradeTest(unittest.TestCase):
         )
         stack.enter_context(patch.object(agent_task_queue, "print"))
         return stack
+
+    def test_envelope_carries_the_read_completeness_facts(self):
+        """AC3: the queue envelope says whether the population is complete."""
+
+        def _fake_fetch(*_args, **_kwargs):
+            agent_task_queue._record_read_completeness("assignee", _fake_read())
+            return []
+
+        stack = self._patched_main()
+        with stack:
+            stack.enter_context(
+                patch.object(
+                    agent_task_queue, "fetch_agent_tasks", side_effect=_fake_fetch
+                )
+            )
+            agent_task_queue.main()
+            payload = json.loads(agent_task_queue.print.call_args[0][0])
+        self.assertIn("readCompleteness", payload)
+        self.assertEqual(payload["readCompleteness"][0]["read"], "assignee")
+        self.assertTrue(payload["readCompleteness"][0]["exhausted"])
+        self.assertNotIn("taskReadDegraded", payload)
+
+    def test_a_bounded_read_is_reported_not_dressed_as_complete(self):
+        """A bounded read is PARTIAL and the envelope has to say so."""
+
+        def _fake_fetch(*_args, **_kwargs):
+            agent_task_queue._record_read_completeness(
+                "assignee", _fake_read(bounded=True)
+            )
+            return []
+
+        stack = self._patched_main()
+        with stack:
+            stack.enter_context(
+                patch.object(
+                    agent_task_queue, "fetch_agent_tasks", side_effect=_fake_fetch
+                )
+            )
+            agent_task_queue.main()
+            payload = json.loads(agent_task_queue.print.call_args[0][0])
+        self.assertTrue(payload["readCompleteness"][0]["bounded"])
+        self.assertEqual(
+            payload["taskReadDegraded"]["reason"], "filtered-task-read-bounded"
+        )
 
     def test_identity_provisioned_true_when_only_profile_dir_exists(self):
         """Profile-only agents (Rowan has no ROWAN_GITHUB_TOKEN) stay provisioned."""
