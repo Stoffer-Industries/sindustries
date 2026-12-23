@@ -147,7 +147,17 @@ class Redactor:
         for line in value.splitlines():
             stripped = line.strip()
             if any(stripped.startswith(marker) for marker in DELIVERY_MARKERS):
-                lines.append(f"{stripped.split()[0]} {self.next_pr_url()}")
+                # A marker LINE keeps its URL shape exactly: a marker line that
+                # names a PR stays a marker line that names a PR, and a marker
+                # line that names NO PR stays that way. Collapsing the two
+                # would change what the recording says about delivery — the
+                # gate's rule is that the PR URL must be ON THE MARKER LINE,
+                # so synthesising a URL onto a marker line that had none
+                # would record a delivery that never happened.
+                if DELIVERY_PR_URL.search(stripped):
+                    lines.append(f"{stripped.split()[0]} {self.next_pr_url()}")
+                else:
+                    lines.append(stripped.split()[0])
                 continue
             markers = MARKER_TOKEN.findall(line)
             urls = ANY_URL.findall(line)
@@ -197,14 +207,21 @@ class Redactor:
 
 
 def is_delivered(comments: list[dict]) -> bool:
-    """The live rule: a marker LINE that names a parseable PR URL."""
+    """The live rule: a marker LINE that names a parseable PR URL on that line.
+
+    The URL must be on the MARKER LINE, not anywhere in the comment body — the
+    platform's own rule is line-scoped, and matching the URL across the body
+    would read a marker line that names no PR as delivered whenever the
+    comment quotes an unrelated PR URL elsewhere.
+    """
     for comment in comments:
         text = comment.get("text") or comment.get("body") or ""
-        has_marker = any(
-            line.strip().startswith(DELIVERY_MARKERS) for line in text.splitlines()
-        )
-        if has_marker and DELIVERY_PR_URL.search(text):
-            return True
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not any(stripped.startswith(marker) for marker in DELIVERY_MARKERS):
+                continue
+            if DELIVERY_PR_URL.search(stripped):
+                return True
     return False
 
 
@@ -387,8 +404,8 @@ def main() -> int:
             "undelivered": undelivered,
             "implementers": implementers,
             "rule": (
-                "delivered == a comment whose line starts with [implementer-prs] or "
-                "[rowan-prs] and whose text names a parseable PR URL"
+                "delivered == a comment LINE that starts with [implementer-prs] or "
+                "[rowan-prs] and that same line names a parseable PR URL"
             ),
         },
         "listRows": redacted_list,

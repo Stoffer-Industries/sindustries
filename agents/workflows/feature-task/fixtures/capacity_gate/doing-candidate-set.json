@@ -23,7 +23,7 @@
       "Person C",
       "Person D"
     ],
-    "rule": "delivered == a comment whose line starts with [implementer-prs] or [rowan-prs] and whose text names a parseable PR URL"
+    "rule": "delivered == a comment LINE that starts with [implementer-prs] or [rowan-prs] and that same line names a parseable PR URL"
   },
   "listRows": [
     {

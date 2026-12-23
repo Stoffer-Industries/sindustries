@@ -1,7 +1,7 @@
 # Tasks
 
 **Type:** System reference (data plane + workflows)
-**Last updated:** 2026-12-23 (implementer capacity gate counted set, task 0d017d05)
+**Last updated:** 2026-12-23 (implementer capacity gate delivery marker is line-scoped, task 0d017d05)
 **Owner:** Rowan (engineering) · Quinn (workflow orchestration) · Tom (product)
 **Repos:** `Stoffer-Industries/sindustries`
 **App spec:** `apps/tasks/SPEC.md`
@@ -1133,7 +1133,7 @@ Both the feature-task and code-task readiness stages run the same implementer-ca
 
 Everything else is ignored. In particular the count does **not** read `attentionOwners`: a `doing` task whose attention head names somebody else still consumes the implementer's slot until it delivers, and reconciling the attention stack cannot move the count at all (task `0d017d05`).
 
-**The delivery marker.** A task counts as *delivered* when one of its comments contains a line starting with `[implementer-prs]` (or its `[rowan-prs]` sibling) **and** that same comment names a parseable GitHub PR URL. A marker comment carrying no PR URL is **not** delivery — the marker records the intent, the URL records the delivery — so the task still consumes a slot. The marker vocabulary lives in one constant in the crate (`lobster_state.rs::DELIVERY_MARKERS`) and a unit test pins that constant against the server's own source (`include_str!` over the delivery-evidence migration SQL), so the two copies cannot drift silently.
+**The delivery marker.** A task counts as *delivered* when one of its comments contains a line starting with `[implementer-prs]` (or its `[rowan-prs]` sibling) **and** that same **line** names a parseable GitHub PR URL. A marker line carrying no PR URL is **not** delivery — the marker records the intent, the URL records the delivery — so the task still consumes a slot. The URL must be on the **marker line** itself: an unrelated PR URL quoted elsewhere in the same comment does **not** make the task delivered, because matching the URL across the whole comment body would fail open and release a capacity slot on a stranger's URL. The marker vocabulary lives in one constant in the crate (`lobster_state.rs::DELIVERY_MARKERS`); one unit test pins that constant against the server's own source (`include_str!` over the delivery-evidence migration SQL) and a second pins the server clause's **line-scoped shape**, so the two copies cannot drift silently. The crate's rule is **stricter** than the server's clause — the server treats a line-start marker as delivery evidence with no URL requirement — so the crate can only ever count **more** tasks against the limit, never fewer. The divergence and its direction are recorded in `docs/specs/feature-task-capacity-gate-doing-count-tech-design.md` §4.5.
 
 **Delivery evidence comes from the detail route.** The Tasks API list route does not project comment bodies, so each candidate needs one detail-route read (`GET /tasks/:id`) before its delivery state is known. That read is bounded to the implementer's own `doing` candidates — never a board scan — so it does not re-create the bulk comment join that task `61a4a22b` measured and PR #1300 removed. A detail read that **fails** counts the candidate as undelivered (a capacity limit must not be released by a transport blip) and raises a warning naming the task id.
 
