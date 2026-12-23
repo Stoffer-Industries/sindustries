@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 task_id: 0123550d-abe7-45c0-aa4c-1f75fd15e5bf
 product_spec: n/a (code task; the task description is the source of truth)
 owner: Rowan

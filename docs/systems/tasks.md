@@ -576,7 +576,7 @@ The guard is enforced at the API rather than in the Lobster because the Lobster 
 
 The two layers do not agree exactly, and should not be described as if they do. The API checks the approval row's state; the Lobster's stricter `qa_agent_verified` predicate also excludes the comment-derived `[qa-agent-deferred]` and `[qa-agent-blocked]` markers, which the API cannot see. The API is the floor, the Lobster is the stricter of the two.
 
-Read-only identification of tasks that already reached a gate without the grant is available from `agents/skills/ops/tasks-api/scripts/identify_skipped_qa_tasks.py`. It writes nothing — it only reports, with the repair options per task.
+Read-only identification of tasks that already reached a gate without the grant is available from `agents/skills/ops/tasks-api/scripts/identify_skipped_qa_tasks.py`. It writes nothing — it only reports, with the repair options per task. The audit discovers `acceptance` and `done` candidates from the bounded list summary, discards task types whose required-approval policy does not include `qa_agent`, then hydrates only the remaining candidates through the shared ETag-cached `GET /tasks/:id/workflow-projection` client. Approval classification therefore comes from bounded per-task rows (`approved` and active is excluded; pending, rejected, or revoked is `skipped_gate`; no row is `no_gate_row`) without adding approvals or comment bodies back to the hot collection route. A list, policy, malformed projection, or projection-read failure aborts the audit rather than publishing a partial population.
 
 ---
 
