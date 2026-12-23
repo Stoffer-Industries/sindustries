@@ -396,8 +396,15 @@ fn implementer_capacity_blocks_at_two_existing_doing_tasks() {
     );
 }
 
+/// Was `implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owners`
+/// — the name states the rule this change removes, so it was renamed when the
+/// test was updated to the new counted-set rule (AC2).
 #[test]
-fn implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owners() {
+fn implementer_capacity_counts_undelivered_tasks_whose_attention_head_is_another_person() {
+    // The attention stack is a ROUTING stack, not a statement of who still
+    // holds implementation work (task `0d017d05` AC1): an UNDELIVERED
+    // `doing` task consumes a slot even when its attention head names
+    // somebody else.
     let tasks = vec![
         Task {
             id: "other-doing-1".to_string(),
@@ -415,14 +422,14 @@ fn implementer_capacity_ignores_assigned_tasks_actioned_by_other_attention_owner
         },
     ];
 
-    assert!(
-        lobster_state::implementer_doing_capacity_failures(&tasks, "current-task", "Rowan")
-            .is_empty()
+    assert_eq!(
+        lobster_state::implementer_doing_capacity_failures(&tasks, "current-task", "Rowan"),
+        vec!["Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string()]
     );
 }
 
 #[test]
-fn implementer_capacity_counts_repeated_assignee_when_they_are_top_owner() {
+fn implementer_capacity_counts_undelivered_tasks_regardless_of_attention_head() {
     let tasks = vec![
         Task {
             id: "other-doing-1".to_string(),
@@ -441,8 +448,47 @@ fn implementer_capacity_counts_repeated_assignee_when_they_are_top_owner() {
     ];
 
     assert_eq!(
-        lobster_state::implementer_doing_capacity_failures(&tasks, "current-task", "Rowan").len(),
-        1
+        lobster_state::implementer_doing_capacity_failures(&tasks, "current-task", "Rowan"),
+        vec!["Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string()]
+    );
+}
+
+#[test]
+fn implementer_capacity_does_not_count_delivered_doing_tasks() {
+    // A `doing` task that has delivered has left implementation and consumes
+    // no slot, whoever its attention row names (task `0d017d05` AC1).
+    let tasks = vec![
+        Task {
+            id: "delivered-1".to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            attention_owners: vec!["Rowan".to_string()],
+            comments: vec![TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1300"
+                        .to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        },
+        Task {
+            id: "delivered-2".to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            comments: vec![TaskComment {
+                text: Some(
+                    "[rowan-prs] https://github.com/Stoffer-Industries/sindustries/pull/1302".to_string(),
+                ),
+                ..TaskComment::default()
+            }],
+            ..Task::default()
+        },
+    ];
+
+    assert!(
+        lobster_state::implementer_doing_capacity_failures(&tasks, "current-task", "Rowan")
+            .is_empty()
     );
 }
 
