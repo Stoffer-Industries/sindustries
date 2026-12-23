@@ -393,7 +393,23 @@ pub(crate) fn retire_stale_fingerprint(state: &mut LobsterState) -> bool {
 ///      implementation has already been delivered (task `e3a3f373` D1).
 ///   6. Transition to `doing` when satisfied.
 pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
-    let mut env = api_client::read_envelope()?;
+    let env = api_client::read_envelope()?;
+    code_task_ready_checks_with_envelope(args, env)
+}
+
+/// The `code_task_ready_checks` body, with the envelope supplied by the
+/// caller instead of read from stdin.
+///
+/// The CLI wrapper (`code_task_ready_checks`) reads the previous stage's
+/// envelope from stdin; this seam lets the contract test drive the very same
+/// body with a hand-built envelope, so the stage can be exercised end to end
+/// without a live Tasks API (task `e3a3f373` AC5). The behaviour of the
+/// stage is identical either way — the seam only moves where the envelope
+/// comes from.
+pub(crate) fn code_task_ready_checks_with_envelope(
+    args: StageArgs,
+    mut env: Envelope,
+) -> Result<Envelope> {
     reconcile_workflow_attention(&args, &mut env)?;
     env.lobster_state.workflow = lobster_state::workflow_for_task(&env.task);
     let manual_failures = brain_spec_lifecycle::manual_block_failures(&env.task);
