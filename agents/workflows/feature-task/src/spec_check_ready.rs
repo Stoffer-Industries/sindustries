@@ -232,8 +232,17 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         lobster_state::list_all_active_tasks(&args.base_url),
     ) {
         let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
+        let (counted, warnings) = lobster_state::resolve_delivery_state(
+            |task_id| api_client::api_get_task(&args.base_url, task_id),
             &tasks,
+            implementer,
+            current_id,
+        );
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        failures.extend(lobster_state::implementer_doing_capacity_failures(
+            &counted,
             current_id,
             implementer,
         ));
@@ -383,8 +392,17 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         lobster_state::list_all_active_tasks(&args.base_url),
     ) {
         let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
+        let (counted, warnings) = lobster_state::resolve_delivery_state(
+            |task_id| api_client::api_get_task(&args.base_url, task_id),
             &tasks,
+            implementer,
+            current_id,
+        );
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        failures.extend(lobster_state::implementer_doing_capacity_failures(
+            &counted,
             current_id,
             implementer,
         ));
