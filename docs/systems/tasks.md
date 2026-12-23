@@ -909,6 +909,34 @@ recorded against the task, not silently decided here.
 PR event through the same path. That is how the AC4 regression cases are exercised against
 `feb028e2` and `a40542a6`: the write is idempotent, so a replay is safe to run repeatedly.
 
+#### The agent-side path (`set-task-workstream.sh`)
+
+The workflow above is mechanism (A). The agent's own PR command sequence is mechanism (B), and
+it is the same write through the same endpoint: `agents/skills/dev/pr-open/scripts/set-task-workstream.sh`.
+
+The script resolves the task from the branch name (`task-{first 8 chars of the task UUID}-{slug}`
+— the only link from a PR back to a task), using the same two-step resolution the workflow uses
+(a `?q=`-narrowed list read filtered by id prefix, then one board read as the fallback), then
+issues one `PATCH /api/v1/tasks/:id/workstreams` and reads the task back in the same run. It
+derives the PR state from GitHub when `--pr-state` is not given (`OPEN` + draft -> `opened`,
+`OPEN` + not draft -> `ready_for_review`, `MERGED` -> `merged`, `CLOSED` -> `closed`), and
+`--dry-run` resolves and prints without writing.
+
+**It exits non-zero when the write does not land, and that failure is meant to fail the PR
+command sequence.** A `404` means the endpoint is not deployed on the target host; a `409` means
+the task has more than one workstream bullet, so the endpoint refuses to guess which one to
+write and the caller must name the owner with `--owner`. Neither is swallowed.
+
+The script replaced a prose step in `pr-open/SKILL.md` §5 that told the agent to PATCH the task
+description by hand. That step was the defect: it sat after `gh pr create` / `gh pr ready`, it
+was the step most likely to be dropped when the command sequence failed, and it sent the whole
+description back (so a botched write could trip spec drift and revoke an approval). The skill
+now carries the script as part of the same sequence, and `pr-process/SKILL.md` carries the
+matching calls for the ready-for-review and merge moments.
+
+Because both mechanisms write the same values, whichever lands first the record is correct and
+the second is a no-op.
+
 ---
 
 ## Consumers and runbook
