@@ -769,6 +769,46 @@ def list_tasks_envelope(
     return body if isinstance(body, dict) else {}
 
 
+# A client-side page budget. Hitting it makes the read PARTIAL and the
+# result says so; a partial read is never returned as a complete one.
+MAX_TASK_READ_PAGES = 50
+
+
+class TaskReadBudgetExceeded(RuntimeError):
+    """A filtered read would have handed back a partial population.
+
+    ``list_tasks`` answers with a bare list, so it has no way to say "this
+    is only part of the population" — the rows would look exactly like a
+    complete answer. A read that cannot be completed therefore RAISES
+    instead of returning a truncated list dressed as a complete one
+    (task ``1d2143a2`` AC6). Use ``list_tasks_with_census`` when the
+    caller wants the completeness facts instead of a bare list.
+    """
+
+
+class _ReadBudget:
+    """A page budget that is GLOBAL to one logical read.
+
+    ``list_tasks(status=[...])`` reads one status at a time and merges the
+    results, so a per-status budget would make the real ceiling
+    ``limit x len(statuses) x pages`` and nobody computes that number. One
+    budget, one read, one ``bounded`` flag.
+    """
+
+    def __init__(self, max_pages: int):
+        self.max_pages = max(1, int(max_pages))
+        self.pages_used = 0
+        self.exhausted = False
+
+    def take(self) -> bool:
+        """Consume one page of the budget; False once the budget is gone."""
+        if self.pages_used >= self.max_pages:
+            self.exhausted = True
+            return False
+        self.pages_used += 1
+        return True
+
+
 def list_tasks(
     limit: int = 20,
     status: str | list[str] | None = None,
@@ -783,28 +823,29 @@ def list_tasks(
     *,
     fresh: bool = False,
     token: str | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
     **extra_params,
 ) -> list:
     """List tasks with optional filters. Returns list of task dicts.
+
+    COMPLETE, or LOUD. The read follows ``page.nextCursor`` to exhaustion,
+    so a caller can never receive 20 rows and believe the population is 20
+    (task ``1d2143a2`` AC1). ``limit`` is the PAGE SIZE now, not a cap on
+    the population.
+
+    A read that cannot be completed inside the client page budget RAISES
+    ``TaskReadBudgetExceeded`` rather than returning a partial population
+    dressed as a complete one (AC6). ``list_tasks_with_census`` is the
+    same read without the bare-list shape: it returns the census (rows
+    read / distinct tasks / pages / exhausted / bounded / filter) so a
+    consumer can reconcile the numbers.
 
     The read is conditional: the client's durable cache holds the ETag and
     the last-good body for this exact query, so an unchanged board answers
     with a 304 instead of a full collection payload. ``fresh=True`` forces
     an unconditional read — that is the write-then-verify path.
     """
-    base = base_url or get_base_url()
-    # If multiple statuses requested, fan out one call per status and merge.
-    if isinstance(status, list):
-        results = []
-        for s in status:
-            results.extend(list_tasks(limit=limit, status=s, assignee=assignee,
-                                       blocked=blocked, ready=ready, priority=priority,
-                                       q=q, workflow_gate_owner=workflow_gate_owner,
-                                       attention_owner=attention_owner,
-                                       base_url=base_url, fresh=fresh, token=token,
-                                       **extra_params))
-        return results
-    envelope = list_tasks_envelope(
+    read = list_tasks_with_census(
         limit=limit,
         status=status,
         assignee=assignee,
@@ -817,10 +858,106 @@ def list_tasks(
         base_url=base_url,
         fresh=fresh,
         token=token,
+        max_pages=max_pages,
         **extra_params,
     )
-    data = envelope.get("data")
-    return data if isinstance(data, list) else []
+    if read.bounded:
+        census = read.census()
+        sys.stderr.write(
+            "[tasks-api] ERROR: filtered task read is PARTIAL and cannot be "
+            f"returned as a complete population: {census}\n"
+        )
+        raise TaskReadBudgetExceeded(
+            "filtered task read was PARTIAL and cannot be returned as a "
+            f"complete population: {census}"
+        )
+    return read.rows
+
+
+def list_tasks_with_census(
+    limit: int = 20,
+    status: str | list[str] | None = None,
+    assignee: str | None = None,
+    blocked: bool | None = None,
+    ready: bool | None = None,
+    priority: str | None = None,
+    q: str | None = None,
+    workflow_gate_owner: str | None = None,
+    attention_owner: str | None = None,
+    base_url: str | None = None,
+    *,
+    fresh: bool = False,
+    token: str | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
+    **extra_params,
+) -> TaskReadResult:
+    """The completeness-aware read behind ``list_tasks``.
+
+    Same filter surface as ``list_tasks``, but the answer is a
+    ``TaskReadResult``: the rows AND the census (rows read, distinct tasks,
+    pages read, exhausted, bounded, the filter that was applied). A status
+    LIST is read one status at a time — the server takes a single status
+    per query — and merged under ONE global page budget.
+    """
+    base = (base_url or get_base_url()).rstrip("/")
+    headers = _auth_headers(token)
+    statuses = list(status) if isinstance(status, list) else ([status] if status else [])
+    budget = _ReadBudget(max_pages)
+
+    rows: list = []
+    seen: set[str] = set()
+    rows_read = 0
+    pages_read = 0
+    exhausted = True
+    bounded = False
+    filter_parts: list[str] = []
+
+    for one_status in statuses or [None]:
+        query_filters = _list_query_params(
+            limit=limit,
+            status=one_status,
+            assignee=assignee,
+            blocked=blocked,
+            ready=ready,
+            priority=priority,
+            q=q,
+            workflow_gate_owner=workflow_gate_owner,
+            attention_owner=attention_owner,
+            **extra_params,
+        )
+        filter_parts.append(normalized_list_path(query_filters).removeprefix("/tasks?"))
+        page_read = _read_population(
+            base,
+            limit=limit,
+            query_filters=query_filters,
+            headers=headers,
+            fresh=fresh,
+            budget=budget,
+        )
+        for row in page_read.rows:
+            task_id = row.get("id")
+            if task_id is not None:
+                if task_id in seen:
+                    continue
+                seen.add(task_id)
+            rows.append(row)
+        rows_read += page_read.rows_read
+        pages_read += page_read.pages_read
+        exhausted = exhausted and page_read.exhausted
+        bounded = bounded or page_read.bounded
+        if bounded:
+            break
+
+    return TaskReadResult(
+        rows=rows,
+        rows_read=rows_read,
+        distinct_tasks=len(rows),
+        pages_read=pages_read,
+        exhausted=exhausted,
+        bounded=bounded,
+        filter="&".join(part for part in filter_parts if part),
+        truncated=rows_read != len(rows),
+    )
 
 
 class TaskReadResult:
@@ -869,9 +1006,103 @@ class TaskReadResult:
         }
 
 
-# A client-side page budget. Hitting it makes the read PARTIAL and the
-# result says so; a partial read is never returned as a complete one.
-MAX_TASK_READ_PAGES = 50
+def _read_population(
+    base: str,
+    *,
+    limit: int,
+    query_filters: dict,
+    headers: dict | None = None,
+    fresh: bool = False,
+    budget: "_ReadBudget | None" = None,
+    fetch=None,
+) -> TaskReadResult:
+    """Follow ``page.nextCursor`` to exhaustion, de-duplicating by task id.
+
+    ONE paginator for the whole client. A short page is NEVER a stop
+    condition — the gate-narrowing route returns short pages that still have
+    more to read (the server's batch bound). Only ``hasNextPage === false``
+    means the source is exhausted.
+
+    The no-progress guard (tech design D4) ends the read when a page adds
+    zero new distinct ids, or when the cursor repeats: fifty pages of a
+    stuck cursor is fifty wasted calls and a silently wrong population.
+
+    ``fetch(query) -> body`` is the transport seam. It defaults to this
+    module's conditional read (the same one the scanner uses), so there is
+    ONE paginator and ONE transport, not two.
+    """
+    budget = budget or _ReadBudget(MAX_TASK_READ_PAGES)
+
+    if fetch is None:
+        def fetch(query: dict) -> dict:
+            path = normalized_list_path(query)
+            _status, body, _from_cache = conditional_get_json(
+                base, path, headers, fresh=fresh
+            )
+            return body or {}
+
+    rows_read = 0
+    pages_read = 0
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    exhausted = False
+    bounded = False
+    seen: dict = {}
+
+    while True:
+        if not budget.take():
+            bounded = True
+            break
+        query = dict(query_filters or {})
+        query.setdefault("limit", str(limit))
+        if cursor:
+            query["cursor"] = cursor
+        body = fetch(query) or {}
+        rows = body.get("data") if isinstance(body, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        meta = body.get("page") if isinstance(body, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+
+        pages_read += 1
+        rows_read += len(rows)
+        added = 0
+        for row in rows:
+            task_id = row.get("id")
+            if task_id is None:
+                continue
+            if task_id not in seen:
+                seen[task_id] = row
+                added += 1
+
+        has_next = bool(meta.get("hasNextPage"))
+        next_cursor = meta.get("nextCursor")
+        if not has_next:
+            exhausted = True
+            break
+        if not next_cursor:
+            # The server says there is more but gave no cursor to get it.
+            # The read is PARTIAL and must say so.
+            bounded = True
+            break
+        if added == 0 or next_cursor in seen_cursors:
+            # No-progress guard: the cursor is not advancing, so another
+            # page would read the same rows again.
+            bounded = True
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    population = list(seen.values())
+    return TaskReadResult(
+        rows=population,
+        rows_read=rows_read,
+        distinct_tasks=len(population),
+        pages_read=pages_read,
+        exhausted=exhausted,
+        bounded=bounded,
+        filter=normalized_list_path(query_filters or {}).removeprefix("/tasks?"),
+        truncated=rows_read != len(population),
+    )
 
 
 def list_tasks_complete(
@@ -900,61 +1131,9 @@ def list_tasks_complete(
     """
     base = (base_url or get_base_url()).rstrip("/")
 
-    def default_fetch(query: dict) -> dict:
-        path = normalized_list_path(query)
-        _status, body, _from_cache = conditional_get_json(base, path, headers)
-        return body or {}
-
-    fetch = fetch_page or default_fetch
-
-    rows_read = 0
-    pages_read = 0
-    cursor: str | None = None
-    exhausted = False
-    bounded = False
-    seen: dict = {}
-
-    while True:
-        query = {"limit": str(limit)}
-        if include_archived is not None:
-            query["includeArchived"] = "true" if include_archived else "false"
-        if cursor:
-            query["cursor"] = cursor
-        query.update(params)
-        body = fetch(query) or {}
-        rows = body.get("data") if isinstance(body, dict) else None
-        rows = rows if isinstance(rows, list) else []
-        meta = body.get("page") if isinstance(body, dict) else None
-        meta = meta if isinstance(meta, dict) else {}
-
-        pages_read += 1
-        rows_read += len(rows)
-        for row in rows:
-            task_id = row.get("id")
-            if task_id is None:
-                continue
-            seen.setdefault(task_id, row)
-
-        has_next = bool(meta.get("hasNextPage"))
-        next_cursor = meta.get("nextCursor")
-        if not has_next:
-            exhausted = True
-            break
-        if not next_cursor:
-            # The server says there is more but gave no cursor to get it.
-            # The read is PARTIAL and must say so.
-            bounded = True
-            break
-        if pages_read >= max_pages:
-            bounded = True
-            break
-        cursor = next_cursor
-
-    population = list(seen.values())
-    rows_out = population
-    if statuses:
-        allowed = set(statuses)
-        rows_out = [t for t in population if (t.get("status") or "") in allowed]
+    query_filters = dict(params)
+    if include_archived is not None:
+        query_filters["includeArchived"] = "true" if include_archived else "false"
 
     filter_parts = [f"limit={limit}"]
     if include_archived is not None:
@@ -964,16 +1143,19 @@ def list_tasks_complete(
     if statuses:
         filter_parts.append("status=" + ",".join(statuses))
 
-    return TaskReadResult(
-        rows=rows_out,
-        rows_read=rows_read,
-        distinct_tasks=len(population),
-        pages_read=pages_read,
-        exhausted=exhausted,
-        bounded=bounded,
-        filter="&".join(filter_parts),
-        truncated=rows_read != len(population),
+    read = _read_population(
+        base,
+        limit=limit,
+        query_filters=query_filters,
+        headers=headers,
+        budget=_ReadBudget(max_pages),
+        fetch=fetch_page,
     )
+    if statuses:
+        allowed = set(statuses)
+        read.rows = [t for t in read.rows if (t.get("status") or "") in allowed]
+    read.filter = "&".join(filter_parts)
+    return read
 
 
 def remove_self_from_attention_owners(
