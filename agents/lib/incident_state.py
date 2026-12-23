@@ -92,10 +92,10 @@ WORKSPACE_DEFAULT = Path(
 )
 
 VALID_OWNERS = {"lox", "quinn"}
-VALID_STATUSES = {"watching", "escalated", "resolved", "false_positive", "archived"}
+VALID_STATUSES = {"watching", "escalated", "resolved", "false_positive", "archived", "decided"}
 VALID_SEVERITIES = {"low", "medium", "high", "critical"}
 TOM_SURFACING_SEVERITIES = {"high", "critical"}
-INACTIVE_STATUSES = {"resolved", "false_positive", "archived"}
+INACTIVE_STATUSES = {"resolved", "false_positive", "archived", "decided"}
 REPORTABLE_MAX_AGE_HOURS = 72
 
 
@@ -518,6 +518,11 @@ def active_incidents(incidents: list[dict]) -> list[dict]:
     Archived records remain in the state files for audit/history, but are not
     operational work. This is deliberately separate from ``resolved``: an
     archive does not claim that the underlying condition was fixed.
+
+    A ``decided`` record is excluded on the same grounds: it is a true
+    finding that an operator consciously decided not to act on. It is
+    terminal — it is never re-armed, re-measured, or re-scheduled — and it
+    does not claim the underlying condition was fixed either.
     """
     return [
         inc for inc in incidents

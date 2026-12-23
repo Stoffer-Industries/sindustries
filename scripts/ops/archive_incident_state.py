@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
-INACTIVE = {"resolved", "false_positive", "archived"}
+INACTIVE = {"resolved", "false_positive", "archived", "decided"}
 TASK_PREFIXES = (
     "agent-task-",
     "backlog-",

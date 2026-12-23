@@ -636,5 +636,130 @@ class RoundTripTests(unittest.TestCase):
                 self.assertEqual(a_clean, b_clean)
 
 
+class DecidedTerminalStateTests(unittest.TestCase):
+    """A `decided` entry is terminal and must never be re-armed.
+
+    Task 79b67168. The load-bearing assertion is
+    `test_decided_survives_normalisation`: extending only the JSON Schema
+    enum would leave `_coerce_status()` rewriting a written `decided` back
+    to `watching`, which is exactly the re-measure-forever behaviour this
+    state exists to remove.
+    """
+
+    def _entry(self, **overrides) -> dict:
+        entry = {
+            "owner": "quinn",
+            "status": "decided",
+            "severity": "medium",
+            "needsTom": False,
+            "firstSeen": "2026-12-01T00:00:00+00:00",
+            "lastCheckedAt": "2026-12-22T00:00:00+00:00",
+        }
+        entry.update(overrides)
+        return entry
+
+    def test_schema_enum_contains_decided(self):
+        schema = json.loads(ist.SCHEMA_PATH_DEFAULT.read_text())
+        status = schema["$defs"]["incident"]["properties"]["status"]
+        self.assertIn("decided", status["enum"])
+        self.assertIn("decided", status["description"])
+
+    def test_decided_is_a_valid_schema_status(self):
+        try:
+            import jsonschema  # noqa: F401
+        except ImportError:
+            self.skipTest("jsonschema not installed")
+        ist.validate_with_schema({"incidents": {"decided-entry": self._entry()}})
+
+    def test_decided_survives_normalisation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            (tmpdir / "brain" / "state").mkdir(parents=True)
+            path = tmpdir / "brain" / "state" / "quinn-ops-state.json"
+            path.write_text(json.dumps({"incidents": {"decided-entry": self._entry()}}))
+            parsed = ist.parse_file(path)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["status"], "decided")
+
+    def test_decided_is_not_active(self):
+        entries = [
+            {"status": "decided"},
+            {"status": "resolved"},
+            {"status": "false_positive"},
+            {"status": "archived"},
+            {"status": "watching"},
+            {"status": "escalated"},
+        ]
+        self.assertEqual(
+            [e["status"] for e in ist.active_incidents(entries)],
+            ["watching", "escalated"],
+        )
+
+    def test_decided_is_not_reportable(self):
+        entry = self._entry(
+            severity="critical",
+            needsTom=True,
+            lastCheckedAt=datetime.now(timezone.utc).isoformat(),
+        )
+        self.assertEqual(ist.reportable_incidents([entry]), [])
+        self.assertEqual(ist.needs_tom([entry]), [])
+
+    def test_decided_entries_are_never_re_armed(self):
+        self.assertIn("decided", ist.INACTIVE_STATUSES)
+        mixed = [
+            {"status": "decided"},
+            {"status": "watching"},
+            {"status": "resolved"},
+        ]
+        self.assertEqual(
+            [e["status"] for e in ist.active_incidents(mixed)],
+            ["watching"],
+        )
+
+    def test_archiver_leaves_a_decided_record_alone(self):
+        """The archiver must not rewrite a decided record to archived.
+
+        The archiver retires task-derived and stale records by rewriting them
+        to `status: "archived"`. A decided record is already inactive, so it
+        must be skipped: rewriting it would destroy the operator's decision
+        and make it indistinguishable from an ordinary archive.
+        """
+        import importlib.util
+
+        archiver_path = _REPO_ROOT / "scripts" / "ops" / "archive_incident_state.py"
+        spec = importlib.util.spec_from_file_location("archive_incident_state", archiver_path)
+        archiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(archiver)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            state_dir = workspace / "brain" / "state"
+            state_dir.mkdir(parents=True)
+            state_file = state_dir / "quinn-ops-state.json"
+            state_file.write_text(json.dumps({"incidents": {
+                "task-lobsters-decided-entry": {
+                    "owner": "quinn",
+                    "status": "decided",
+                    "severity": "medium",
+                    "lastCheckedAt": "2020-01-01T00:00:00+00:00",
+                },
+            }}))
+            argv = sys.argv
+            sys.argv = ["archive_incident_state.py", "--workspace", str(workspace), "--apply"]
+            try:
+                archiver.main()
+            finally:
+                sys.argv = argv
+            written = json.loads(state_file.read_text())
+        entry = written["incidents"]["task-lobsters-decided-entry"]
+        self.assertEqual(entry["status"], "decided")
+        self.assertNotIn("archivedAt", entry)
+
+    def test_agent_incidents_doc_documents_the_decided_state(self):
+        doc = (_REPO_ROOT / "docs" / "systems" / "agent-incidents.md").read_text()
+        self.assertIn('"decided"', doc)
+        self.assertIn("Marking an incident decided", doc)
+        self.assertIn("never re-arms", doc)
+
 if __name__ == "__main__":
     unittest.main()

@@ -142,7 +142,7 @@ Tasks is hosted on Fly at `https://tasks-api.sindustries.co.nz/api/v1`. The loca
 
 **Inputs and state:** Quinn and Lox incident registries, the shared parser/queue, and agents/skills/ops/incident-author/SKILL.md.
 
-**Action boundary:** run the incident skill’s bounded queue read and lifecycle procedure. This unit alone owns incident queue output and Tom escalation; infrastructure findings remain Lox-owned. Preserve UNVERIFIED/exit-3 results and stop the unit on read failure.
+**Action boundary:** run the incident skill’s bounded queue read and lifecycle procedure. This unit alone owns incident queue output and Tom escalation; infrastructure findings remain Lox-owned. Preserve UNVERIFIED/exit-3 results and stop the unit on read failure. A `decided` entry is terminal - the finding is true and an operator has consciously decided not to act - so it is never re-armed, re-measured, or re-scheduled by this unit, and the parser excludes it from the queue.
 
 **Output contract:** routine empty/no-op is silent. Active findings always emit Incident queue: <actionable> actionable, <monitored> monitored. Report a separate count and severity-marked top unblock only for entries with `needsTom: true`; high/critical entries can remain actionable for the owning agent without implying that Tom has an action. If actionable entries have `needsTom: false`, report them as agent-owned and use a Top agent unblock line only when there is no Tom unblock. UNVERIFIED includes its banner/path and is never clean. This unit alone owns incident queue output and Tom escalation.
 
