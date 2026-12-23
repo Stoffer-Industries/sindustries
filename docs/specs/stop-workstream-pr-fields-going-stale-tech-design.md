@@ -1,24 +1,27 @@
 ---
-status: proposed
+status: approved
 task_id: 0626a7b6-a82f-4a3b-9c05-70b9d2911f72
-product_spec: n/a
+product_spec: "n/a"
+shipped_pr: null
+shipped_date: null
 ---
 
 # Tech design — keep the Workstream `Branch:`/`PR:` fields fresh at PR-action time
 
-**Status:** proposed — awaiting Quinn's `tech_design` approval. No implementation has been
-started; per `WORKFLOW.md` this task stays in `open` until Quinn approves this design **and**
-the Lobster promotes it to `ready`/`doing`.
+**Status:** approved — Quinn's `tech_design` approval landed 2026-12-22T13:20:18Z and STANDS;
+the Lobster promoted the task to `ready`/`doing` on 2026-12-23. The reviewer's four required
+corrections to this document are applied in this same PR (see the `[tech-design-corrections]`
+comment on the task).
 
 | | |
 |---|---|
 | Task | `0626a7b6` — Stop Workstream Branch/PR fields going stale while PRs merge against a task |
-| Repo | `Stoffer-Industries/sindustries` (primary); `Stoffer-Industries/workspace` (only if Quinn prefers the host-local ingress option in §3.2) |
+| Repo | `Stoffer-Industries/sindustries` (primary); `Stoffer-Industries/workspace` (only if Quinn prefers the host-local ingress option in §2.2) |
 | Service | `tasks-api` — one new write endpoint (`PATCH /tasks/:id/workstreams`). No new DB table, no new column, no migration |
 | Branch | `task-0626a7b6-workstream-pr-freshness` |
 | Worktree | `/Volumes/WD1/worktrees/rowan/task-0626a7b6-workstream-pr-freshness` |
 | Base | `origin/main` @ `ee44fc0a` |
-| `.openclaw` changes | none — every slice lands in the `sindustries` repo; the only host-side artefact is a repository secret for the webhook job (§3.2) |
+| `.openclaw` changes | none — every slice lands in the `sindustries` repo; the only host-side artefact is a repository secret for the webhook job (§2.2) |
 
 ---
 
@@ -39,7 +42,7 @@ prose instruction in a skill**, and nothing checks that it happened.
 - `agents/workflows/feature-task/src/product_spec_parsing.rs::parse_owner_workstreams` — the
   Lobster **parses** the `**Workstreams**` section, but only to decide that a section exists:
   `workstreams(&env.task).is_empty()` is a failure string ("Task description must include
-  workstreams.") in `lobster_state.rs:228` and `verify_delivery.rs:858`. `parse_bulleted_workstream_items`
+  workstreams.") in `lobster_state.rs:349` and `verify_delivery.rs:858`. `parse_bulleted_workstream_items`
   captures `owner` and the raw `body`; it never parses `Branch:` or `PR:`.
   **Consequence: the `Branch:`/`PR:` values are record-only today. No gate reads them, so a
   stale value never blocks anything — it is simply a lie in the task card, and it is Tom who
@@ -50,10 +53,11 @@ prose instruction in a skill**, and nothing checks that it happened.
   `task-{first 8 chars of the task UUID}-<slug>`. That is the only existing link from a branch
   back to a task.
 - `services/tasks-api/src/routes/tasks.ts:857` — the only write path for a description is
-  `PATCH /tasks/:id`, which takes the **whole** description verbatim and recomputes
-  `specChecksum` from it (`services/tasks-api/src/routes/tasks/_spec.ts:37` —
-  `descriptionHasSpecDrift` returns false only when the stored checksum is null, otherwise a
-  changed AC text trips spec drift and revokes the approval rows).
+  `PATCH /tasks/:id`, which takes the **whole** description verbatim and therefore
+  **DETECTS** drift against the stored `specChecksum` via `descriptionHasSpecDrift`
+  (`services/tasks-api/src/routes/tasks/_spec.ts:37`) — a changed AC text trips spec drift and
+  flags approval revocation. The stored checksum itself stays **LOCKED**: it is only recomputed
+  on an explicit `resyncSpecChecksum` (Tom/Quinn only — `services/tasks-api/src/routes/tasks.ts:914-920`).
 
 ### 1.2 The two measured cases (from the task record, read live)
 
@@ -107,8 +111,10 @@ The new endpoint makes the write **safe enough that it cannot be skipped**:
   parses (`**Workstreams**` heading → top-level `- ` bullets → `Owner:` tag), and updates **only**
   the `Branch:` and `PR:` lines of the selected owner bullet.
 - Every other byte of the description is written back unchanged. The caller never sends an AC
-  text, so it cannot corrupt one, and `specChecksum` is recomputed from the unchanged AC text —
-  no drift, no approval revocation.
+  text, so it cannot corrupt one. The AC text is byte-identical to what was stored, so
+  `descriptionHasSpecDrift` reports no drift and no approval revocation is flagged. This endpoint
+  never recomputes or resyncs the stored `specChecksum` — that stays LOCKED unless Tom/Quinn
+  explicitly resyncs it.
 - The write happens in one transaction against the row it read. A lost update (two concurrent
   writers) can at worst revert another workstream field; it can never revert the AC text.
 - Selecting the owner bullet: the bullet whose `Owner:` matches the PR author/assignee; if there
@@ -147,7 +153,7 @@ Tasks API contract it consumes and than the skills it complements, so the change
 one PR; (2) it is host runtime infrastructure — deploying the change is a host operation, not a
 merge, which puts a deployment in the critical path of an AC; (3) its replay path for AC4
 requires forging a signed delivery rather than dispatching a workflow run. If Quinn prefers a
-host-local ingress, §3.2/§6 records the swap.
+host-local ingress, §2.2/§6 records the swap.
 
 ### 2.3 Mechanism (B) — the mechanical path
 
@@ -218,7 +224,7 @@ unchanged (`parse_bulleted_workstream_items` still sees the same bullets).
 - **Concurrency.** Two PRs opened for the same task in the same second can race; the
   de-duplicating append makes the outcome order-independent for the `PR:` list.
 - **Token exposure.** The webhook job needs a scoped service credential. It is a repository
-  secret, never written into the repo, never echoed in logs. See §6 (a) for the identity decision.
+  secret, never written into the repo, never echoed in logs. See §6 item 1 for the identity decision.
 - **Scope creep into "which PR is the deliverer?"** — the task record legitimately lists many
   PRs per task; this change records them, it does not adjudicate them.
 
