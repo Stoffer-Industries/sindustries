@@ -952,6 +952,32 @@ class AgentTaskQueueTest(unittest.TestCase):
         self.assertEqual("qa_agent", queue["topCandidate"]["workflowGate"])
         self.assertEqual(1, len(queue["workflowGateTasks"]))
 
+    def test_waiver_suppresses_stale_tech_design_gate_at_classification_call_site(self):
+        waived = implementation_task(
+            status="ready",
+            comments=[{"text": "[tech-design-not-required] small fix"}],
+            workflowGates=[
+                {"owner": "Quinn", "state": "outstanding", "gate": "tech_design"}
+            ],
+        )
+        self.assertEqual(
+            ("WAITING_EXTERNAL", "delivery is ready for Lobster promotion to doing"),
+            agent_task_queue.classify_task(waived),
+        )
+
+    def test_nonwaived_tech_design_gate_still_waits_on_quinn(self):
+        designed = implementation_task(
+            status="ready",
+            comments=[{"text": "[tech-design] https://example.test/design"}],
+            workflowGates=[
+                {"owner": "Quinn", "state": "outstanding", "gate": "tech_design"}
+            ],
+        )
+        self.assertEqual(
+            ("WAITING_EXTERNAL", "active workflow handoff is owned by Quinn"),
+            agent_task_queue.classify_task(designed),
+        )
+
     def test_gate_owner_is_returned_as_next_actor_without_persisting_attention(self):
         gated = implementation_task(
             attentionOwners=[],

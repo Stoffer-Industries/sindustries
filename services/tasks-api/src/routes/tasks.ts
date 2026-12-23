@@ -32,8 +32,7 @@ import {
   cursorWhere
 } from './tasks/_ordering.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
-import { attachDeliveryEvidenceVerdicts } from './tasks/_deliveryEvidence.ts';
-import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
+import { attachWorkflowGateFacts, loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
   buildListEtag,
   buildProjectionEtag,
@@ -492,7 +491,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         ? tasks.slice(0, limit)
         : sortTaskRows(tasks, sortValue);
       hasNextPage = hasMore;
-      const pageTasksWithVerdicts = await attachDeliveryEvidenceVerdicts(pageTasks);
+      const pageTasksWithVerdicts = await attachWorkflowGateFacts(pageTasks);
       pagePayloads = pageTasksWithVerdicts.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
       // The cursor is the last EMITTED row (R4), so the `limit + 1` existence
       // row is re-read by the next page instead of being dropped between two
@@ -546,7 +545,7 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         // duplicates, rows never re-read as silent loss). The in-memory sort
         // survives only for a read that returns the COMPLETE set in one page
         // (R2), applied once, at the end.
-        const rowsWithVerdicts = await attachDeliveryEvidenceVerdicts(rows);
+        const rowsWithVerdicts = await attachWorkflowGateFacts(rows);
         const candidates = rowsWithVerdicts
           .map((row) => ({
             row,
@@ -651,7 +650,7 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
       return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
     }
 
-    const [taskWithVerdict] = await attachDeliveryEvidenceVerdicts([task]);
+    const [taskWithVerdict] = await attachWorkflowGateFacts([task]);
     return res.status(200).json({ data: mapTask(taskWithVerdict, mapTaskOptionsFor(taskWithVerdict)) });
   } catch (error) {
     return next(error);

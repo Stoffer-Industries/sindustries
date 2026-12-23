@@ -646,9 +646,16 @@ def classify_task(
     delivery_prs: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Return (classification, reason) for one full Tasks API task object."""
+    facts = _comment_facts(task)
     active_handoffs = [
         gate for gate in task.get("workflowGates") or []
         if gate.get("state") == "outstanding" and gate.get("owner")
+        # Defence in depth: a stale server-derived tech-design gate must not
+        # outrank the task's own explicit waiver and mask the real blocker.
+        and not (
+            gate.get("gate") == "tech_design"
+            and facts["hasTechDesignWaiver"]
+        )
     ]
     if active_handoffs:
         agent = _task_agent(task).lower()
@@ -668,8 +675,6 @@ def classify_task(
 
     status = str(task.get("status") or "").lower()
     task_type = str(task.get("taskType") or "").lower()
-    facts = _comment_facts(task)
-
     if status == "open" and task_type in IMPLEMENTATION_TYPES:
         # Since task 3ba96b5e split the bundled ready gate, a task can only
         # reach `ready` once its tech design (or an explicit waiver) is

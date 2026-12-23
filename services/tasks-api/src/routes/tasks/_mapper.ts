@@ -95,6 +95,8 @@ export function mapTaskAttentionOwner(attentionOwners) {
 export interface MapTaskOptions {
   requiredApprovalTypes?: readonly string[];
   gateOwnersByType?: Readonly<Record<string, string>>;
+  /** Comment-derived fact loaded at the route boundary. */
+  hasTechDesignWaiver?: boolean;
 }
 
 export function buildMapTaskOptions(
@@ -158,6 +160,10 @@ export function mapTask(task, options) {
   const derivedGates = requiredApprovalTypes
     .filter((approvalType) => ACTIONABLE_STATUS_BY_APPROVAL_TYPE[approvalType] === task.status)
     .filter((approvalType) => !approvedTypes.has(approvalType))
+    // A waiver satisfies the tech-design stage without manufacturing an
+    // approval row. The route owns comment-derived facts; the pure mapper
+    // only consumes the boolean it is given (task 7a24c653).
+    .filter((approvalType) => approvalType !== 'tech_design' || options?.hasTechDesignWaiver !== true)
     .filter((approvalType) => approvalType !== 'qa_agent' || task?.deliveryEvidenceBlocksQa !== true)
     .map((approvalType) => ({
       roleId: `${approvalType}_gate`,

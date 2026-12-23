@@ -20,7 +20,10 @@ import { buildMapTaskOptions, type MapTaskOptions } from './_mapper.ts';
  */
 export function mapTaskOptionsFor(task): MapTaskOptions {
   const config = loadRequiredApprovalsConfig();
-  return buildMapTaskOptions(config, task?.taskType ?? null);
+  return {
+    ...buildMapTaskOptions(config, task?.taskType ?? null),
+    hasTechDesignWaiver: task?.hasTechDesignWaiver === true
+  };
 }
 
 /**

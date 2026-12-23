@@ -664,6 +664,41 @@ describe('mapTask — status-scoped workflow gates', () => {
     expect(mapTask(baseTaskFixture({ status: 'done' }), options).workflowGates).toEqual([]);
   });
 
+  it('omits the tech_design gate when an explicit waiver satisfies that stage', () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: true }).workflowGates).toEqual([]);
+  });
+
+  it('keeps the tech_design gate outstanding without a waiver', () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: false }).workflowGates).toEqual([{
+      roleId: 'tech_design_gate', owner: 'Quinn', gate: 'tech_design', reason: null, state: 'outstanding'
+    }]);
+  });
+
+  it("keeps a posted-but-unapproved design behind Quinn's gate", () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      comments: [{ body: '[tech-design] https://example.test/design' }],
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: false }).workflowGates).toEqual([{
+      roleId: 'tech_design_gate', owner: 'Quinn', gate: 'tech_design', reason: null, state: 'outstanding'
+    }]);
+  });
+
   it('omits the current stage gate when its structured approval is active', () => {
     expect(mapTask(baseTaskFixture({
       status: 'doing',
