@@ -160,6 +160,90 @@ class CompleteReadTest(unittest.TestCase):
         self.assertIn("status=open", result.filter)
 
 
+class FlippedListTasksTest(unittest.TestCase):
+    """``list_tasks`` itself must be COMPLETE or LOUD (AC1 / AC2 / AC6).
+
+    The library is not enough: the ~12 existing callers read through
+    ``list_tasks``, so the read that returns a bare list has to follow the
+    cursor to exhaustion, and it has to RAISE rather than hand back a
+    partial population dressed as a complete one.
+    """
+
+    def setUp(self):
+        self.fixture = load_fixture()
+        self.by_cursor = fixture_pages(self.fixture)
+
+    def _conditional(self, base_url, path, headers=None, **kwargs):
+        """Stand in for the client's conditional GET (status, body, cached)."""
+        cursor = None
+        if "cursor=" in path:
+            cursor = path.split("cursor=", 1)[1].split("&", 1)[0]
+        page = self.by_cursor.get(cursor)
+        if page is None:
+            raise AssertionError(f"unexpected cursor {cursor!r}")
+        return 200, page, False
+
+    def _read(self, **kwargs):
+        with patch.object(client, "conditional_get_json", side_effect=self._conditional):
+            return client.list_tasks(base_url="http://tasks.test/api/v1", limit=10, **kwargs)
+
+    def test_list_tasks_returns_the_whole_population_not_one_page(self):
+        rows = self._read()
+        ids = [r["id"] for r in rows]
+        self.assertEqual(len(ids), self.fixture["distinctTaskCount"])
+        self.assertEqual(len(set(ids)), len(ids))
+
+    def test_list_tasks_never_answers_with_one_page(self):
+        # The first page holds 10 rows and the population holds 25. A reader
+        # that received 20 (or 10) rows believed the population was 20.
+        rows = self._read()
+        self.assertGreater(len(rows), 10)
+
+    def test_list_tasks_raises_when_the_page_budget_is_hit(self):
+        with patch.object(client, "conditional_get_json", side_effect=self._conditional):
+            with self.assertRaises(client.TaskReadBudgetExceeded):
+                client.list_tasks(
+                    base_url="http://tasks.test/api/v1", limit=10, max_pages=1
+                )
+
+    def test_list_tasks_raises_when_the_cursor_stalls(self):
+        stalled = {
+            "data": [{"id": "a"}],
+            "page": {"hasNextPage": True, "nextCursor": "same"},
+        }
+        with patch.object(
+            client, "conditional_get_json", side_effect=lambda *a, **k: (200, stalled, False)
+        ):
+            with self.assertRaises(client.TaskReadBudgetExceeded):
+                client.list_tasks(base_url="http://tasks.test/api/v1", limit=10)
+
+    def test_one_budget_is_shared_across_the_status_fan_out(self):
+        # Two statuses share ONE budget: the first status spends it, so the
+        # read is PARTIAL and raises instead of answering with one status.
+        with patch.object(client, "conditional_get_json", side_effect=self._conditional):
+            with self.assertRaises(client.TaskReadBudgetExceeded):
+                client.list_tasks(
+                    base_url="http://tasks.test/api/v1",
+                    limit=10,
+                    status=["open", "doing"],
+                    max_pages=1,
+                )
+
+    def test_census_read_reports_the_unit_and_the_completeness(self):
+        with patch.object(client, "conditional_get_json", side_effect=self._conditional):
+            read = client.list_tasks_with_census(
+                base_url="http://tasks.test/api/v1", limit=10
+            )
+        census = read.census()
+        self.assertEqual(census["rowsRead"], self.fixture["rowsReadAcrossPages"])
+        self.assertEqual(census["distinctTasks"], self.fixture["distinctTaskCount"])
+        self.assertEqual(census["pagesRead"], len(self.fixture["pages"]))
+        self.assertTrue(census["exhausted"])
+        self.assertFalse(census["bounded"])
+        # Rows read != distinct tasks: the server re-emitted a band.
+        self.assertTrue(census["truncated"])
+
+
 class ScannerCensusTest(unittest.TestCase):
     def setUp(self):
         self.fixture = load_fixture()
