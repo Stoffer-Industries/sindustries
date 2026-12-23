@@ -13,6 +13,25 @@ status and output for both commands, including when one exits non-zero; one
 lobster's failure must not prevent the other lobster from reaching a terminal
 state.
 
+**START BOTH COMMANDS WITH AN EXPLICIT LONG TIMEOUT — the feature lobster legitimately runs for MINUTES, and the tool default will kill it.**
+The feature lobster sweeps every active feature task and embeds each task's full record and
+comment history, so it takes **3-13 minutes** in normal operation (measured over 49 healthy
+cron runs: 186 s, 222 s, 240 s, 250 s, 280 s, 757 s; median ~240 s). Pass
+**`timeout: 900000`** (15 minutes) on the `exec` call for BOTH commands - never rely on the
+tool's default timeout. A command started with the default is killed at ~60 s, and that is
+indistinguishable from a lobster failure unless you know to look for it.
+
+**AN EMPTY `feature.json` MEANS THE PROCESS WAS TIMED OUT - it is not a parse error and not a lobster bug.**
+If `feature.json` is 0 bytes while `feature.err` contains only `[<taskId>:stdout]` lines and
+ends mid-record with **no traceback and no envelope**, then the runner was SIGTERM'd before
+it could print its final JSON: the shell redirect truncated `feature.json` at start and
+`run.py`'s single final `print(json.dumps(...))` never happened. **That is a timeout, and the
+correct response is to re-run with a longer timeout - not to report "could not be parsed" and
+not to escalate it as a lobster defect.** A genuinely malformed envelope looks different: the
+file is non-empty and fails to parse. Re-run the command from scratch with the longer timeout
+and judge the result from the re-captured file (the command is idempotent - the runners'
+own discovery handles what a prior attempt touched).
+
 **Capture the output to files — do not rely on the tool's echoed stdout.** The
 feature lobster's stdout embeds every swept task's full record and comment
 history, so it is megabytes and grows monotonically with task age; echoed
