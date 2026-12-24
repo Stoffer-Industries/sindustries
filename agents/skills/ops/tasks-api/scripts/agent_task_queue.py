@@ -1064,6 +1064,31 @@ def _record_read_completeness(read_name: str, read) -> None:
     _READ_COMPLETENESS.append(census)
 
 
+def _fail_bounded_read(census_detail: str) -> None:
+    """Fail the queue LOUDLY and SPECIFICALLY when a task read was PARTIAL.
+
+    The queue is the highest-blast-radius consumer of the task read -- it is
+    what every agent's heartbeat runs -- so a bounded read must not:
+
+    * crash with a raw traceback (the client's ``TaskReadBudgetExceeded``
+      is an exception, not a report);
+    * print a board that reads as a complete population; or
+    * exit 0 and let a caller consume a partial population as the whole
+      board.
+
+    The contract is non-zero exit PLUS the census. The census goes to stderr
+    so it is visible even when stdout was never written, and the envelope
+    (when there is one) carries the same facts in ``readCompleteness`` and
+    ``taskReadDegraded``. See Quinn's review of 2026-12-23T23:51:05Z.
+    """
+    sys.stderr.write(
+        "[tasks-api] ERROR: the task queue is INCOMPLETE - a filtered task "
+        "read was PARTIAL and was not read to exhaustion, so this queue is "
+        f"NOT a complete board: {census_detail}\n"
+    )
+    raise SystemExit(2)
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
     read = tasks_api_client.list_tasks_with_census(
@@ -2013,7 +2038,12 @@ def main() -> None:
         credentials = _resolve_github_credentials(
             config_dir, token_env, expected_login=expected_login
         )
-    tasks = fetch_agent_tasks(args.assignee)
+    try:
+        tasks = fetch_agent_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        # A strict read raises rather than returning a partial population.
+        # That must become a loud, specific queue failure - not a traceback.
+        _fail_bounded_read(str(exc))
     # The PROJECTION pass is complete at this point: every task's compact
     # workflow projection has been hydrated and every omission recorded. The
     # ledger's completion event attests that pass, so it is written HERE --
@@ -2048,8 +2078,11 @@ def main() -> None:
         )
     )
     attention_owner = args.attention_owner or args.assignee
-    attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
-    workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    try:
+        attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
+        workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        _fail_bounded_read(str(exc))
     queue = build_work_queue(
         tasks,
         args.assignee,
@@ -2139,6 +2172,12 @@ def main() -> None:
         )
         if args.verbose:
             print(f"_gh_api call count: {_GH_API_CALL_COUNT}")
+    if bounded_reads:
+        # The envelope says the population is PARTIAL and carries the census,
+        # but a caller that only checks the exit code would still have
+        # consumed a partial board. Fail loudly and specifically: non-zero
+        # exit plus the census (Quinn's review, 2026-12-23T23:51:05Z).
+        _fail_bounded_read(json.dumps(bounded_reads, indent=2))
 
 
 if __name__ == "__main__":
