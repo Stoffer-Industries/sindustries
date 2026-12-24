@@ -1676,3 +1676,42 @@ never `WAITING_EXTERNAL` — so an unowned task type is visibly unowned. It is n
 actionable and never a `topCandidate`; the queue JSON carries `classificationCounts`,
 `unclassifiedCount` and an `unclassified` list. `content` tasks are excluded: they
 are owned by the content-task lobster, not unowned. (Task `89e43146`.)
+
+
+## Task-detail hydration: compact projection by default
+
+Fleet task reads have two routes. `GET /tasks/:id` returns the whole resource
+including the full comment thread. `GET /tasks/:id/workflow-projection` returns
+a strict subset with the thread replaced by derived facts, and it supports
+ETag/304 revalidation.
+
+**The queue uses the projection by default.** `agent_task_queue.py` hydrates
+through `GET /tasks/:id/workflow-projection` unless a lane explicitly sets
+`TASKS_QUEUE_PROJECTION=0`. The default used to be off, and no real fleet
+lane ever set the flag -- so the cheap path shipped and nothing used it
+(task `f597a4a3` shipped the route; task `0e7a467f` flipped the default).
+Treat a default-off rollout flag as a bug when the flag guards a cost-saving
+path: shipping the cheap path does not reduce traffic when real callers never
+set it.
+
+Projection hydration is fail-closed. A projection read failure omits that task
+and increments `taskProjectionOmissionCount` in the queue envelope; the queue
+does not silently fall back to the raw detail route, because that fallback
+would hide an outage and restore the egress cost. A pass with a non-zero
+omission count is not admissible as an egress measurement.
+
+Readers that need the full comment thread stay on the detail route and say
+why: `agents/workflows/content-tasks/scripts/common.py` and `load_task.py`
+(parse lobster state from comment bodies), and the Tasks API CLI's `get` and
+`--summary` output (full resource contract and blocking-comment prose). The
+per-caller audit table lives in
+`agents/skills/ops/tasks-api/SKILL.md`.
+
+### Measuring the change (task `0e7a467f` AC4)
+
+The baseline is the production `pg_stat_statements` entry for the raw detail
+route's comment-loading query: 70,352 calls / 2,160,711 rows over 14 days
+(measured since the Dec 10 stats reset). The post-deploy check re-reads the
+same query identity after a normal 24-hour heartbeat window and compares calls
+and rows; a measurement window shorter than a full heartbeat cycle, or one
+that includes a projection outage, is not evidence.
