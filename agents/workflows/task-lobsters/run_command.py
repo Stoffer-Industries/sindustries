@@ -332,8 +332,8 @@ def route_tech_design_attention_to_quinn(task, base_url):
     detail = api_request("GET", base_url, "/tasks/" + str(task_id))
     data = detail.get("data") or detail
     owners = list(data.get("attentionOwners") or [])
-    if "Quinn" in owners:
-        return  # already routed for this gate, nothing to do (idempotent)
+    if owners and owners[0] == "Quinn":
+        return  # Quinn is already the actionable owner, nothing to do (idempotent)
     note = (
         "Task Lobsters (command job): missing [tech-design] and Rowan has no "
         "spare doing-task capacity; routing per the task-lobsters.md "
@@ -341,7 +341,7 @@ def route_tech_design_attention_to_quinn(task, base_url):
     )
     reconcile_attention_owners(
         task_id,
-        ["Quinn"] + owners,
+        ["Quinn"] + [owner for owner in owners if owner != "Quinn"],
         note,
         base_url=base_url,
     )
