@@ -1703,9 +1703,12 @@ omission count is not admissible as an egress measurement.
 Readers that need the full comment thread stay on the detail route and say
 why: `agents/workflows/content-tasks/scripts/common.py` and `load_task.py`
 (parse lobster state from comment bodies), and the Tasks API CLI's `get` and
-`--summary` output (full resource contract and blocking-comment prose). The
-per-caller audit table lives in
-`agents/skills/ops/tasks-api/SKILL.md`.
+`--summary` output (full resource contract and blocking-comment prose).
+`agents/workflows/content-tasks/scripts/check_off_quinn_acs.py` reads only the
+task `description`, so it reads it from the compact projection and keeps the
+detail route as a fallback for a task the projection cannot serve (an
+archived task, which the projection filters out). The per-caller audit table
+lives in `agents/skills/ops/tasks-api/SKILL.md`.
 
 ### Measuring the change (task `0e7a467f` AC4)
 
