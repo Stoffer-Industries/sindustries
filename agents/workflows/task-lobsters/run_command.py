@@ -47,7 +47,7 @@ sys.path.insert(0, str(TASKS_API_CLIENT_DIR))
 
 from tasks_api_client import (  # noqa: E402
     api_request,
-    add_self_to_attention_owners,
+    reconcile_attention_owners,
 )
 
 OUT_DIR = Path("/tmp/task-lobsters")
@@ -297,17 +297,30 @@ def kick_off_rowan_tech_design(task):
 
 
 def route_tech_design_attention_to_quinn(task, base_url):
-    """Add Quinn to the attention-owner stack AND leave an audit comment.
+    """Put Quinn at the FRONT of the attention-owner stack AND leave an
+    audit comment.
 
     Checks whether QUINN SPECIFICALLY is already an owner -- not whether
     the stack is non-empty for any reason. The stack can carry a stale,
     unrelated row (an old Ivy or Lox handoff from a different gate that
     was never cleared); treating ANY existing owner as "already routed"
     would silently block the tech-design handoff forever behind noise
-    that has nothing to do with this gate. `add_self_to_attention_owners`
-    adds one new row without touching existing ones, so the existing
-    stack (including that unrelated row, if genuinely still live) is
-    preserved either way.
+    that has nothing to do with this gate.
+
+    Quinn must be the ACTIONABLE owner for THIS gate -- the attention-owner
+    stack's position 0 is "the current actionable owner"
+    (agents/skills/ops/attention-owner-routing/SKILL.md), so merely
+    APPENDING Quinn behind an existing, possibly stale or non-actionable
+    owner would leave that unrelated row blocking at position 0 while
+    Quinn's row sits inertly behind it -- the handoff would exist in the
+    stack but never actually become actionable. This writes the COMPLETE
+    ordered stack explicitly via the reason-bearing reconcile endpoint
+    (the skill's documented path for a cross-agent attention-owner write
+    that must control ordering, not the single-owner add path, whose
+    resulting position this script does not rely on): Quinn first, every
+    genuine existing owner preserved immediately after her, so a real,
+    still-live unrelated handoff is not silently dropped -- only
+    reordered behind the gate that needs Quinn now.
 
     The former prompt's instruction was two actions, not one: "use the
     Tasks API attention-owner helper to add Quinn while preserving the
@@ -318,7 +331,7 @@ def route_tech_design_attention_to_quinn(task, base_url):
     task_id = task.get("id")
     detail = api_request("GET", base_url, "/tasks/" + str(task_id))
     data = detail.get("data") or detail
-    owners = data.get("attentionOwners") or []
+    owners = list(data.get("attentionOwners") or [])
     if "Quinn" in owners:
         return  # already routed for this gate, nothing to do (idempotent)
     note = (
@@ -326,9 +339,9 @@ def route_tech_design_attention_to_quinn(task, base_url):
         "spare doing-task capacity; routing per the task-lobsters.md "
         "documented handoff."
     )
-    add_self_to_attention_owners(
+    reconcile_attention_owners(
         task_id,
-        "Quinn",
+        ["Quinn"] + owners,
         note,
         base_url=base_url,
     )

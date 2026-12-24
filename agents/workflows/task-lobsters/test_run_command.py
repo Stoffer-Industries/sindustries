@@ -258,10 +258,12 @@ class RouteTechDesignAttentionToQuinnTests(unittest.TestCase):
             return {"data": {}}
 
         with patch.object(run_command, "api_request", side_effect=fake_api_request), \
-             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
             run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
 
-        mock_add.assert_called_once()
+        mock_reconcile.assert_called_once()
+        reconcile_args, _ = mock_reconcile.call_args
+        self.assertEqual(reconcile_args[1], ["Quinn"])
         comment_calls = [c for c in calls if c[1].endswith("/comments")]
         self.assertEqual(len(comment_calls), 1)
         self.assertIn("Quinn", comment_calls[0][2]["text"])
@@ -273,10 +275,10 @@ class RouteTechDesignAttentionToQuinnTests(unittest.TestCase):
             return {"data": {}}
 
         with patch.object(run_command, "api_request", side_effect=fake_api_request), \
-             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
             run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
 
-        mock_add.assert_not_called()
+        mock_reconcile.assert_not_called()
 
     def test_does_not_skip_for_an_unrelated_stale_owner(self):
         """A stale Ivy/Lox row from an unrelated gate must not silently
@@ -290,12 +292,52 @@ class RouteTechDesignAttentionToQuinnTests(unittest.TestCase):
             return {"data": {}}
 
         with patch.object(run_command, "api_request", side_effect=fake_api_request), \
-             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
             run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
 
-        mock_add.assert_called_once()
+        mock_reconcile.assert_called_once()
         comment_calls = [c for c in calls if c[1].endswith("/comments")]
         self.assertEqual(len(comment_calls), 1)
+
+    def test_quinn_is_placed_first_ahead_of_an_existing_unrelated_owner(self):
+        """Regression test: Quinn must land at POSITION 0 -- the
+        attention-owner stack's "current actionable owner" slot -- not
+        behind Ivy's unrelated, possibly-stale row. Appending Quinn after
+        an existing owner would leave the tech-design handoff sitting in
+        the stack but never actually actionable, because Ivy's row (not
+        Quinn's) would be the one at position 0."""
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": ["Ivy"]}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        reconcile_args, _ = mock_reconcile.call_args
+        task_id, ordered_owners, note = reconcile_args[0], reconcile_args[1], reconcile_args[2]
+        self.assertEqual(task_id, "task-1")
+        self.assertEqual(ordered_owners, ["Quinn", "Ivy"])
+        self.assertEqual(ordered_owners[0], "Quinn", "Quinn must be position 0, not appended behind Ivy")
+        self.assertIn("Ivy", ordered_owners, "the existing, still-live owner must be preserved, not dropped")
+        self.assertTrue(note)
+
+    def test_quinn_is_placed_first_ahead_of_multiple_existing_owners(self):
+        """The same guarantee holds with more than one existing owner:
+        Quinn leads, and every existing owner is preserved in its
+        original relative order behind her."""
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": ["Ivy", "Lox"]}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        reconcile_args, _ = mock_reconcile.call_args
+        self.assertEqual(reconcile_args[1], ["Quinn", "Ivy", "Lox"])
 
 
 class RowanCapacityRegexTests(unittest.TestCase):
