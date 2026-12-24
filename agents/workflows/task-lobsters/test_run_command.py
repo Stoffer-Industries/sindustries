@@ -339,6 +339,28 @@ class RouteTechDesignAttentionToQuinnTests(unittest.TestCase):
         reconcile_args, _ = mock_reconcile.call_args
         self.assertEqual(reconcile_args[1], ["Quinn", "Ivy", "Lox"])
 
+    def test_quinn_present_but_not_first_is_reconciled_to_front(self):
+        """Regression test (Rowan re-review): the early-return guard must
+        check Quinn is SPECIFICALLY at position 0, not merely present
+        anywhere in the stack. A stack like ["Ivy", "Quinn"] -- Quinn
+        appended behind an unrelated owner by some earlier, buggier write
+        -- must be reconciled so Quinn becomes actionable at position 0,
+        not returned early and left inert at position 1."""
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": ["Ivy", "Quinn"]}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "reconcile_attention_owners") as mock_reconcile:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        mock_reconcile.assert_called_once()
+        reconcile_args, _ = mock_reconcile.call_args
+        ordered_owners = reconcile_args[1]
+        self.assertEqual(ordered_owners, ["Quinn", "Ivy"])
+        self.assertEqual(ordered_owners[0], "Quinn", "Quinn must be reconciled to position 0, not left inert behind Ivy")
+
 
 class RowanCapacityRegexTests(unittest.TestCase):
     """The regex is the single point of coupling to lobster_state.rs's
