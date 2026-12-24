@@ -53,14 +53,17 @@ function akahuSyncBudgetMs(): number {
  * Personal Akahu apps use an App ID Token plus one User Access Token and do
  * not participate in OAuth. The user token is deliberately usable for one
  * configured budget user only; it must never become a tenant-wide fallback.
+ *
+ * The configured user is identified by email alone. `AKAHU_PERSONAL_USER_ID`
+ * was dropped because no provisioning path carried it (it appears in no
+ * `.env.example`, no `platform-environments.mjs` entry and no budget-api
+ * `envMap`), so a user-id match could never be configured in a deployed
+ * environment and would silently bypass the email allowlist.
  */
 async function personalAkahuAccessTokenForUser(userId: string): Promise<string | null> {
   const accessToken = process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN?.trim();
-  const configuredUserId = process.env.AKAHU_PERSONAL_USER_ID?.trim();
   const configuredEmail = process.env.AKAHU_PERSONAL_USER_EMAIL?.trim().toLowerCase();
-  if (!accessToken || (!configuredUserId && !configuredEmail)) return null;
-  if (configuredUserId === userId) return accessToken;
-  if (!configuredEmail) return null;
+  if (!accessToken || !configuredEmail) return null;
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
