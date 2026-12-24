@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 mod ac_check;
+mod ac_audit;
 mod ac_parsing;
 mod analytics;
 mod analytics_replay;
@@ -67,6 +68,10 @@ enum Commands {
     /// grade a candidate body with the production parser instead of a
     /// reimplementation of it.
     AcCheck(AcCheckArgs),
+    /// Read-only sweep for tasks whose acceptance criteria the AC-coverage
+    /// gate cannot see. Reads a task snapshot from disk, writes a report to
+    /// stdout, mutates nothing.
+    AcAudit(AcAuditArgs),
     VerifyDelivery(StageArgs),
     FeedbackAggregate(StageArgs),
     PostMerge(StageArgs),
@@ -195,6 +200,13 @@ pub(crate) struct AcCheckArgs {
     /// PR URL, used only in failure messages.
     #[arg(long, default_value = "")]
     pub(crate) pr_url: String,
+}
+
+#[derive(Parser, Clone)]
+pub(crate) struct AcAuditArgs {
+    /// JSON snapshot of tasks: `{"tasks":[{"id","title","status","description"}]}`.
+    #[arg(long)]
+    pub(crate) tasks: PathBuf,
 }
 
 #[derive(Parser, Clone)]
@@ -470,6 +482,12 @@ fn main() -> Result<()> {
             }
             report
         }
+        Commands::AcAudit(args) => {
+            // `ac-audit` reports a sweep result rather than performing a
+            // stage transition, so it emits its own JSON and no lobster
+            // state. It is read-only: it never calls the Tasks API.
+            crate::ac_audit::ac_audit(&args)?
+        }
         Commands::MechanicalEvidenceCheck(args) => {
             let attestation = qa_evidence_attest::mechanical_evidence_check(
                 &args.base_url,
@@ -526,6 +544,9 @@ fn main() -> Result<()> {
                 }
                 Commands::AcCheck(_) => {
                     unreachable!("ac-check is handled in the outer match")
+                }
+                Commands::AcAudit(_) => {
+                    unreachable!("ac-audit is handled in the outer match")
                 }
                 Commands::InvalidateQaApproval(_) => {
                     unreachable!("invalidate-qa-approval is handled in the outer match")
