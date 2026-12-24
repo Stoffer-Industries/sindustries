@@ -35,6 +35,10 @@ One file per day. Each heartbeat appends to today's file.
 <!-- heartbeat appends here -->
 ```
 
+Rows are appended at **EOF**, in chronological order — that is the order the weekly
+review reads them in. The marker is a header comment for humans; it is NOT an append
+anchor (see below).
+
 ---
 
 ## Append a daily note (heartbeat)
@@ -58,7 +62,7 @@ Each row must be self-contained. The weekly cron agent will have no session cont
 **Append snippet** (substitute values before running):
 
 ```python
-import datetime, pathlib
+import datetime, os, pathlib, shutil
 
 WORKSPACE = pathlib.Path("/Users/quinnstoffer/.openclaw/workspace")
 TEMPLATE = "# SIndustries Notes — {date}\n\n<!-- heartbeat appends here -->\n"
@@ -71,10 +75,36 @@ notes_path.parent.mkdir(parents=True, exist_ok=True)
 if not notes_path.exists():
     notes_path.write_text(TEMPLATE.format(date=today))
 
-content = notes_path.read_text()
-notes_path.write_text(content.replace(
-    "<!-- heartbeat appends here -->",
-    f"<!-- heartbeat appends here -->\n{note_text}"
-))
-print(f"Appended note to {notes_path}")
+# APPEND AT EOF, ATOMICALLY — the day's order is CHRONOLOGICAL, at EOF.
+# Do NOT insert after the marker: the marker sits on line 3, so an insert there puts
+# the newest row at the TOP of the day and breaks the order the weekly reader expects.
+#
+# One O_APPEND write cannot clobber a concurrent appender and does not depend on any
+# marker. A read-modify-write can: it erases every row another writer appended
+# between your read and your write, and str.replace() on a needle that is not present
+# returns the file UNCHANGED, so the append silently writes nothing while still
+# printing "Appended note to ...".
+#
+# The .bak keeps one generation of the day: brain/ is an iCloud symlink outside any
+# git repo, so this file has NO history to diff and no commit to blame.
+
+before = notes_path.stat().st_size
+shutil.copy2(notes_path, notes_path.with_suffix(notes_path.suffix + ".bak"))
+
+data = (note_text.rstrip("\n") + "\n").encode("utf-8")
+fd = os.open(notes_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+try:
+    written = os.write(fd, data)
+finally:
+    os.close(fd)
+if written != len(data):
+    raise RuntimeError(f"partial append: wrote {written} of {len(data)} bytes")
+
+after = notes_path.stat().st_size
+print(f"Appended note to {notes_path} ({before} -> {after} B, +{after - before} B)")
 ```
+
+**Why the old snippet is gone:** it read the whole file, `str.replace()`d the marker, and
+wrote the whole file back — a race with every other agent appending to the day's notes,
+and an insert position that broke the file's chronological order. The byte sizes printed
+above are the receipt: a row that is not in the file was never appended.
