@@ -44,13 +44,14 @@ class TaskLobstersCronPromptTests(unittest.TestCase):
     def test_prompt_states_the_timeout_the_feature_lobster_needs(self) -> None:
         """The feature lobster legitimately runs for MINUTES.
 
-        Over 49 healthy cron runs it took 186-757 s (median ~240 s), so the
+        Over 49 healthy cron runs it took 186-757 s (median ~245 s), so the
         tool's default timeout kills it mid-sweep. The prompt must name an
-        explicit timeout for BOTH commands, or the run is a coin flip.
+        explicit timeout, with real margin over the observed max, for BOTH
+        commands, or the run is a coin flip.
         """
         prompt = self._prompt_text()
 
-        self.assertIn("timeout: 900000", prompt)
+        self.assertIn("timeout: 1500000", prompt)
         self.assertIn("on the `exec` call for BOTH commands", prompt)
         self.assertIn("killed at ~60 s", prompt)
 
@@ -64,9 +65,9 @@ class TaskLobstersCronPromptTests(unittest.TestCase):
         """
         prompt = self._prompt_text()
 
-        self.assertIn("AN EMPTY `feature.json` MEANS THE PROCESS WAS TIMED OUT", prompt)
+        self.assertIn("AN EMPTY `feature.json` MEANS THE PROCESS WAS KILLED BEFORE IT PRINTED THE ENVELOPE", prompt)
         self.assertIn("no traceback and no envelope", prompt)
-        self.assertIn("the correct response is to re-run with a longer timeout", prompt)
+        self.assertIn("The correct response is to re-run with a longer timeout", prompt)
         self.assertIn("not to escalate it as a lobster defect", prompt)
 
     def test_prompt_runs_each_lobster_command_exactly_once(self) -> None:
