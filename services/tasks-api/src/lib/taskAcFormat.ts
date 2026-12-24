@@ -1,0 +1,155 @@
+/**
+ * Creation-time enforcement of the canonical acceptance-criteria bullet form.
+ *
+ * WHY THIS EXISTS (task 6bf6e9a4-938f-4f20-8c1c-6aa93d0fed73)
+ *
+ * The feature-task AC-coverage gate reads a task description's acceptance
+ * criteria with ONE grammar: `agents/workflows/feature-task/src/ac_parsing.rs`
+ * (`parse_ac_entries_filtered` -> `task_description_acs`). Before the parser
+ * fix shipped in PR #1317 that grammar required a CHECKBOX and a COLON:
+ *
+ *   ^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:\s*(.*)$
+ *
+ * A description that wrote its criteria as prose bullets (`- AC1. ...`) or
+ * with a dash separator (`- [x] AC1 - ...`) therefore parsed to ZERO
+ * criteria, and the gate then returned `failures: []` — a VACUOUS PASS that
+ * looks exactly like a clean one. Three separate live deliveries were graded
+ * that way before the parser was fixed (`7a24c653` / PR #1308, `58e5523b` /
+ * PR #1311, `e3a3f373` / PR #1312).
+ *
+ * The parser fix makes EXISTING tasks gradeable again. This module is the
+ * DURABLE prevention for NEW tasks: a task cannot be created (or re-described)
+ * in a shape the gate cannot grade.
+ *
+ * REJECT, DO NOT NORMALISE
+ *
+ * AC3 allows either normalising a non-canonical bullet to the checkbox form
+ * or rejecting the create. Normalising is unsafe HERE, and the reason is
+ * specific rather than stylistic: the task's `specChecksum` is computed over
+ * the description's checkbox bullets (`specChecksumForDescription` ->
+ * `acceptanceCriteriaText` in `src/routes/tasks/_spec.ts`) and is used to
+ * detect acceptance-criteria DRIFT on every later patch. Rewriting the
+ * description server-side would store a description whose canonical form no
+ * longer matches the checksum the caller computed from the text it sent, and
+ * every subsequent patch would then report spurious drift. So a non-canonical
+ * create is REJECTED with an error that names the required format, and the
+ * description the caller supplied is stored byte-for-byte.
+ *
+ * WHAT IS ENFORCED
+ *
+ *  1. `AC_FORMAT_NOT_CANONICAL` — a bullet (or numbered item) whose first
+ *     token is an AC label (`AC1`, `AC2`, ...) must use the canonical form
+ *     `- [ ] AC<n>: <outcome>`. The optional bold label form (`- [ ] **AC1**:
+ *     ...`) is canonical, and `- [x] **AC1**: ...` is the form the delivery
+ *     side uses, so both are accepted.
+ *  2. `AC_SECTION_NOT_GRADEABLE` — a description that DECLARES an Acceptance
+ *     Criteria section but contains no criterion the gate can parse is
+ *     rejected. Without this rule a task can still enter the board with an
+ *     empty (or prose-sentence) criteria section, which grades as ZERO
+ *     criteria and passes vacuously.
+ *
+ * The gate parses the WHOLE task description, not just a heading section, so
+ * the checks here are description-wide for the same reason.
+ */
+
+/**
+ * The canonical bullet form the AC-coverage gate parses.
+ *
+ * Exported as a STRING (not just a RegExp) so the cross-language parity test
+ * can assert it is byte-identical to the Rust gate's canonical pattern
+ * (`CANONICAL_AC_LINE_RE` in `agents/workflows/feature-task/src/ac_parsing.rs`).
+ * Two grammars drifting apart is exactly how this defect family started.
+ */
+export const CANONICAL_AC_BULLET_PATTERN =
+  '^\\s*-\\s*\\[([xX ])\\]\\s+(?:\\*\\*)?(AC\\d+)(?:\\*\\*)?:\\s*(.*)$';
+
+const CANONICAL_AC_BULLET = new RegExp(CANONICAL_AC_BULLET_PATTERN);
+
+/**
+ * Any list item whose first token is an AC label, in ANY shape. This is the
+ * "something is trying to be a criterion" detector: it fires on the canonical
+ * form too, so a caller can tell "not a criterion at all" from "a criterion
+ * in the wrong shape".
+ */
+const AC_LABELLED_ITEM =
+  /^\s*(?:-|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?:\*\*)?AC\d+\b/i;
+
+/** An Acceptance Criteria heading, in either markdown form. */
+const AC_SECTION_HEADING =
+  /^\s*(?:#{1,6}\s*)?\**\s*(?:acceptance criteria|acs?)\s*\**\s*:?\s*$/i;
+
+export type AcFormatViolation = {
+  /** Stable machine-readable code, surfaced as the API error code. */
+  code: 'AC_FORMAT_NOT_CANONICAL' | 'AC_SECTION_NOT_GRADEABLE';
+  /** Human-readable reason, naming the required format. */
+  message: string;
+  /** 1-based line number in the submitted description. */
+  line: number;
+  /** The offending source line, trimmed. */
+  text: string;
+};
+
+/**
+ * Inspect a task description and return the first acceptance-criteria format
+ * violation, or `null` when the description is gradeable.
+ *
+ * Read-only: it never mutates the description.
+ */
+export function findAcFormatViolation(
+  description: string | null | undefined
+): AcFormatViolation | null {
+  if (!description) return null;
+
+  const lines = description.split(/\r?\n/);
+  let labelledCount = 0;
+  let heading: { line: number; text: string } | null = null;
+  let nonCanonical: { line: number; text: string } | null = null;
+
+  lines.forEach((raw, index) => {
+    const lineNumber = index + 1;
+    const trimmed = raw.trim();
+
+    if (CANONICAL_AC_BULLET.test(raw)) {
+      labelledCount += 1;
+      return;
+    }
+    if (AC_LABELLED_ITEM.test(raw)) {
+      labelledCount += 1;
+      if (!nonCanonical) {
+        nonCanonical = { line: lineNumber, text: trimmed };
+      }
+      return;
+    }
+    if (!heading && AC_SECTION_HEADING.test(raw)) {
+      heading = { line: lineNumber, text: trimmed };
+    }
+  });
+
+  if (nonCanonical) {
+    return {
+      code: 'AC_FORMAT_NOT_CANONICAL',
+      message:
+        `Acceptance criterion on line ${nonCanonical.line} is not in the canonical form ` +
+        '`- [ ] AC<n>: <outcome>` (found: ' +
+        nonCanonical.text +
+        '). The acceptance-criteria gate grades a task against the criteria it can parse, ' +
+        'so a criterion in another shape is graded against ZERO criteria and passes vacuously.',
+      line: nonCanonical.line,
+      text: nonCanonical.text
+    };
+  }
+
+  if (heading && labelledCount === 0) {
+    return {
+      code: 'AC_SECTION_NOT_GRADEABLE',
+      message:
+        `The Acceptance Criteria section on line ${heading.line} contains no criterion in the ` +
+        'canonical form `- [ ] AC<n>: <outcome>`. A task whose criteria cannot be parsed is ' +
+        'graded against ZERO criteria and passes vacuously.',
+      line: heading.line,
+      text: heading.text
+    };
+  }
+
+  return null;
+}
