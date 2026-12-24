@@ -137,7 +137,8 @@ class QueueBoundedReadFailureTest(unittest.TestCase):
         self.assertNotIn("Traceback", stderr)
 
     def test_a_complete_read_still_exits_zero(self):
-        exit_code, _stdout, stderr, envelope = _run_main(["--assignee", "Rowan", "--json"])
+        with patch.object(agent_task_queue, "fetch_agent_tasks", lambda *a, **k: []):
+            exit_code, _stdout, stderr, envelope = _run_main(["--assignee", "Rowan", "--json"])
 
         self.assertEqual(exit_code, 0)
         self.assertNotIn("INCOMPLETE", stderr)
