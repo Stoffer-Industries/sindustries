@@ -1,8 +1,10 @@
 import importlib.util
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 MODULE_PATH = pathlib.Path(__file__).with_name("run_command.py")
 TASKS_API_DIR = pathlib.Path(__file__).resolve().parents[2] / "skills/ops/tasks-api"
@@ -119,6 +121,199 @@ class DetectSoftFailTests(unittest.TestCase):
 
     def test_missing_file_returns_none(self):
         self.assertIsNone(run_command.detect_soft_fail(pathlib.Path("/tmp/does-not-exist-xyz.err")))
+
+    def test_ignores_keywords_inside_mirrored_stdout(self):
+        """A healthy run's mirrored stdout routinely contains these words
+        as ordinary task prose -- scanning it would fire on every run."""
+        with tempfile.NamedTemporaryFile("w", suffix=".err", delete=False) as fh:
+            fh.write("[task-abc123:stdout] the task description mentions an error case\n")
+            fh.write("[task-abc123:stdout] a test asserting a failed precondition\n")
+            path = pathlib.Path(fh.name)
+        try:
+            self.assertIsNone(run_command.detect_soft_fail(path))
+        finally:
+            path.unlink()
+
+    def test_detects_a_keyword_outside_the_mirrored_lines(self):
+        """A genuine runner-level failure, alongside healthy mirrored
+        stdout, must still be caught."""
+        with tempfile.NamedTemporaryFile("w", suffix=".err", delete=False) as fh:
+            fh.write("[task-abc123:stdout] ordinary task prose about an error\n")
+            fh.write("Traceback (most recent call last):\n")
+            path = pathlib.Path(fh.name)
+        try:
+            self.assertEqual(run_command.detect_soft_fail(path), "traceback")
+        finally:
+            path.unlink()
+
+
+class WorkflowEnvTests(unittest.TestCase):
+    def test_strips_matching_double_quotes(self):
+        """Exercise the quote-stripping via a real temp HOME directory
+        (simpler and less brittle than patching pathlib.Path.exists).
+
+        Starts from a CLEARED os.environ: `workflow_env` uses `setdefault`
+        so an already-set ambient var (the real host's VERCEL_TOKEN, say)
+        correctly wins over the .env file -- which means testing against
+        the real ambient environment is unreliable whenever the host
+        happens to already have one of these keys set."""
+        with tempfile.TemporaryDirectory() as home_dir:
+            env_dir = pathlib.Path(home_dir) / ".openclaw"
+            env_dir.mkdir()
+            (env_dir / ".env").write_text(
+                'VERCEL_TOKEN="abc123"\nno_proxy="localhost,127.0.0.1"\nTASKS_API_BASE_URL=http://localhost:4001/api/v1\n'
+            )
+            with patch.dict(os.environ, {"HOME": home_dir}, clear=True), \
+                 patch.object(run_command.Path, "home", return_value=pathlib.Path(home_dir)):
+                env = run_command.workflow_env()
+        self.assertEqual(env["VERCEL_TOKEN"], "abc123")
+        self.assertEqual(env["no_proxy"], "localhost,127.0.0.1")
+        self.assertEqual(env["TASKS_API_BASE_URL"], "http://localhost:4001/api/v1")
+
+    def test_defaults_openclaw_agent_id_to_quinn(self):
+        with tempfile.TemporaryDirectory() as home_dir:
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch.object(run_command.Path, "home", return_value=pathlib.Path(home_dir)):
+                env = run_command.workflow_env()
+        self.assertEqual(env["OPENCLAW_AGENT_ID"], "quinn")
+
+    def test_does_not_override_an_existing_agent_id(self):
+        with tempfile.TemporaryDirectory() as home_dir:
+            with patch.dict(os.environ, {"OPENCLAW_AGENT_ID": "rowan"}, clear=True), \
+                 patch.object(run_command.Path, "home", return_value=pathlib.Path(home_dir)):
+                env = run_command.workflow_env()
+        self.assertEqual(env["OPENCLAW_AGENT_ID"], "rowan")
+
+
+class RowanCapacityTests(unittest.TestCase):
+    def test_full_capacity_when_rowan_has_no_doing_tasks(self):
+        with patch.object(run_command, "api_request", return_value={"data": []}):
+            self.assertEqual(run_command.rowan_capacity("http://x"), 2)
+
+    def test_remaining_capacity_when_rowan_has_one_doing_task(self):
+        with patch.object(run_command, "api_request", return_value={"data": [{}]}):
+            self.assertEqual(run_command.rowan_capacity("http://x"), 1)
+
+    def test_zero_capacity_at_the_limit(self):
+        with patch.object(run_command, "api_request", return_value={"data": [{}, {}]}):
+            self.assertEqual(run_command.rowan_capacity("http://x"), 0)
+
+    def test_never_negative_when_over_the_limit(self):
+        """A transient race (a task moved to doing between reads) must not
+        produce a negative capacity the caller could misinterpret."""
+        with patch.object(run_command, "api_request", return_value={"data": [{}, {}, {}]}):
+            self.assertEqual(run_command.rowan_capacity("http://x"), 0)
+
+
+class LaunchAgentTurnTests(unittest.TestCase):
+    """The turn-launching helper must never block the cron and must
+    degrade loudly (not crash) when the launch itself fails."""
+
+    def test_launches_detached_and_returns_true(self):
+        with patch.object(run_command.subprocess, "Popen") as mock_popen:
+            result = run_command._launch_agent_turn(["openclaw", "agent"], "test turn")
+        self.assertTrue(result)
+        mock_popen.assert_called_once()
+        _, kwargs = mock_popen.call_args
+        self.assertTrue(kwargs.get("start_new_session"))
+        self.assertEqual(kwargs.get("stdout"), run_command.subprocess.DEVNULL)
+        self.assertEqual(kwargs.get("stderr"), run_command.subprocess.DEVNULL)
+
+    def test_does_not_pass_a_python_level_timeout(self):
+        """A Python-side timeout on a background Popen launch would be
+        meaningless (Popen does not wait), and TimeoutExpired is a run()-
+        only exception -- the absence of a timeout kwarg is itself the
+        fix for the previously-unhandled TimeoutExpired."""
+        with patch.object(run_command.subprocess, "Popen") as mock_popen:
+            run_command._launch_agent_turn(["openclaw", "agent"], "test turn")
+        _, kwargs = mock_popen.call_args
+        self.assertNotIn("timeout", kwargs)
+
+    def test_missing_binary_is_caught_not_raised(self):
+        with patch.object(
+            run_command.subprocess, "Popen", side_effect=OSError("no such file")
+        ):
+            result = run_command._launch_agent_turn(["openclaw", "agent"], "test turn")
+        self.assertFalse(result)
+
+    def test_kick_off_rowan_tech_design_uses_a_dedicated_session_key(self):
+        with patch.object(run_command, "_launch_agent_turn", return_value=True) as mock_launch:
+            run_command.kick_off_rowan_tech_design({"id": "task-xyz", "title": "Example"})
+        args, _ = mock_launch.call_args
+        cmd = args[0]
+        self.assertIn("--session-key", cmd)
+        session_key = cmd[cmd.index("--session-key") + 1]
+        self.assertEqual(session_key, "agent:rowan:cron:task-lobsters-tech-design-task-xyz")
+        self.assertNotEqual(session_key, "agent:rowan:main")
+
+
+class RouteTechDesignAttentionToQuinnTests(unittest.TestCase):
+    def test_adds_quinn_and_posts_an_audit_comment_when_no_owner(self):
+        calls = []
+
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            calls.append((method, path, payload))
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": []}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        mock_add.assert_called_once()
+        comment_calls = [c for c in calls if c[1].endswith("/comments")]
+        self.assertEqual(len(comment_calls), 1)
+        self.assertIn("Quinn", comment_calls[0][2]["text"])
+
+    def test_skips_when_quinn_is_already_an_owner(self):
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": ["Quinn"]}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        mock_add.assert_not_called()
+
+    def test_does_not_skip_for_an_unrelated_stale_owner(self):
+        """A stale Ivy/Lox row from an unrelated gate must not silently
+        block the tech-design handoff to Quinn forever."""
+        calls = []
+
+        def fake_api_request(method, base_url, path, payload=None, **kwargs):
+            calls.append((method, path, payload))
+            if path.endswith("/tasks/task-1"):
+                return {"data": {"attentionOwners": ["Ivy"]}}
+            return {"data": {}}
+
+        with patch.object(run_command, "api_request", side_effect=fake_api_request), \
+             patch.object(run_command, "add_self_to_attention_owners") as mock_add:
+            run_command.route_tech_design_attention_to_quinn({"id": "task-1"}, "http://x")
+
+        mock_add.assert_called_once()
+        comment_calls = [c for c in calls if c[1].endswith("/comments")]
+        self.assertEqual(len(comment_calls), 1)
+
+
+class RowanCapacityRegexTests(unittest.TestCase):
+    """The regex is the single point of coupling to lobster_state.rs's
+    prose; pin the exact live sentence shape rather than a loose
+    substring."""
+
+    def test_matches_the_live_sentence_shape(self):
+        text = "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2)."
+        self.assertIsNotNone(run_command._ROWAN_CAPACITY_RE.search(text))
+
+    def test_matches_regardless_of_the_count_or_limit_value(self):
+        text = "Implementer `Rowan` already has 5 active task(s) in `doing` (limit 3)."
+        self.assertIsNotNone(run_command._ROWAN_CAPACITY_RE.search(text))
+
+    def test_an_unrelated_manual_block_does_not_match(self):
+        text = "Some other manual gate is not satisfied."
+        self.assertIsNone(run_command._ROWAN_CAPACITY_RE.search(text))
 
 
 if __name__ == "__main__":
