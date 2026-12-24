@@ -41,34 +41,41 @@ class TaskLobstersCronPromptTests(unittest.TestCase):
         self.assertIn("json.load(open('/tmp/task-lobsters/feature.json'))", prompt)
         self.assertIn("only trustworthy", prompt)
 
-    def test_prompt_states_the_timeout_the_feature_lobster_needs(self) -> None:
+    def test_prompt_requires_await_results_for_the_feature_lobster(self) -> None:
         """The feature lobster legitimately runs for MINUTES.
 
         Over 49 healthy cron runs it took 186-757 s (median ~245 s), so the
-        tool's default timeout kills it mid-sweep. The prompt must name an
-        explicit timeout, with real margin over the observed max, for BOTH
-        commands, or the run is a coin flip.
+        exec tool's default `yieldMs` (10 s, capped at 120 s) returns a
+        still-running handle long before the lobster finishes. The prompt
+        must name `awaitResults: true` (the tool's own documented way to
+        block for a bounded result) plus a real `timeoutSeconds` upper
+        bound, or the run is a coin flip on whether the capture file is
+        read before the lobster has actually finished writing it.
         """
         prompt = self._prompt_text()
 
-        self.assertIn("timeout: 1500000", prompt)
+        self.assertIn("awaitResults: true", prompt)
+        self.assertIn("timeoutSeconds: 1500", prompt)
         self.assertIn("on the `exec` call for BOTH commands", prompt)
-        self.assertIn("killed at ~60 s", prompt)
+        self.assertNotIn("timeout: 1500000", prompt)
 
-    def test_prompt_distinguishes_a_timeout_from_a_parse_error(self) -> None:
-        """An empty capture is a TIMEOUT, not a malformed envelope.
+    def test_prompt_distinguishes_a_premature_read_from_a_parse_error(self) -> None:
+        """An empty capture means it was read too early, not a malformed envelope.
 
-        The shell redirect truncates the capture at start, so a killed runner
-        leaves a 0-byte file whose stderr holds only partial stdout. The
-        prompt must say so, or the next pass reports a lobster defect that
-        does not exist and escalates the wrong thing.
+        The shell redirect truncates the capture at start, so a capture read
+        before the runner finishes leaves a 0-byte file whose stderr holds
+        only partial stdout. The prompt must say so, or the next pass
+        reports a lobster defect that does not exist and escalates the
+        wrong thing.
         """
         prompt = self._prompt_text()
 
-        self.assertIn("AN EMPTY `feature.json` MEANS THE PROCESS WAS KILLED BEFORE IT PRINTED THE ENVELOPE", prompt)
+        self.assertIn("AN EMPTY `feature.json` MEANS THE PROCESS WAS READ BEFORE IT PRINTED THE ENVELOPE", prompt)
         self.assertIn("no traceback and no envelope", prompt)
-        self.assertIn("The correct response is to re-run with a longer timeout", prompt)
+        self.assertIn("The correct response", prompt)
         self.assertIn("not to escalate it as a lobster defect", prompt)
+        self.assertNotIn("KILLED BEFORE", prompt)
+        self.assertNotIn("SIGTERM", prompt)
 
     def test_prompt_runs_each_lobster_command_exactly_once(self) -> None:
         """A duplicated command block invites a second invocation, whose `>`

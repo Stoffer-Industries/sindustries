@@ -13,28 +13,34 @@ status and output for both commands, including when one exits non-zero; one
 lobster's failure must not prevent the other lobster from reaching a terminal
 state.
 
-**START BOTH COMMANDS WITH AN EXPLICIT LONG TIMEOUT — the feature lobster legitimately runs for MINUTES, and the tool default will kill it.**
-The feature lobster sweeps every active feature task and embeds each task's full record and
-comment history, so it takes **3-13 minutes** in normal operation (wall-clock duration recorded
-in each run's own captured output under `/tmp/task-lobsters/`, over 49 healthy cron runs: a
-six-value sample of 186 s, 222 s, 240 s, 250 s, 280 s, 757 s - median ~245 s, max 757 s across
-the full 49-run sample). Pass **`timeout: 1500000`** (25 minutes - real margin over the
-observed 757 s max, not just the median) on the `exec` call for BOTH commands - never rely on
-the tool's default timeout. A command started with the default is killed at ~60 s, and that is
-indistinguishable from a lobster failure unless you know to look for it.
+**START BOTH COMMANDS WITH `awaitResults: true` — the feature lobster legitimately runs for MINUTES, and the tool's default behaviour returns a still-running handle long before it finishes.**
+The `exec` tool's own default `yieldMs` is 10000 (10 s, capped at 120000/2 min): without
+`awaitResults: true`, a command still running at that point returns a HANDLE, not a kill —
+the underlying process keeps running. The trap is reading the capture file as soon as that
+handle comes back, before the lobster has actually finished writing it, which is
+indistinguishable from a lobster failure unless you know to look for it. The feature lobster
+sweeps every active feature task and embeds each task's full record and comment history, so
+it takes **3-13 minutes** in normal operation (wall-clock duration recorded in each run's own
+captured output under `/tmp/task-lobsters/`, over 49 healthy cron runs: a six-value sample of
+186 s, 222 s, 240 s, 250 s, 280 s, 757 s - median ~245 s, max 757 s across the full 49-run
+sample). Pass **`awaitResults: true`** AND **`timeoutSeconds: 1500`** (25 minutes - real
+margin over the observed 757 s max, not just the median; `timeoutSeconds` is the tool's own
+process-lifetime parameter, not `timeout`, and it is in SECONDS) on the `exec` call for BOTH
+commands.
 
-**AN EMPTY `feature.json` MEANS THE PROCESS WAS KILLED BEFORE IT PRINTED THE ENVELOPE (most likely a timeout) - it is not a parse error and not a lobster bug on its own.**
+**AN EMPTY `feature.json` MEANS THE PROCESS WAS READ BEFORE IT PRINTED THE ENVELOPE (most likely a missing `awaitResults`) - it is not a parse error and not a lobster bug on its own.**
 If `feature.json` is 0 bytes while `feature.err` contains only `[<taskId>:stdout]` lines and
-ends mid-record with **no traceback and no envelope**, then the runner was SIGTERM'd before
-it could print its final JSON: the shell redirect truncated `feature.json` at start and
-`run.py`'s single final `print(json.dumps(...))` never happened. **The correct response is to
-re-run with a longer timeout - not to report "could not be parsed" and not to escalate it as a
+ends mid-record with **no traceback and no envelope**, then the capture file was read while
+the runner was STILL WRITING it: the shell redirect truncated `feature.json` at start and
+`run.py`'s single final `print(json.dumps(...))` had not happened yet. **The correct response
+is to re-run with `awaitResults: true` (or poll the returned handle with `process` to a
+genuine terminal state) - not to report "could not be parsed" and not to escalate it as a
 lobster defect.** A genuinely malformed envelope looks different: the file is non-empty and
-fails to parse. **Discriminator:** re-run the command from scratch with the longer timeout and
-judge the result from the re-captured file (the command is idempotent - the runners' own
-discovery handles what a prior attempt touched). If the re-run with the long timeout still
-yields a 0-byte `feature.json`, it was NOT a timeout - escalate it as a genuine defect rather
-than re-running again.
+fails to parse. **Discriminator:** re-run the command from scratch with `awaitResults: true`
+and judge the result from the re-captured file (the command is idempotent - the runners' own
+discovery handles what a prior attempt touched). If a re-run that genuinely waited for
+completion still yields a 0-byte `feature.json`, the capture was NOT merely premature -
+escalate it as a genuine defect rather than re-running again.
 
 **Capture the output to files — do not rely on the tool's echoed stdout.** The
 feature lobster's stdout embeds every swept task's full record and comment
