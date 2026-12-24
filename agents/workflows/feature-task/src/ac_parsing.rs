@@ -212,9 +212,39 @@ fn parse_ac_line_parts(canonical: &Regex, prose: &Regex, line: &str) -> Option<A
     })
 }
 
+/// Recognise an acceptance-criteria line using ONLY the canonical checkbox
+/// form — the grammar this parser had before the prose recogniser existed.
+fn parse_ac_line_parts_canonical(canonical: &Regex, line: &str) -> Option<AcLine> {
+    let cap = canonical.captures(line)?;
+    Some(AcLine {
+        label: cap[2].to_string(),
+        text: cap[3].to_string(),
+        ticked: Some(cap[1].eq_ignore_ascii_case("x")),
+    })
+}
+
 pub(crate) fn parse_ac_entries_filtered(
     section: &str,
     checked_only: bool,
+) -> Vec<(String, String)> {
+    parse_ac_entries_impl(section, checked_only, true)
+}
+
+/// Parse AC entries using ONLY the canonical checkbox form.
+///
+/// This is the behaviour the parser had before the prose recogniser was
+/// added, and it exists so the audit sweep can measure the OLD count beside
+/// the NEW one. It is deliberately not a re-implementation: the old grammar
+/// is the canonical regex this module already owns, so the audit cannot
+/// disagree with the parser it is auditing.
+pub(crate) fn parse_ac_entries_canonical_only(section: &str) -> Vec<(String, String)> {
+    parse_ac_entries_impl(section, false, false)
+}
+
+fn parse_ac_entries_impl(
+    section: &str,
+    checked_only: bool,
+    allow_prose: bool,
 ) -> Vec<(String, String)> {
     let ac_re = Regex::new(CANONICAL_AC_LINE_RE).unwrap();
     let prose_re = Regex::new(PROSE_AC_LINE_RE).unwrap();
@@ -233,7 +263,11 @@ pub(crate) fn parse_ac_entries_filtered(
     };
 
     for line in section.lines() {
-        if let Some(ac) = parse_ac_line_parts(&ac_re, &prose_re, line) {
+        if let Some(ac) = if allow_prose {
+            parse_ac_line_parts(&ac_re, &prose_re, line)
+        } else {
+            parse_ac_line_parts_canonical(&ac_re, line)
+        } {
             flush(&mut current, &mut entries);
             blank_since_ac = false;
             // A prose-form line carries no checkbox, so it has no recorded
