@@ -224,8 +224,6 @@ export const PLATFORM_SECRET_NAMES = Object.freeze([
   'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
   'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
   'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
-  'PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN',
-  'PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL',
   'PLATFORM_CONTENT_SCHEDULER_API_DATABASE_URL',
   // Redis — every live app shares the one value, so all six names take it.
   'PLATFORM_TASKS_API_REDIS_URL',
@@ -489,27 +487,16 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
   ];
   const akahuValues = akahuSources.map((name) => env[name]);
   const [akahuClientId, akahuClientSecret, akahuRedirectUri] = akahuValues;
-  const personalSources = [
-    sourceNames.akahuPersonalUserAccessToken,
-    sourceNames.akahuPersonalUserEmail,
-  ];
-  const personalValues = personalSources.map((name) => env[name]);
-  const [akahuPersonalUserAccessToken, akahuPersonalUserEmail] = personalValues;
   const oauthExtraCount = [akahuClientSecret, akahuRedirectUri].filter(Boolean).length;
-  const personalExtraCount = personalValues.filter(Boolean).length;
   const oauthConfigured = Boolean(akahuClientId && oauthExtraCount === 2);
-  const personalConfigured = Boolean(akahuClientId && personalExtraCount === 2);
 
   if (oauthExtraCount > 0 && oauthExtraCount < 2) {
     missing.push(...akahuSources.slice(1).filter((name, index) => !akahuValues[index + 1]));
   }
-  if (personalExtraCount > 0 && personalExtraCount < 2) {
-    missing.push(...personalSources.filter((name, index) => !personalValues[index]));
-  }
-  if ((oauthExtraCount === 2 || personalExtraCount === 2) && !akahuClientId) {
+  if (oauthExtraCount === 2 && !akahuClientId) {
     missing.push(sourceNames.akahuClientId);
   }
-  if (akahuClientId && oauthExtraCount === 0 && personalExtraCount === 0) {
+  if (akahuClientId && oauthExtraCount === 0) {
     missing.push(sourceNames.akahuClientSecret, sourceNames.akahuRedirectUri);
   }
 
@@ -648,16 +635,6 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
       ['PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI', akahuRedirectUri, sourceNames.akahuRedirectUri],
     ]) secrets.push({ name, value, source });
   }
-  if (personalConfigured) {
-    for (const [name, value, source] of [
-      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_ID', akahuClientId, sourceNames.akahuClientId],
-      ['PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN', akahuPersonalUserAccessToken, sourceNames.akahuPersonalUserAccessToken],
-      ['PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL', akahuPersonalUserEmail, sourceNames.akahuPersonalUserEmail],
-    ]) {
-      if (!secrets.some((secret) => secret.name === name)) secrets.push({ name, value, source });
-    }
-  }
-
   // --- public base URL ----------------------------------------------
   if (contentSchedulerApiBaseUrl) {
     secrets.push({
@@ -743,11 +720,7 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
         'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
         'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
       ].includes(name)) return false;
-      if (!personalConfigured && [
-        'PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_ACCESS_TOKEN',
-        'PLATFORM_BUDGET_API_AKAHU_PERSONAL_USER_EMAIL',
-      ].includes(name)) return false;
-      if (!oauthConfigured && !personalConfigured && name === 'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID') {
+      if (!oauthConfigured && name === 'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID') {
         return false;
       }
       return true;
