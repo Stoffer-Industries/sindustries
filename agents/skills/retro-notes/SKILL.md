@@ -109,7 +109,21 @@ before = notes_path.stat().st_size
 shutil.copy2(notes_path, notes_path.with_suffix(notes_path.suffix + ".bak"))
 
 data = (note_text.rstrip("\n") + "\n").encode("utf-8")
-fd = os.open(notes_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+
+# Terminate the previous row so the new row starts on its own line. The file may
+# not end with "\n" — a previous writer may have appended a row with no terminator —
+# and O_APPEND does not add one.
+prefix = b""
+if before > 0:
+    with open(notes_path, "rb") as f:
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) != b"\n":
+            prefix = b"\n"
+data = prefix + data
+
+# 0o600 explicitly: os.open's mode default is 0o777, and under this host's umask
+# 077 a ledger created here would land 0o700 instead of 0o600.
+fd = os.open(notes_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
 try:
     written = os.write(fd, data)
 finally:
