@@ -27,7 +27,6 @@ import tempfile
 from dataclasses import dataclass, field
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-FEATURE_TASK_MANIFEST = REPO_ROOT / "agents" / "workflows" / "feature-task" / "Cargo.toml"
 
 # The shared bounded-subprocess helper, per the repo convention that agent
 # scripts use `safe_run` rather than an unguarded `subprocess.run`.
@@ -36,6 +35,15 @@ if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 from subprocess_safe import safe_run  # noqa: E402  (path set above)
+
+# The feature-task binary freshness rule has exactly ONE implementation,
+# shared with the tasks-api mint path
+# (agents/skills/ops/tasks-api/tasks_api_client.py), so the two cannot
+# answer "is this binary current?" differently (PR #1307 review).
+from feature_task_binary import (  # noqa: E402  (path set above)
+    FEATURE_TASK_MANIFEST,
+    feature_task_binary as _shared_feature_task_binary,
+)
 
 
 @dataclass
@@ -67,15 +75,18 @@ def _feature_task_binary(crate: pathlib.Path | None = None) -> pathlib.Path | No
     drift this harness exists to prevent. Prefer the current debug build
     that CI creates from the checked-out tree; if no candidate is newer than
     the parser sources, return `None` so the caller rebuilds with Cargo.
+
+    The freshness rule itself lives in the shared
+    `agents/lib/feature_task_binary` module, which this grader and the
+    tasks-api mint path both call — a second implementation here is exactly
+    the drift this docstring already warns about (PR #1307 review: the two
+    rules disagreed on a `Cargo.lock`-only change because this one scanned
+    only `src/**/*.rs`, the other also scanned the lockfile).
     """
-    crate = crate or FEATURE_TASK_MANIFEST.parent
-    sources = list((crate / "src").rglob("*.rs"))
-    newest_source = max((path.stat().st_mtime for path in sources), default=0)
-    for profile in ("debug", "release"):
-        candidate = crate / "target" / profile / "feature-task"
-        if candidate.exists() and candidate.stat().st_mtime >= newest_source:
-            return candidate
-    return None
+    return _shared_feature_task_binary(
+        crate or FEATURE_TASK_MANIFEST.parent,
+        profiles=("debug", "release"),
+    )
 
 
 def _run_ac_check(

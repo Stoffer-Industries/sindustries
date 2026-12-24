@@ -36,6 +36,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 # Bootstrap `agents.lib` so the shared Tasks API base-URL validator is
 # importable under a plain `python3 <this>.py` invocation. Walks up from
@@ -51,6 +52,16 @@ del _sys, _p, _w
 
 from agents.lib.tasks_api_base_url import validate_base_url
 
+# The feature-task binary freshness rule has exactly ONE implementation,
+# shared with the eval grader (agents/evals/graders.py), so the two cannot
+# answer "is this binary current?" differently (PR #1307 review). Aliased on
+# import so this module's own `feature_task_manifest`/`feature_task_binary`
+# keep their existing names and docstrings for every existing caller.
+from agents.lib.feature_task_binary import (
+    feature_task_binary as _shared_feature_task_binary,
+    feature_task_manifest as _shared_feature_task_manifest,
+)
+
 
 _SUPPORTED_AGENT_IDS = frozenset({"quinn", "rowan", "ash", "ivy", "lox", "vara"})
 
@@ -63,45 +74,7 @@ def feature_task_manifest() -> pathlib.Path:
     reimplement it in Python; it invokes the real thing and forwards the
     attestation it prints (design decision D1, task ad8346ee).
     """
-    # <repo>/agents/skills/ops/tasks-api/tasks_api_client.py -> <repo>
-    repo = pathlib.Path(__file__).resolve().parents[4]
-    return repo / "agents" / "workflows" / "feature-task" / "Cargo.toml"
-
-
-# The source files that determine what the crate's binary computes.
-# `target/` is excluded: it holds the binary itself, and comparing the binary
-# against its own mtime would make every build look stale.
-_FEATURE_TASK_SOURCE_SUFFIXES = (".rs",)
-_FEATURE_TASK_SOURCE_NAMES = ("Cargo.toml", "Cargo.lock")
-_FEATURE_TASK_IGNORED_TOP_LEVEL = ("target", "__pycache__")
-
-
-def _feature_task_source_mtime(crate_dir: pathlib.Path) -> float:
-    """Newest mtime across the crate's sources; 0.0 when there are none.
-
-    The binary is compared against the source it WOULD BE BUILT FROM — the
-    checkout the ``cargo run`` fallback uses — not against git history. A
-    lagging checkout is a different problem (and it lags the Lobster's own
-    ``cargo run`` identically), so comparing against history here would turn a
-    lagging checkout into a rebuild on every single mint.
-    """
-    newest = 0.0
-    for path in crate_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(crate_dir)
-        if relative.parts[0] in _FEATURE_TASK_IGNORED_TOP_LEVEL:
-            continue
-        if (
-            path.suffix not in _FEATURE_TASK_SOURCE_SUFFIXES
-            and path.name not in _FEATURE_TASK_SOURCE_NAMES
-        ):
-            continue
-        try:
-            newest = max(newest, path.stat().st_mtime)
-        except OSError:
-            continue
-    return newest
+    return _shared_feature_task_manifest()
 
 
 def feature_task_binary() -> pathlib.Path | None:
@@ -123,25 +96,29 @@ def feature_task_binary() -> pathlib.Path | None:
     structurally valid attestation.
 
     So the binary is used only when it is at least as new as the newest source
-    file. A stale binary falls back to ``cargo run --release``, which rebuilds
-    it: a slow build inside an approval write is the correct outcome, and a
-    wrong verdict is not.
+    file. The freshness rule itself lives in the shared
+    ``agents/lib/feature_task_binary`` module, which this client and the eval
+    grader (``agents/evals/graders.py``) both call — a second implementation
+    here is exactly the drift that module exists to prevent (PR #1307
+    review). A stale binary falls back to ``cargo run --release``, which
+    rebuilds it: a slow build inside an approval write is the correct
+    outcome, and a wrong verdict is not.
     """
-    manifest = feature_task_manifest()
-    binary = manifest.parent / "target" / "release" / "feature-task"
-    if not binary.exists():
-        return None
-    source_mtime = _feature_task_source_mtime(manifest.parent)
-    binary_mtime = binary.stat().st_mtime
-    if source_mtime and binary_mtime < source_mtime:
+
+    def _report_stale(binary: pathlib.Path, binary_mtime: float, source_mtime: float) -> None:
+        binary_iso = datetime.fromtimestamp(binary_mtime, tz=timezone.utc).isoformat()
+        source_iso = datetime.fromtimestamp(source_mtime, tz=timezone.utc).isoformat()
         print(
             "note: the prebuilt feature-task binary is stale "
-            f"(binary mtime {binary_mtime:.0f} < newest source mtime {source_mtime:.0f}); "
+            f"(binary mtime {binary_iso} < newest source mtime {source_iso}); "
             "rebuilding it rather than trusting it.",
             file=sys.stderr,
         )
-        return None
-    return binary
+
+    return _shared_feature_task_binary(
+        feature_task_manifest().parent,
+        on_stale=_report_stale,
+    )
 
 
 # A prebuilt binary only does network calls, so it is bounded tightly. The
