@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,71 @@ SPEC = importlib.util.spec_from_file_location("agent_task_queue", MODULE_PATH)
 agent_task_queue = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(agent_task_queue)
+
+
+# The projection ledger is a shared, append-only evidence file: the AC1
+# measurement reads it. The queue refuses to write it to the live path from a
+# test run (see `agent_task_queue._in_test_context`), and its own error
+# message names the fix -- point `TASKS_QUEUE_PROJECTION_LEDGER` at a
+# temporary file. Since the projection is now the DEFAULT hydration path
+# (task 0e7a467f), every test that calls `main()` reaches the ledger write,
+# so the whole module gets a temporary ledger. The guard is NOT relaxed; the
+# test setup gives it somewhere safe to write.
+_LEDGER_DIR: str | None = None
+_LEDGER_ENV_PREVIOUS: str | None = None
+
+
+def setUpModule() -> None:
+    """Point the projection ledger at a temporary file for this module."""
+    global _LEDGER_DIR, _LEDGER_ENV_PREVIOUS
+    _LEDGER_DIR = tempfile.mkdtemp(prefix="tasks-queue-projection-ledger-")
+    _LEDGER_ENV_PREVIOUS = os.environ.get(agent_task_queue.PROJECTION_LEDGER_ENV)
+    os.environ[agent_task_queue.PROJECTION_LEDGER_ENV] = str(
+        pathlib.Path(_LEDGER_DIR) / "projection-runs.jsonl"
+    )
+
+
+def tearDownModule() -> None:
+    """Remove the temporary ledger and restore the caller's environment."""
+    global _LEDGER_DIR, _LEDGER_ENV_PREVIOUS
+    if _LEDGER_ENV_PREVIOUS is None:
+        os.environ.pop(agent_task_queue.PROJECTION_LEDGER_ENV, None)
+    else:
+        os.environ[agent_task_queue.PROJECTION_LEDGER_ENV] = _LEDGER_ENV_PREVIOUS
+    if _LEDGER_DIR:
+        shutil.rmtree(_LEDGER_DIR, ignore_errors=True)
+        _LEDGER_DIR = None
+
+
+@contextlib.contextmanager
+def _hydration_patch(mode, payload):
+    """Patch the queue's hydration route for ``mode`` and yield the mock.
+
+    The queue hydrates a task either through the compact workflow projection
+    (the default since task 0e7a467f) or through the raw detail route (the
+    explicit ``TASKS_QUEUE_PROJECTION=0`` opt-out). The pass-local detail
+    cache is a contract of BOTH paths, so the cache tests exercise both and
+    assert against the route the queue actually took -- pinning the old
+    assertions to a route that is no longer the default would retire the
+    coverage instead of moving it.
+    """
+    def fake(task_id, base_url=None):
+        if payload is None:
+            return None
+        value = dict(payload)
+        value.setdefault("id", task_id)
+        return value
+
+    if mode == "detail":
+        env = {"TASKS_QUEUE_PROJECTION": "0"}
+        name = "get_task"
+    else:
+        env = {"TASKS_QUEUE_PROJECTION": "1"}
+        name = "get_workflow_projection"
+    with patch.dict(os.environ, env, clear=False), patch.object(
+        agent_task_queue.tasks_api_client, name, side_effect=fake
+    ) as call:
+        yield call
 
 
 def task(**overrides):
@@ -1111,21 +1177,25 @@ class AgentTaskQueueTest(unittest.TestCase):
         self.assertEqual(kwargs["limit"], 200)
 
     def test_attention_owner_fetch_hydrates_full_task_payload(self):
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks_with_census",
-            return_value=_fake_read([{"id": "task-1"}],)
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "attentionOwners": ["Quinn"]},
-        ):
-            tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
-        self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
+        # The hydrated payload is whichever route the queue is on: the compact
+        # projection by default, the raw detail route under the explicit
+        # `TASKS_QUEUE_PROJECTION=0` opt-out. Both must hydrate the payload.
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(
+                    mode, {"id": "task-1", "attentionOwners": ["Quinn"]}
+                ):
+                    tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
+                self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
 
     # ---- pass-local task detail cache (task f597a4a3) ----
 
@@ -1137,87 +1207,86 @@ class AgentTaskQueueTest(unittest.TestCase):
         Tasks API egress. One pass must hydrate each task once.
         """
         summaries = [{"id": "task-1"}, {"id": "task-2"}]
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks_with_census",
-            return_value=_fake_read(summaries,)
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "comments": [{"text": "long thread"}]},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
-            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read(summaries,)
+                ), _hydration_patch(
+                    mode, {"comments": [{"text": "long thread"}]}
+                ) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+                    agent_task_queue.fetch_attention_owner_tasks("Quinn")
 
-        self.assertEqual(2, get_task.call_count)
-        self.assertEqual(
-            ["task-1", "task-2"],
-            [call.args[0] for call in get_task.call_args_list],
-        )
+                self.assertEqual(2, hydrate.call_count)
+                self.assertEqual(
+                    ["task-1", "task-2"],
+                    [call.args[0] for call in hydrate.call_args_list],
+                )
 
     def test_approval_queue_reuses_an_already_hydrated_task(self):
         """A task hydrated for the assignee bucket is not fetched again."""
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks_with_census",
-            return_value=_fake_read([{"id": "task-1"}],)
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "comments": []},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            with patch.object(
-                agent_task_queue.pending_approvals,
-                "list_tasks",
-                return_value=[{"id": "task-1"}],
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "needs_tech_design_review",
-                return_value=True,
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "tech_design_url",
-                return_value="https://example.test/design",
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "tech_design_approved",
-                return_value=False,
-            ):
-                approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, {"comments": []}) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    with patch.object(
+                        agent_task_queue.pending_approvals,
+                        "list_tasks",
+                        return_value=[{"id": "task-1"}],
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "needs_tech_design_review",
+                        return_value=True,
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "tech_design_url",
+                        return_value="https://example.test/design",
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "tech_design_approved",
+                        return_value=False,
+                    ):
+                        approvals = agent_task_queue.fetch_pending_tech_design_approvals()
 
-        self.assertEqual(1, get_task.call_count)
-        self.assertEqual("task-1", approvals[0]["id"])
+                self.assertEqual(1, hydrate.call_count)
+                self.assertEqual("task-1", approvals[0]["id"])
 
     def test_task_detail_cache_resets_between_passes(self):
         """The cache is per pass: a new pass re-reads the task."""
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks_with_census",
-            return_value=_fake_read([{"id": "task-1"}],)
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1"},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.reset_task_detail_cache()
-            agent_task_queue.fetch_agent_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, {}) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.reset_task_detail_cache()
+                    agent_task_queue.fetch_agent_tasks("Quinn")
 
-        self.assertEqual(2, get_task.call_count)
+                self.assertEqual(2, hydrate.call_count)
 
     def test_null_task_detail_degrades_to_an_empty_task(self):
         """A null detail must not reach the downstream ``task.get(...)`` calls.
@@ -1252,24 +1321,23 @@ class AgentTaskQueueTest(unittest.TestCase):
         every overlapping bucket -- the exact duplication the pass-local
         detail cache exists to remove.
         """
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks_with_census",
-            return_value=_fake_read([{"id": "task-1"}],)
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value=None,
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
-            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, None) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+                    agent_task_queue.fetch_attention_owner_tasks("Quinn")
 
-        self.assertEqual(1, get_task.call_count)
+                self.assertEqual(1, hydrate.call_count)
 
     def test_approval_queue_survives_a_null_task_detail(self):
         """Quinn's note (a) on #1197: a null detail reached ``tech_design_url``.
@@ -3175,10 +3243,17 @@ class GoldenClassificationTest(unittest.TestCase):
             issubclass(agent_task_queue._GhApiUnavailable, agent_task_queue._GhApiTimeout)
         )
 
-    def test_projection_hydration_is_off_by_default(self):
+    def test_projection_hydration_is_on_by_default(self):
+        """The compact projection is the default; the raw detail route opts out.
+
+        Task 0e7a467f flipped the default: the projection shipped behind an
+        opt-in flag that no real lane ever set, so every heartbeat kept
+        paying the full comment-thread cost. The rollback is the explicit
+        `TASKS_QUEUE_PROJECTION=0`.
+        """
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TASKS_QUEUE_PROJECTION", None)
-            self.assertFalse(agent_task_queue._projection_enabled())
+            self.assertTrue(agent_task_queue._projection_enabled())
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
             self.assertTrue(agent_task_queue._projection_enabled())
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):

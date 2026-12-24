@@ -17,6 +17,10 @@ from pathlib import Path
 # Add common.py to path
 sys.path.insert(0, str(Path(__file__).parent))
 from common import mark_quinn_acs_done  # noqa: E402
+
+# `common` (imported above) puts `agents/skills/ops/tasks-api` on `sys.path`
+# as an import side effect, and that is what makes `tasks_api_client` resolve
+# from this script. Keep the `common` import above this one.
 from tasks_api_client import get_task, get_workflow_projection  # noqa: E402
 
 
@@ -28,6 +32,12 @@ def fetch_task_description(task_id: str, base_url: str | None = None) -> str:
     the projection cannot serve the task at all (for example an archived task,
     which the projection filters out) - never as a second read on top of a
     projection that already answered.
+
+    Fail-closed: a projection that answers WITHOUT a `description` yields
+    `""` rather than falling back to the detail route. The cost of that
+    choice is that a projection regression surfaces as "no Quinn ACs found"
+    instead of an error, so the caller logs the empty result rather than
+    silently treating it as "nothing to do".
     """
     try:
         projection = get_workflow_projection(task_id, base_url=base_url)
