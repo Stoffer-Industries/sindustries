@@ -1834,7 +1834,14 @@ class IdentityDegradeTest(unittest.TestCase):
         self.assertNotIn("taskReadDegraded", payload)
 
     def test_a_bounded_read_is_reported_not_dressed_as_complete(self):
-        """A bounded read is PARTIAL and the envelope has to say so."""
+        """A bounded read is PARTIAL: the envelope says so AND the queue fails.
+
+        Reporting it in the envelope is not enough on its own -- a caller
+        that checks only the exit code would still have consumed a partial
+        board as the whole board. The contract is: the envelope reports the
+        bounded read, the census is on stderr, and the exit code is
+        non-zero. Quinn's review, 2026-12-23T23:51:05Z.
+        """
 
         def _fake_fetch(*_args, **_kwargs):
             agent_task_queue._record_read_completeness(
@@ -1849,12 +1856,17 @@ class IdentityDegradeTest(unittest.TestCase):
                     agent_task_queue, "fetch_agent_tasks", side_effect=_fake_fetch
                 )
             )
-            agent_task_queue.main()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    agent_task_queue.main()
             payload = json.loads(agent_task_queue.print.call_args[0][0])
+        self.assertEqual(caught.exception.code, 2)
         self.assertTrue(payload["readCompleteness"][0]["bounded"])
         self.assertEqual(
             payload["taskReadDegraded"]["reason"], "filtered-task-read-bounded"
         )
+        self.assertIn("INCOMPLETE", err.getvalue())
 
     def test_identity_provisioned_true_when_only_profile_dir_exists(self):
         """Profile-only agents (Rowan has no ROWAN_GITHUB_TOKEN) stay provisioned."""
