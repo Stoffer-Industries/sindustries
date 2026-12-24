@@ -19,6 +19,27 @@ Budget Mobile gives Tom an on-device view of Sindustries budget accounts, balanc
 4. **Sync Akahu transactions**
    - User taps **Sync now**, or links Akahu for the first time.
    - The app calls `POST /api/v1/akahu/sync` and reads the response's completeness fields.
+5. **Link Akahu**
+   - User taps **Link Akahu** on Accounts.
+   - The app calls `GET /api/v1/akahu/authorize-url` and follows the mode it gets back: the OAuth browser flow, or the personal-mode path below.
+
+## Linking Akahu
+
+The app asks the API which link mode applies before it opens anything. `GET /api/v1/akahu/authorize-url` answers with one of two shapes:
+
+- `{ authorizeUrl, mode: 'oauth' }` — the multi-user OAuth flow. The app opens `authorizeUrl` in the system browser, the user consents, and the app exchanges the returned code with `POST /api/v1/akahu/exchange`.
+- `{ mode: 'personal' }` — **no `authorizeUrl`**. The service is configured with a scoped personal-mode credential for this one user (the credential model is in `docs/systems/budget-api.md`). There is nothing to authorize, so the app must not open the OAuth browser: a consent flow would send the user into a consent screen for an account the service will not use.
+
+### The personal-mode link path
+
+When the API answers `mode: 'personal'`:
+
+- The app does not open a browser and does not call `POST /api/v1/akahu/exchange`.
+- The app shows `Syncing personal Akahu...` and calls `POST /api/v1/akahu/sync`. That route links the scoped token to the signed-in user and returns the same completeness fields as any other sync.
+- The status line then shows the sync outcome: `Personal Akahu synced` on a complete sync, or the standard `Sync incomplete — some history may be missing` when the window was not traversed to the end.
+- A failed sync is reported as it is for any other sync: the status is cleared and the alert names the failure.
+
+Personal mode applies to the one configured user only. Every other user gets the OAuth shape from `authorize-url`, and a session user whose email is not the configured one is never served the personal credential. When the service has no personal credential configured, `authorize-url` answers with the OAuth shape and the link flow is unchanged.
 
 ## Sync completeness
 
