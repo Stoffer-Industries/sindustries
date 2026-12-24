@@ -998,9 +998,10 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
     bucket that touches it -- without the guard, a None detail would defeat
     the cache entirely.
 
-    A lane that opted into the compact workflow projection hydrates from the
-    projection route instead of the detail route; the payload shape the
-    classifier sees is the same either way.
+    By default the queue hydrates from the compact workflow projection
+    instead of the raw detail route; the payload shape the classifier sees is
+    the same either way. A lane that genuinely needs the full comment thread
+    opts out with ``TASKS_QUEUE_PROJECTION=0`` (see ``_projection_enabled``).
     """
     key = (base.rstrip("/"), str(task_id))
     detail = _TASK_DETAIL_CACHE.get(key)
@@ -1016,11 +1017,29 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
 def _projection_enabled() -> bool:
     """Whether this lane hydrates through the compact workflow projection.
 
-    Default OFF. A lane opts in by setting ``TASKS_QUEUE_PROJECTION=1`` in
-    its own lane definition, so one lane can flip without touching another
-    (task f597a4a3, rollout step 3).
+    Default ON. The compact workflow projection is the queue's normal
+    hydration path; the raw detail route (which loads and returns the full
+    comment thread) is the exception and needs an explicit opt-out:
+
+    * unset -> projection (the default);
+    * ``TASKS_QUEUE_PROJECTION=0`` -> raw detail route (lane-level rollback);
+    * ``TASKS_QUEUE_PROJECTION=1`` -> projection (still accepted).
+
+    WHY DEFAULT ON (task 0e7a467f): the projection shipped behind an opt-in
+    flag (task f597a4a3, rollout step 3) and NO real fleet lane ever set
+    it -- only a disabled measurement cron did. For 14 days every heartbeat
+    therefore still paid the full comment-thread cost (70,352 detail calls /
+    2.16M rows on production) while the cheap path looked "available".
+    Shipping a cost-saving path behind a default-off flag does not reduce
+    traffic when real callers never set the flag. New rollout flags that
+    gate a cost-saving path default to the cheap path, and the opt-out is
+    the rollback.
+
+    An explicit opt-out is deliberately narrow: only a lane that genuinely
+    needs the full comment thread should set it, and it must say why in the
+    lane definition.
     """
-    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() == "1"
+    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() != "0"
 
 
 def _projected_task(base: str, task_id: str) -> dict[str, Any]:

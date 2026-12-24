@@ -466,3 +466,49 @@ moved `open` → `done` in one PATCH, with no ladder (observation task
 2. A task comment whose first line is `[research-verdict] <one-line verdict>` that
    names the deliverable and the ACs it answered.
 3. The status moved to `done`.
+
+
+## Workflow-projection hydration: default ON, explicit opt-out
+
+`agent_task_queue.py` hydrates every task through the compact
+`GET /tasks/:id/workflow-projection` route **by default**. The raw detail
+route (`GET /tasks/:id`) loads and returns the full comment thread and is now
+the exception that needs an explicit opt-out:
+
+```bash
+TASKS_QUEUE_PROJECTION=0   # force the raw detail route for one lane (rollback)
+TASKS_QUEUE_PROJECTION=1   # still accepted; means the same as unset
+```
+
+**A default-off rollout flag is a trap.** The projection shipped behind an
+opt-in flag (task `f597a4a3`, rollout step 3) and no real fleet lane ever set
+it -- only a disabled measurement cron did. For 14 days every heartbeat still
+paid the full comment-thread cost on production (70,352 detail calls /
+2,160,711 rows, ~2.2GB) while the cheap path sat there looking "available".
+Shipping a cost-saving path behind a default-off flag does not reduce traffic
+when real callers never set the flag. A rollout flag that gates a cost-saving
+path defaults to the cheap path, and the rollback is the opt-out.
+
+Projection hydration stays fail-closed: a projection read failure omits that
+task and increments `taskProjectionOmissionCount`; it never falls back to the
+raw detail route, because that fallback would hide an outage and restore the
+egress spike.
+
+### `get_task()` caller audit (task `0e7a467f` AC2)
+
+Every Python `get_task()` caller found by repository search, and its
+disposition. Projection payload fields are defined by
+`services/tasks-api/src/routes/tasks/_workflowProjection.ts` (title, description,
+status, assignee, and the derived workflow facts; the projection filters to
+tasks that are not archived and does not carry `completedAt`).
+
+| Caller | Disposition |
+| --- | --- |
+| `agents/skills/ops/tasks-api/scripts/agent_task_queue.py` | Compact projection by default; raw detail only when the lane sets `TASKS_QUEUE_PROJECTION=0`. |
+| `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` | Already projection-first; the legacy detail fallback runs only when an older server omits `techDesignRef`. |
+| `agents/workflows/bookmarks/scripts/list_spec_requests.py` | Keep the raw detail route: the liveness test reads `completedAt`, which the compact projection does not carry (it filters to `archivedAt IS NULL` and returns title/description/status/assignee). Migrating it would turn a completed task into an apparently active one. |
+| `agents/workflows/content-tasks/scripts/check_off_quinn_acs.py` | Reads `description` only, so it is eligible for the projection. **Migration is still open** in this change (same AC2 condition). |
+| `agents/workflows/content-tasks/scripts/common.py` (`get_task`) and `scripts/load_task.py` | Keep the raw detail route: `parse_lobster_state()` reads comment bodies and the content workflow writes and re-reads those comments. |
+| `agents/skills/ops/tasks-api/tasks_api_client.py` (`cmd_get`, `--summary` output, `remove_attention_owner`) | Keep the raw detail route: the CLI contract is the full task resource, the summary renders `_blocking_comment()` prose, and the attention-owner write re-reads the authoritative resource before patching it. |
+| `scripts/record_capacity_gate_fixture.py` | Fixture/forensic script: keeps the full resource so it can compare the complete payload. |
+| Rust callers under `agents/workflows/feature-task/**` | Out of scope: they use their own API client and the full `Task` resource contract, not this Python helper. |
