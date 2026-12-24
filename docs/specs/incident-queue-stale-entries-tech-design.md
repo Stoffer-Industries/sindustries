@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: approved
 task_id: 183c9a57-d951-4cc7-8430-6f95f73d4fbd
 task_type: code
 product_spec: null
@@ -95,7 +95,7 @@ Naming: `stale` / `staleNeedsTom` (camelCase, matching `readFailures` / `generat
 
 `render_text()` (`agents/lib/incident_queue.py:219`) gains:
 
-- A count line: `Incident queue: N actionable, M monitored, K stale (P need Tom).` — appended to the existing line at `agents/lib/incident_queue.py:242`; the `UNVERIFIED` variant at `agents/lib/incident_queue.py:239` keeps its shape and gains the same suffix.
+- A count line: `Incident queue: N actionable, M monitored, K stale (P need Tom).` — appended to the existing line at `agents/lib/incident_queue.py:242`; the `UNVERIFIED` variant at `agents/lib/incident_queue.py:239` keeps its shape and gains the same suffix. **The suffix is appended only when `K > 0`**, so a queue with nothing stale still renders the exact legacy first line (`Incident queue: N actionable, M monitored.`) — the heartbeat contract that `agents/lib/test_incident_queue.py::RenderTextTests` pins must not move for a clean queue.
 - A stale-needs-Tom block, listing each entry's **slug (identity) and severity**, plus `lastCheckedAt`:
 
   ```

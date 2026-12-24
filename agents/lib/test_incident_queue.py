@@ -191,6 +191,84 @@ class RenderTextTests(unittest.TestCase):
         self.assertIn("escalatedAt=never", text)
 
 
+class StaleBucketTests(unittest.TestCase):
+    """A needs-Tom finding must not become invisible by ageing.
+
+    Regression intent: the queue used to drop every entry older than the 72 h
+    freshness window and publish nothing about it, so Tom's incident queue
+    reported a smaller, cleaner world while live needs-Tom findings aged out
+    of it. The stale set is now published and rendered.
+    """
+
+    NOW = datetime(2026, 12, 21, 4, 50, tzinfo=timezone.utc)
+
+    def _stale(self, **overrides) -> dict:
+        # Shaped like the CRITICAL that aged out of the queue in production.
+        base = {
+            "key": "production-platform-deploy-frozen-secret-argv-2026-12-05",
+            "owner": "lox",
+            "status": "escalated",
+            "severity": "critical",
+            "needsTom": True,
+            "firstSeen": "2026-12-05T11:00:50Z",
+            "lastCheckedAt": "2026-12-05T11:00:50Z",
+            "title": "Production platform deploy frozen",
+            "lastAction": "Fly release creation blocked.",
+        }
+        base.update(overrides)
+        return base
+
+    def _fresh(self, **overrides) -> dict:
+        record = _incident("fresh", **overrides)
+        record["lastCheckedAt"] = self.NOW.isoformat()
+        return record
+
+    def test_queue_publishes_the_stale_count_and_the_owner_split(self):
+        queue = iq.build_queue([
+            self._stale(),
+            self._stale(key="another-stale", owner="quinn"),
+            self._fresh(),
+        ], now=self.NOW)
+        self.assertEqual(queue["counts"]["stale"], 2)
+        self.assertEqual(queue["counts"]["staleByOwner"], {"lox": 1, "quinn": 1})
+        self.assertEqual(
+            sum(queue["counts"]["staleByOwner"].values()), queue["counts"]["stale"]
+        )
+
+    def test_stale_entries_do_not_inflate_the_fresh_counts(self):
+        queue = iq.build_queue([self._stale(), self._fresh()], now=self.NOW)
+        self.assertEqual(queue["counts"]["reportable"], 1)
+        self.assertEqual(queue["counts"]["actionable"], 0)
+
+    def test_stale_needs_tom_survives_the_ageing_window(self):
+        queue = iq.build_queue([self._stale()], now=self.NOW)
+        self.assertEqual(queue["counts"]["needsTomStale"], 1)
+        self.assertEqual(len(queue["staleNeedsTom"]), 1)
+        entry = queue["staleNeedsTom"][0]
+        self.assertEqual(
+            entry["identity"], "production-platform-deploy-frozen-secret-argv-2026-12-05"
+        )
+        self.assertEqual(entry["severity"], "critical")
+        rendered = iq.render_text(queue)
+        self.assertIn("production-platform-deploy-frozen-secret-argv-2026-12-05", rendered)
+        self.assertIn("critical", rendered)
+
+    def test_reportable_zero_still_renders_the_stale_block(self):
+        # The combination that killed the old queue: nothing fresh, one
+        # critical finding that needs Tom, aged out of the reportable set.
+        queue = iq.build_queue([self._stale()], now=self.NOW)
+        self.assertEqual(queue["counts"]["reportable"], 0)
+        rendered = iq.render_text(queue)
+        self.assertNotEqual(rendered, "No active incident findings.")
+        self.assertIn("production-platform-deploy-frozen-secret-argv-2026-12-05", rendered)
+
+    def test_render_text_prints_the_stale_count(self):
+        queue = iq.build_queue([self._stale(), self._fresh()], now=self.NOW)
+        rendered = iq.render_text(queue)
+        self.assertIn("1 stale", rendered)
+        self.assertIn("1 need Tom", rendered)
+
+
 class ReadFailureTests(unittest.TestCase):
     """A queue built from an unreadable registry is not a verified snapshot.
 
