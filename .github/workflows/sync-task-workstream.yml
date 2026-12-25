@@ -179,11 +179,23 @@ jobs:
             "${TASKS_API_URL}/tasks/${TASK_ID}/workstreams")"
 
           if [[ "$HTTP_CODE" == "409" ]]; then
-            # The task has more than one workstream bullet and no owner was named.
-            # The record must not be silently mis-recorded, so the endpoint refuses.
-            echo "::notice::sync-task-workstream: task $TASK_ID has an ambiguous workstream owner — skipped with a logged reason."
+            # The endpoint refuses the write with a machine-readable code, and it has
+            # more than one 409. Only WORKSTREAM_OWNER_AMBIGUOUS is benign: the task
+            # genuinely has more than one workstream bullet, so a human has to pick
+            # the owner. Any OTHER 409 (e.g. AC_TEXT_CHANGED) means the write was
+            # REFUSED and the record is still stale — exiting 0 there would hide
+            # exactly the failure this mechanism exists to prevent. So classify on
+            # the error CODE, never on the status code alone, and fail loudly on
+            # anything that is not the known-benign case.
+            ERROR_CODE="$(jq -r '.error.code // ""' /tmp/workstream-response.json 2>/dev/null || true)"
+            if [[ "$ERROR_CODE" == "WORKSTREAM_OWNER_AMBIGUOUS" ]]; then
+              echo "::notice::sync-task-workstream: task $TASK_ID has an ambiguous workstream owner — skipped with a logged reason."
+              jq -c . /tmp/workstream-response.json 2>/dev/null || head -c 500 /tmp/workstream-response.json || true
+              exit 0
+            fi
+            echo "::error::sync-task-workstream: workstream write for task $TASK_ID was refused with HTTP 409 (code: ${ERROR_CODE:-unknown}) — the record was NOT updated."
             jq -c . /tmp/workstream-response.json 2>/dev/null || head -c 500 /tmp/workstream-response.json || true
-            exit 0
+            exit 1
           fi
 
           if [[ "$HTTP_CODE" != "200" ]]; then
