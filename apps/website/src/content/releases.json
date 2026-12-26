@@ -56,7 +56,7 @@
     "summary": "Design-token pipeline and shared UI integration shipped. Colour and sync refinements followed on 2026-06-11.",
     "type": "system",
     "links": [],
-    "evidence": "Pencil design token library and token pipeline shipped 2026-06-09; tasks-app integrates @sindustries/ui; dark theme enabled. Colour refinements and sync consistency checks shipped 2026-06-11. As of 2026-06-19 the token pipeline feeds both production surfaces through shared `@sindustries/ui` primitives \u2014 the website and the tasks-app now render buttons, inputs, layouts, and tokens from the same source.",
+    "evidence": "Pencil design token library and token pipeline shipped 2026-06-09; tasks-app integrates @sindustries/ui; dark theme enabled. Colour refinements and sync consistency checks shipped 2026-06-11. As of 2026-06-19 the token pipeline feeds both production surfaces through shared `@sindustries/ui` primitives — the website and the tasks-app now render buttons, inputs, layouts, and tokens from the same source.",
     "visibility": "published"
   },
   {
@@ -66,7 +66,7 @@
     "summary": "Full X bookmark ingest-to-task pipeline shipped: bookmark review, spec authoring, markdown approval request, and task creation from approved specs.",
     "type": "system",
     "links": [],
-    "evidence": "Pipeline shipped 2026-06-17 with 110 tests across 53 files. The end-to-end loop \u2014 ingest, curate, spec, approve, create task \u2014 runs through a single heartbeat-driven workflow, with spec approvals routed via the OpenClaw gateway.",
+    "evidence": "Pipeline shipped 2026-06-17 with 110 tests across 53 files. The end-to-end loop — ingest, curate, spec, approve, create task — runs through a single heartbeat-driven workflow, with spec approvals routed via the OpenClaw gateway.",
     "visibility": "published"
   },
   {
@@ -143,7 +143,7 @@
     "title": "Feature Factory v2",
     "slug": "feature-factory-v2",
     "releasedAt": "2026-06-29",
-    "summary": "Agents can now take an approved spec and self-orchestrate it through ready \u2192 doing \u2192 acceptance \u2192 done without Tom or Quinn driving transitions by hand.",
+    "summary": "Agents can now take an approved spec and self-orchestrate it through ready → doing → acceptance → done without Tom or Quinn driving transitions by hand.",
     "type": "system",
     "links": [],
     "evidence": "Feature task workflow shipped 2026-06-29 (PR #117). The lobster handles spec approval, tech design gates, PR tracking, QA verification, and system spec requirements as a fully automated orchestration loop.",
@@ -156,7 +156,7 @@
     "summary": "Tasks now express blocking relationships. The UI shows what blocks each task, supports add/remove with title validation, and lets you copy task IDs from cards.",
     "type": "system",
     "links": [],
-    "evidence": "Task dependency backend (PR #128) and dependency UI (PR #129) shipped 2026-06-27\u201329. First capability to run the full spec \u2192 factory pipeline end-to-end.",
+    "evidence": "Task dependency backend (PR #128) and dependency UI (PR #129) shipped 2026-06-27–29. First capability to run the full spec → factory pipeline end-to-end.",
     "visibility": "published"
   },
   {
@@ -790,6 +790,46 @@
     "type": "system",
     "links": [],
     "evidence": "The scheduler accepts verified Clerk sessions or configured service bearers and refuses startup when caller authentication is ambiguous.",
+    "visibility": "published"
+  },
+  {
+    "title": "Tasks API delivery-evidence gate",
+    "slug": "tasks-api-delivery-evidence-gate",
+    "releasedAt": "2026-12-22",
+    "summary": "The QA evidence verdict that gates approvals now lives in a schema-pinned Postgres function instead of a duplicated Node-side rule.",
+    "type": "system",
+    "links": [],
+    "evidence": "Moving the verdict into the database closes a drift path between two implementations of the same check and makes the gate the single source of truth for whether an approval is backed by real evidence.",
+    "visibility": "published"
+  },
+  {
+    "title": "Completeness-aware task reads",
+    "slug": "completeness-aware-task-reads",
+    "releasedAt": "2026-12-24",
+    "summary": "Task list reads now paginate to exhaustion and publish their own completeness, rather than silently returning a partial population as if it were whole.",
+    "type": "system",
+    "links": [],
+    "evidence": "A bounded read now fails loudly instead of quietly dropping rows, and the read's own completeness is now a published, checkable fact rather than an assumption.",
+    "visibility": "published"
+  },
+  {
+    "title": "Default workflow projection hydration",
+    "slug": "default-workflow-projection-hydration",
+    "releasedAt": "2026-12-24",
+    "summary": "Compact workflow projections are now the default queue-read path instead of an opt-in flag, cutting the egress cost of routine heartbeat reads.",
+    "type": "system",
+    "links": [],
+    "evidence": "Flipping the default means every queue reader gets the lighter-weight read automatically, and the previous opt-in flag's tests were converted to the collector that CI actually runs.",
+    "visibility": "published"
+  },
+  {
+    "title": "Incident queue stale-entry visibility",
+    "slug": "incident-queue-stale-entry-visibility",
+    "releasedAt": "2026-12-24",
+    "summary": "Stale incident findings, including stale needs-Tom entries, are now published as their own signal rather than silently dropped from the queue.",
+    "type": "system",
+    "links": [],
+    "evidence": "An escalation flag left over from a closed incident no longer disappears quietly; it surfaces as its own stale finding so the queue's own history can be audited rather than trusted blind.",
     "visibility": "published"
   }
 ]
