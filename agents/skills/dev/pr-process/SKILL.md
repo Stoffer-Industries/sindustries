@@ -35,6 +35,28 @@ Do not approve with failing CI. Leave one clear review comment per PR.
 
 Read and follow: `agents/skills/dev/pr-address-feedback/SKILL.md`
 
+### Keeping the task workstream fresh
+
+A PR action is not complete until the task's workstream `Branch:`/`PR:` lines carry it. The
+mechanical script does the write: it resolves the task from the branch name, rewrites only
+those two lines through `PATCH /tasks/:id/workstreams`, and reads the record back to prove
+the write landed. Run it at every PR-action moment, with the PR state that the action
+produced:
+
+```bash
+# draft → ready-for-review
+agents/skills/dev/pr-open/scripts/set-task-workstream.sh \
+  --branch "<branch>" --pr "<pr-url>" --pr-state ready_for_review
+
+# after the merge lands
+agents/skills/dev/pr-open/scripts/set-task-workstream.sh \
+  --branch "<branch>" --pr "<pr-url>" --pr-state merged
+```
+
+The script exits non-zero when the write does not land. **Do not swallow that failure, and do
+not hand-edit the task description to compensate.** A failed workstream write is a failed PR
+action, and a hand-edit is the manual path this mechanism replaces.
+
 ### Merging after approval
 
 Poll for review state in your heartbeat. If a PR appears in the unified queue's
