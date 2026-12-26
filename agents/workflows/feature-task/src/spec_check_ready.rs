@@ -220,7 +220,7 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         failures.push("Missing task comment `[tech-design] <url>`.".to_string());
     }
     if !product_spec_parsing::tech_design_approved_structured(&env.task) {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
     let implementer = lobster_state::task_implementer(&env.task);
     if implementer.is_none() {
@@ -247,17 +247,14 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
             implementer,
         ));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "doing",
         "ready_checks",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[feature-task-progress-checklist]",
         "Feature task workflow moved task to `doing`.",
     )
@@ -332,19 +329,16 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
                 .to_string(),
         );
     } else if has_tech_design && !has_tech_design_approved && !has_waiver {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "ready",
         "code_task_tech_design_check",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[code-task-tech-design-checklist]",
         "Code task workflow moved task to `ready`.",
     )
@@ -1212,6 +1206,43 @@ pub(crate) fn workflow_handoff(role_id: &str, gate: &str, reason: &str) -> Activ
     }
 }
 
+/// The `tech_design` gate failure text for a task whose structured approval
+/// row is not `approved`.
+///
+/// A revoked approval is a design the reviewer CANNOT grant: the implementer
+/// owes a FRESH design. The gate must therefore not collapse `revoked` into
+/// "missing or not approved" — that text reads as "Quinn has an approval to
+/// give" and points the next actor at a review that cannot happen
+/// (task `14d96fa1`).
+pub(crate) fn tech_design_gate_failure(task: &Task) -> String {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        let owner = lobster_state::task_implementer(task)
+            .unwrap_or_else(|| "the delivery owner".to_string());
+        return format!(
+            "Structured `tech_design` approval was revoked; a fresh tech design is owed by the delivery owner ({owner})."
+        );
+    }
+    "Structured `tech_design` approval is missing or not approved.".to_string()
+}
+
+/// The `tech_design_approver` handoff for the tech-design gate, or `None`
+/// when the design was revoked.
+///
+/// On a revoked design there is nothing for the reviewer to approve, so the
+/// gate must NOT hand the transition to the `tech_design_approver` role
+/// (Quinn). `None` also clears any previously persisted handoff through the
+/// existing `{"workflowHandoff": null}` patch path (task `14d96fa1`).
+pub(crate) fn tech_design_gate_handoff(task: &Task) -> Option<ActiveWorkflowHandoff> {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        return None;
+    }
+    Some(workflow_handoff(
+        "tech_design_approver",
+        "tech_design",
+        "Tech design approval is required",
+    ))
+}
+
 /// `comment_tag` is the bracket tag written on the progress-checklist
 /// comment when failures are present (e.g. `[feature-task-progress-checklist]`
 /// or `[code-task-progress-checklist]`). `move_message` is the human prose
@@ -1645,6 +1676,50 @@ mod tests {
         assert_eq!(
             workflow_attention_reason(&pending, "Quinn"),
             "Tech design approval is required before delivery can proceed."
+        );
+    }
+
+    // --- AC1-AC2: the tech-design gate must not blame the reviewer for a
+    // revoked design (task 14d96fa1) ---
+
+    #[test]
+    fn revoked_tech_design_gate_failure_names_the_delivery_owner() {
+        // AC1: the failure text distinguishes `revoked` from missing/pending
+        // and names the implementer (a fresh design is owed), not the
+        // reviewer.
+        let task = revoked_tech_design_task();
+        let failure = tech_design_gate_failure(&task);
+        assert!(failure.contains("revoked"), "{failure}");
+        assert!(failure.contains("fresh tech design"), "{failure}");
+        assert!(failure.contains("Rowan"), "{failure}");
+        assert!(!failure.contains("missing or not approved"), "{failure}");
+    }
+
+    #[test]
+    fn revoked_tech_design_gate_handoff_is_none_while_pending_keeps_quinn() {
+        // AC1: a revoked design hands the gate to NOBODY — the reviewer has
+        // no approval left to give.
+        let revoked = revoked_tech_design_task();
+        assert!(tech_design_gate_handoff(&revoked).is_none());
+
+        // Negative control: the pending gate keeps today's text and today's
+        // `tech_design_approver` handoff.
+        let mut pending = routing_task("ready", &[]);
+        pending.approvals = vec![approval_row("tech_design", "pending")];
+        let handoff = tech_design_gate_handoff(&pending).expect("pending keeps the handoff");
+        assert_eq!(handoff.role_id, "tech_design_approver");
+        assert_eq!(handoff.gate.as_deref(), Some("tech_design"));
+        assert_eq!(
+            tech_design_gate_failure(&pending),
+            "Structured `tech_design` approval is missing or not approved."
+        );
+
+        // A task with no approval row at all is unchanged too.
+        let missing = routing_task("ready", &[]);
+        assert!(tech_design_gate_handoff(&missing).is_some());
+        assert_eq!(
+            tech_design_gate_failure(&missing),
+            "Structured `tech_design` approval is missing or not approved."
         );
     }
 
