@@ -258,15 +258,20 @@ def identify(base_url: str, limit: int = 200) -> dict:
     """
     cache: dict[str, list[str]] = {}
     findings: list[dict] = []
-    for task in list_audited_tasks(base_url, limit=limit):
-        task_type = task.get("taskType") or ""
-        required = required_approvals_for(task_type, base_url, cache)
-        if QA_APPROVAL_TYPE not in required:
-            continue
-        hydrated = hydrate_candidate(task, base_url)
-        finding = classify_task(hydrated, requires_qa_agent=True)
-        if finding:
-            findings.append(finding)
+    # One batch for the whole walk (task d141bdf5): every candidate here
+    # refreshes one projection-cache entry, and unbatched each refresh
+    # re-serialises the WHOLE per-agent cache file. Batched, the walk writes
+    # that file once instead of once per candidate.
+    with tasks_api_client.cache_write_batch():
+        for task in list_audited_tasks(base_url, limit=limit):
+            task_type = task.get("taskType") or ""
+            required = required_approvals_for(task_type, base_url, cache)
+            if QA_APPROVAL_TYPE not in required:
+                continue
+            hydrated = hydrate_candidate(task, base_url)
+            finding = classify_task(hydrated, requires_qa_agent=True)
+            if finding:
+                findings.append(finding)
 
     affected = [f for f in findings if f["kind"] == "skipped_gate"]
     pre_gate_live = [

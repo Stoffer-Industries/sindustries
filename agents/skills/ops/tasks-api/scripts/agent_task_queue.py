@@ -2058,7 +2058,12 @@ def main() -> None:
             config_dir, token_env, expected_login=expected_login
         )
     try:
-        tasks = fetch_agent_tasks(args.assignee)
+        # One batch for the whole projection pass (task d141bdf5): each
+        # hydrated task refreshes one projection-cache entry, and unbatched
+        # each refresh re-serialises the WHOLE per-agent cache file. Batched,
+        # the pass writes that file once instead of once per task.
+        with tasks_api_client.cache_write_batch():
+            tasks = fetch_agent_tasks(args.assignee)
     except tasks_api_client.TaskReadBudgetExceeded as exc:
         # A strict read raises rather than returning a partial population.
         # That must become a loud, specific queue failure - not a traceback.

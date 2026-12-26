@@ -478,15 +478,119 @@ def _store_cache(path: pathlib.Path, cache: dict) -> None:
         raise
 
 
-def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> dict | None:
-    """Return the cached entry for one query, or ``None`` for a miss."""
+# ---------------------------------------------------------------------------
+# Batched cache writes (task d141bdf5)
+# ---------------------------------------------------------------------------
+#
+# The write path above re-serialises the WHOLE envelope for a single entry
+# update, so a hydration pass that conditionally reads N tasks writes N
+# whole cache files: on a real per-agent file of ~1.9 MB that is ~380 MB
+# written and fsynced for one audit run that changes a few hundred small
+# deltas.
+#
+# The fix keeps the atomicity and the lock discipline (the batch takes the
+# SAME exclusive lock, and still writes through a sibling temp file -> flush
+# -> fsync -> chmod 0600 -> os.replace) and changes only WHEN the whole-file
+# write happens: a batch collects the entry updates in memory and writes each
+# affected file ONCE when the pass ends.
+
+_NO_STAGED = object()
+
+
+class _CacheWriteBatch:
+    """Collect cache entry updates; write each cache file once on flush."""
+
+    def __init__(self) -> None:
+        self._pending: dict[pathlib.Path, dict[tuple[str, str, str], dict | None]] = {}
+
+    def stage(
+        self,
+        path: pathlib.Path,
+        origin: str,
+        scope: str,
+        key: str,
+        entry: dict | None,
+    ) -> None:
+        """Record one entry update (an eviction when ``entry`` is ``None``)."""
+        self._pending.setdefault(pathlib.Path(path), {})[(origin, scope, key)] = entry
+
+    def staged(self, path: pathlib.Path, origin: str, scope: str, key: str):
+        """Return the staged update for a key, or ``_NO_STAGED``."""
+        pending = self._pending.get(pathlib.Path(path))
+        if not pending:
+            return _NO_STAGED
+        return pending.get((origin, scope, key), _NO_STAGED)
+
+    def flush(self) -> None:
+        """Write every affected cache file exactly once."""
+        for path, updates in self._pending.items():
+            try:
+                with _cache_lock(path, exclusive=True):
+                    cache = _load_cache(path)
+                    origins = cache.get("origins")
+                    origins = dict(origins) if isinstance(origins, dict) else {}
+                    for (origin, scope, key), entry in updates.items():
+                        _apply_cache_entry(origins, origin, scope, key, entry)
+                    _store_cache(path, {"version": LIST_CACHE_VERSION, "origins": origins})
+            except OSError:
+                # A cache that cannot be written is not a reason to fail the pass.
+                continue
+
+
+_CACHE_BATCH: "_CacheWriteBatch | None" = None
+
+
+@contextlib.contextmanager
+def cache_write_batch():
+    """Hold cache writes until the end of a hydration pass.
+
+    A conditional read that returns a validator refreshes one cache entry.
+    Unbatched, each refresh re-serialises the WHOLE cache file, so a pass
+    that reads N tasks pays N whole-file writes. Inside this context the
+    updates are staged in memory and each affected file is written ONCE when
+    the outermost context exits -- including when the pass raises.
+
+    Reads inside the batch still see their own staged updates, so a batch
+    never replays a stale body for an entry it just wrote.
+    """
+    global _CACHE_BATCH
+    if _CACHE_BATCH is not None:
+        # A nested batch joins the outer one; the outermost scope owns the flush.
+        yield _CACHE_BATCH
+        return
+    batch = _CacheWriteBatch()
+    _CACHE_BATCH = batch
     try:
-        with _cache_lock(path, exclusive=False):
-            cache = _load_cache(path)
-    except OSError:
-        return None
-    scope_map = ((cache.get("origins") or {}).get(origin) or {}).get(scope) or {}
-    entry = scope_map.get(key)
+        yield batch
+    finally:
+        _CACHE_BATCH = None
+        batch.flush()
+
+
+def _apply_cache_entry(
+    origins: dict, origin: str, scope: str, key: str, entry: dict | None
+) -> None:
+    """Apply one entry update (or eviction) to the origins map in place."""
+    scope_map = origins.get(origin)
+    scope_map = dict(scope_map) if isinstance(scope_map, dict) else {}
+    inner = scope_map.get(scope)
+    inner = dict(inner) if isinstance(inner, dict) else {}
+    if entry is None:
+        inner.pop(key, None)
+    else:
+        inner[key] = entry
+    if inner:
+        scope_map[scope] = inner
+    else:
+        scope_map.pop(scope, None)
+    if scope_map:
+        origins[origin] = scope_map
+    else:
+        origins.pop(origin, None)
+
+
+def _reusable_entry(entry: object) -> dict | None:
+    """Return the replayable view of a cache entry, or ``None`` for a miss."""
     if not isinstance(entry, dict):
         return None
     etag = entry.get("etag")
@@ -500,6 +604,25 @@ def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> 
     return {"etag": etag, "body": body}
 
 
+def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> dict | None:
+    """Return the cached entry for one query, or ``None`` for a miss."""
+    batch = _CACHE_BATCH
+    if batch is not None:
+        staged = batch.staged(path, origin, scope, key)
+        if staged is not _NO_STAGED:
+            if staged is None:
+                # Evicted inside the active batch: the entry is gone.
+                return None
+            return _reusable_entry(staged)
+    try:
+        with _cache_lock(path, exclusive=False):
+            cache = _load_cache(path)
+    except OSError:
+        return None
+    scope_map = ((cache.get("origins") or {}).get(origin) or {}).get(scope) or {}
+    return _reusable_entry(scope_map.get(key))
+
+
 def list_cache_store(
     path: pathlib.Path, origin: str, scope: str, key: str, entry: dict | None
 ) -> None:
@@ -509,26 +632,18 @@ def list_cache_store(
     validator: the response is live and correct, but it is not reusable, so
     the older entry for that query must not survive it.
     """
+    batch = _CACHE_BATCH
+    if batch is not None:
+        # Inside a batch the update is staged; the file is written once when
+        # the batch ends, not once per entry.
+        batch.stage(path, origin, scope, key, entry)
+        return
     try:
         with _cache_lock(path, exclusive=True):
             cache = _load_cache(path)
             origins = cache.get("origins") if isinstance(cache.get("origins"), dict) else {}
-            scope_map = origins.get(origin)
-            scope_map = dict(scope_map) if isinstance(scope_map, dict) else {}
-            inner = scope_map.get(scope)
-            inner = dict(inner) if isinstance(inner, dict) else {}
-            if entry is None:
-                inner.pop(key, None)
-            else:
-                inner[key] = entry
-            if inner:
-                scope_map[scope] = inner
-            else:
-                scope_map.pop(scope, None)
-            if scope_map:
-                origins[origin] = scope_map
-            else:
-                origins.pop(origin, None)
+            origins = dict(origins)
+            _apply_cache_entry(origins, origin, scope, key, entry)
             _store_cache(path, {"version": LIST_CACHE_VERSION, "origins": origins})
     except OSError:
         # A cache that cannot be written is not a reason to fail the read.
