@@ -120,8 +120,8 @@ Branch names:
 
 **All `gh` commands must use my GitHub identity:**
 ```bash
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr create ...
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr view ...
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr create ...
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr view ...
 ```
 
 Push branches using my identity:
@@ -129,7 +129,7 @@ Push branches using my identity:
 GH_CONFIG_DIR=~/.config/gh-ivy git -C /Volumes/WD1/worktrees/ivy/sindustries push -u origin <branch>
 ```
 
-Always tag with the `content-task` label: `GH_CONFIG_DIR=~/.config/gh-ivy gh pr create --label "content-task" ...`
+Always tag with the `content-task` label: `env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr create --label "content-task" ...`
 
 **PR assignees and reviewers (required):**
 - Ivy self-assigns all PRs: `--assignee ivystoffer`
@@ -138,14 +138,14 @@ Always tag with the `content-task` label: `GH_CONFIG_DIR=~/.config/gh-ivy gh pr 
 
 ```bash
 # Quinn PR example
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr create \
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr create \
   --title "content: ... (Quinn-approval)" \
   --assignee ivystoffer \
   --reviewer quinnstoffer \
   --label "content-task" ...
 
 # Tom PR example
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr create \
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr create \
   --title "content: ... (Tom-approval)" \
   --assignee ivystoffer \
   --reviewer Stoff81 \
@@ -189,18 +189,18 @@ Post this as a task comment immediately after opening the PR(s). The Lobster wil
 While the task is in `acceptance`:
 - Monitor both PRs for review comments
 - Address feedback with new commits on the same branch (never open a new PR)
-- Reply to review threads using `GH_CONFIG_DIR=~/.config/gh-ivy gh pr comment <url> --body "..."` — always use the ivy prefix or comments appear as rowanstoffer
+- Reply to review threads using `env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr comment <url> --body "..."` — always use the ivy prefix or comments appear as rowanstoffer
 - Once the reviewer has approved (`reviewDecision: APPROVED`) and CI is green, **merge the PR yourself**:
 
 ```bash
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
 ```
 
 `main` is protected by a merge queue, so the command above only ENQUEUES the PR - it does not merge it. Wait for the queue entry and read the landed commit from `mergeCommit.oid`, exactly as `agents/skills/dev/pr-process/SKILL.md` documents. Do not pass a branch-deletion flag: gh refuses it while the queue is enabled.
 
 Check review decision and mergeability before merging:
 ```bash
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr view <url> --json reviewDecision,statusCheckRollup,mergeable,mergeStateStatus --jq '{decision: .reviewDecision, ci: [.statusCheckRollup[].state], mergeable: .mergeable, mergeState: .mergeStateStatus}'
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr view <url> --json reviewDecision,statusCheckRollup,mergeable,mergeStateStatus --jq '{decision: .reviewDecision, ci: [.statusCheckRollup[].state], mergeable: .mergeable, mergeState: .mergeStateStatus}'
 ```
 
 **If `mergeStateStatus` is `DIRTY` (merge conflict):**
@@ -212,7 +212,7 @@ GH_CONFIG_DIR=~/.config/gh-ivy gh pr view <url> --json reviewDecision,statusChec
    ```
 4. Force-pushing dismisses any existing approval — re-request review from the original reviewer:
    ```bash
-   GH_CONFIG_DIR=~/.config/gh-ivy gh pr edit <number> --repo Stoffer-Industries/sindustries --add-reviewer <quinnstoffer|Stoff81>
+   env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr edit <number> --repo Stoffer-Industries/sindustries --add-reviewer <quinnstoffer|Stoff81>
    ```
 5. Post a task comment noting the rebase and that re-approval is needed
 
