@@ -35,11 +35,11 @@ referenced skills.
 
 **Purpose:** Progress exactly one assigned or authored PR candidate.
 
-**Trigger:** `topCandidate.kind` is `reviewRequest`, `authoredPrFeedback`, `authoredPrConflict`, or `mergeCandidate`.
+**Trigger:** `topCandidate.kind` is `reviewRequest`, `authoredPrFeedback`, `authoredPrConflict`, or `mergeCandidate`; **or** an open PR authored by or assigned to Rowan is `APPROVED` but not mergeable yet (red or blocked CI). `mergeCandidates` lists only *mergeable* work, so an approved PR that is waiting on CI never surfaces there — read the open-PR list once per pass and take at most one such PR.
 
 **Inputs and state:** Read the queue candidate, live PR reviews/checks/branch, and Rowan's `WORKFLOW.md`; write only PR branch, PR metadata, and required task/PR evidence permitted there. Reviewer requests and assignees are separate GitHub endpoints and must be verified after PR creation.
 
-**Action boundary:** Follow `pr-process/SKILL.md` for the matching path. For conflicts use `WORKFLOW.md`; Rowan may merge only his own eligible PR after Quinn's blocking approval and green CI. Use the task/PR dedupe guard before implementation and before creating a PR; never create a duplicate.
+**Action boundary:** Follow `pr-process/SKILL.md` for the matching path. For a PR found only in the open-PR list, read the first failing job's log before touching anything: a red CI whose failure is in a shared install step is not a signal about the change, so re-run the failed jobs instead of editing the diff — but never re-run a deploy-path run while its deploy is blocked. For conflicts use `WORKFLOW.md`; Rowan may merge only his own eligible PR after Quinn's blocking approval and green CI. Use the task/PR dedupe guard before implementation and before creating a PR; never create a duplicate.
 
 **Output contract:** Silent when safely skipped because no unresolved work remains. Otherwise emit one labelled `PR_PROGRESS`, `PR_BLOCKED`, or `PR_RACE` naming PR and evidence. External failures follow shared soft-failure policy; this unit does not claim task completion.
 
