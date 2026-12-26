@@ -62,10 +62,10 @@ Ivy has different names in different systems — use the right one per system, n
 
 ### Examples (legacy prefix pattern — preferred path is the shim now)
 ```
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr create ...
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr comment <url> --body "..."
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr review <number> --repo Stoffer-Industries/sindustries
-GH_CONFIG_DIR=~/.config/gh-ivy gh pr view <url>
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr create ...
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr comment <url> --body "..."
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr review <number> --repo Stoffer-Industries/sindustries
+env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-ivy" gh pr view <url>
 ```
 
 ## Related
