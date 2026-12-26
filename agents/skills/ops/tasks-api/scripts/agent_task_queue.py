@@ -567,7 +567,29 @@ def _blocking_reviewers(agent: str, pr: dict[str, Any], latest: dict[str, str]) 
         for item in pr.get("requested_reviewers") or []
     }
     if agent == "rowan":
-        return ["quinnstoffer"]
+        # Quinn is Rowan's blocking reviewer: WORKFLOW.md lets Rowan merge only
+        # after Quinn's blocking approval and green CI. A reviewer who AUTHORED
+        # the PR can never satisfy that gate -- GitHub refuses author
+        # self-reviews and drops the author from `requested_reviewers` -- so a
+        # Quinn-authored PR (published under quinnstoffer, implemented by
+        # Rowan) could never be classified as waiting on review and its task
+        # stayed ACTIONABLE forever with the reason "implementer delivery is
+        # posted but no verified current external blocker remains" (task
+        # 5be4d094 / workspace#104, where Stoff81 is the independent reviewer).
+        # When Quinn authored the PR, the blocking reviewer is the independent
+        # reviewer instead.
+        author = str((pr.get("user") or {}).get("login") or "").lower()
+        if author != "quinnstoffer":
+            return ["quinnstoffer"]
+        own_login = str(GITHUB_IDENTITIES[agent][0]).lower()
+        independent = sorted(
+            {
+                login
+                for login in (requested | set(latest))
+                if login and login != "quinnstoffer" and login != own_login
+            }
+        )
+        return independent
     if agent == "ivy":
         if "tom-approval" in title:
             return ["stoff81"]

@@ -163,6 +163,67 @@ def pull_request(**overrides):
     return value
 
 
+class BlockingReviewerCannotBeTheAuthorTest(unittest.TestCase):
+    """The blocking reviewer must be someone who CAN review the PR.
+
+    Regression (task 5be4d094 / workspace#104): Rowan's blocking reviewer is
+    Quinn, but Quinn PUBLISHED that PR, so GitHub can never accept Quinn's
+    review of it. The delivery PR was waiting on Stoff81's review, yet the
+    task stayed ACTIONABLE with the reason "implementer delivery is posted
+    but no verified current external blocker remains" -- a reason that reads
+    as "no blocker exists" while a reviewer was outstanding. The lane then
+    re-picked the same task on every heartbeat.
+    """
+
+    def test_rowan_pr_authored_by_quinn_uses_the_independent_reviewer(self):
+        pr = pull_request(
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[{"login": "stoff81"}],
+        )
+        self.assertEqual(
+            agent_task_queue._blocking_reviewers("rowan", pr, {}), ["stoff81"]
+        )
+
+    def test_rowan_own_pr_keeps_quinn_as_the_blocking_reviewer(self):
+        pr = pull_request(
+            user={"login": "rowanstoffer"},
+            requested_reviewers=[{"login": "quinnstoffer"}, {"login": "stoff81"}],
+        )
+        self.assertEqual(
+            agent_task_queue._blocking_reviewers("rowan", pr, {}), ["quinnstoffer"]
+        )
+
+    def test_quinn_authored_delivery_pr_is_waiting_on_review(self):
+        pr = pull_request(
+            html_url="https://github.com/Stoffer-Industries/workspace/pull/104",
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[{"login": "stoff81"}],
+        )
+        classification, reason = agent_task_queue._classify_delivery_pr(
+            "rowan", pr
+        )
+        self.assertEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn("waiting on review", reason)
+
+    def test_quinn_authored_delivery_pr_is_ready_to_merge_once_approved(self):
+        pr = pull_request(
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[],
+            reviews=[
+                {
+                    "user": {"login": "stoff81"},
+                    "state": "APPROVED",
+                    "submitted_at": "2026-12-26T15:00:00Z",
+                }
+            ],
+        )
+        classification, reason = agent_task_queue._classify_delivery_pr(
+            "rowan", pr
+        )
+        self.assertEqual(classification, "ACTIONABLE")
+        self.assertIn("ready to merge", reason)
+
+
 class AgentTaskQueueTest(unittest.TestCase):
     def setUp(self):
         # The queue memoises task details for the lifetime of one pass, so
