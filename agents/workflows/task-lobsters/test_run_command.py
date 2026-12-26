@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import pathlib
 import sys
@@ -378,6 +381,83 @@ class RowanCapacityRegexTests(unittest.TestCase):
     def test_an_unrelated_manual_block_does_not_match(self):
         text = "Some other manual gate is not satisfied."
         self.assertIsNone(run_command._ROWAN_CAPACITY_RE.search(text))
+
+
+class MainCallSiteTests(unittest.TestCase):
+    """AC6 (second half): the suite must FAIL when main() stops calling a
+    covered function.
+
+    Every other test in this file exercises a function DIRECTLY, which is
+    exactly why the original PR shipped green while main() never called
+    detect_soft_fail -- a test that calls a function is not a test that the
+    function is USED. These tests drive main() itself (both lobster captures
+    and every side-effecting call mocked out) and assert that the covered
+    function was actually called, so unwiring one fails the suite."""
+
+    def _drive_main(self, feature_json=None, content_json=None, soft_fail=None, capacity=0):
+        """Run main() with the two lobster captures faked and the network out.
+
+        Returns (exit_code, detect_mock, notify_mock, capacity_mock,
+        launch_mock, route_mock)."""
+        if feature_json is None:
+            feature_json = {"ok": True, "results": []}
+        if content_json is None:
+            content_json = {"ok": True, "results": []}
+
+        def fake_run_capture(cmd, out_path, err_path, env):
+            payload = feature_json if out_path.name == "feature.json" else content_json
+            out_path.write_text(json.dumps(payload))
+            err_path.write_text("")
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(run_command, "OUT_DIR", pathlib.Path(tmp)), \
+                 patch.object(run_command, "workflow_env", return_value={"TASKS_API_BASE_URL": "http://x"}), \
+                 patch.object(run_command, "run_capture", side_effect=fake_run_capture), \
+                 patch.object(run_command, "detect_soft_fail", return_value=soft_fail) as mock_detect, \
+                 patch.object(run_command, "notify_lox") as mock_notify, \
+                 patch.object(run_command, "rowan_capacity", return_value=capacity) as mock_capacity, \
+                 patch.object(run_command, "kick_off_rowan_tech_design", return_value=True) as mock_launch, \
+                 patch.object(run_command, "route_tech_design_attention_to_quinn") as mock_route, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                exit_code = run_command.main()
+        return exit_code, mock_detect, mock_notify, mock_capacity, mock_launch, mock_route
+
+    def test_main_calls_detect_soft_fail_on_both_captures(self):
+        """The soft-fail check must be WIRED INTO main(), not merely defined:
+        removing the call leaves the runner blind to a genuine failure."""
+        exit_code, mock_detect, _notify, _capacity, _launch, _route = self._drive_main()
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(mock_detect.call_count, 2)
+        scanned = [call.args[0].name for call in mock_detect.call_args_list]
+        self.assertEqual(scanned, ["feature.err", "content.err"])
+
+    def test_main_escalates_a_detected_soft_failure_to_lox(self):
+        """A detected soft failure must reach the soft-fail target and fail the
+        run -- the reason detect_soft_fail is called at all."""
+        exit_code, _detect, mock_notify, _capacity, _launch, _route = self._drive_main(soft_fail="traceback")
+        self.assertEqual(exit_code, 1)
+        mock_notify.assert_called_once()
+        self.assertIn("soft-fail=traceback", mock_notify.call_args.args[0])
+
+    def test_main_computes_capacity_once_and_starts_at_most_that_many_turns(self):
+        """Capacity is computed ONCE and decremented per turn started, so N
+        blocked tasks cannot start more turns than Rowan has room for."""
+        feature_json = {
+            "ok": True,
+            "results": [
+                feature_result(
+                    envelope_output("code_task_tech_design_check_blocked", task_id="tech1"),
+                    envelope_output("code_task_tech_design_check_blocked", task_id="tech2"),
+                )
+            ],
+        }
+        _exit, _detect, _notify, mock_capacity, mock_launch, mock_route = self._drive_main(
+            feature_json=feature_json, capacity=1
+        )
+        mock_capacity.assert_called_once()
+        self.assertEqual(mock_launch.call_count, 1)
+        self.assertEqual(mock_route.call_count, 1)
 
 
 if __name__ == "__main__":
