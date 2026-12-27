@@ -296,3 +296,57 @@ test('a card whose own status changed moves when the board catches up', async ({
     'card-board-doing-6', 'card-board-doing-7', 'card-board-doing-8'
   ]);
 });
+
+/**
+ * WHICH element scrolls vertically in the board view - and therefore which
+ * element the scroll anchor has to drive.
+ *
+ * This is a canary, not a style test. The anchor drives the PAGE today,
+ * because the app shell carries `min-height: 100vh`, which is a FLOOR and
+ * not a definite height: the flex chain is therefore not bounded, so
+ * `.board-wrap` grows to fit its cards and the DOCUMENT scrolls. The
+ * board-wrap computes `overflow-y: auto` out of its `overflow-x: auto`
+ * (CSS computes a `visible` axis to `auto` as soon as the other axis is
+ * not `visible`), so it is one definite height away from becoming the
+ * vertical scroller - and the anchor, which drives the window, would go
+ * inert at that point: `window.scrollBy(0, delta)` moves a window that has
+ * nothing to move, and a `scroll` listener on the window never hears an
+ * element's scroll (an element's `scroll` event does not bubble).
+ *
+ * The assertions pin the fact so that such a change cannot pass
+ * unnoticed: if this test fails, the scroll anchor has to follow the
+ * scroller instead of assuming the window.
+ */
+test('the board view scrolls in the element the scroll anchor drives', async ({ page }) => {
+  await installApi(page);
+  await page.goto('/');
+  await expect(page.getByTestId('card-board-doing-8')).toBeVisible();
+
+  const metrics = await page.evaluate(() => {
+    const wrap = document.querySelector('.board-wrap');
+    return {
+      innerHeight: window.innerHeight,
+      documentScrollHeight: document.documentElement.scrollHeight,
+      boardWrapClientHeight: wrap ? wrap.clientHeight : null,
+      boardWrapScrollHeight: wrap ? wrap.scrollHeight : null,
+      boardWrapOverflowY: wrap ? getComputedStyle(wrap).overflowY : null
+    };
+  });
+
+  // The board-wrap is the HORIZONTAL scroller (that is why it carries
+  // `overflow-x: auto`) and it has no vertical overflow today.
+  expect(metrics.boardWrapOverflowY).toBe('auto');
+  expect(metrics.boardWrapScrollHeight).toBe(metrics.boardWrapClientHeight);
+
+  // The PAGE scrolls ...
+  expect(metrics.documentScrollHeight).toBeGreaterThan(metrics.innerHeight);
+
+  // ... and it is the PAGE that moves the board: scroll the way the viewer
+  // does and the card the viewer is reading rises by exactly the offset.
+  const topBefore = await cardTop(page, READER);
+  await page.evaluate(() => window.scrollTo(0, 120));
+  await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const scrolled = await page.evaluate(() => window.scrollY);
+  const topAfter = await cardTop(page, READER);
+  expect(topBefore - topAfter).toBeCloseTo(scrolled, 0);
+});
