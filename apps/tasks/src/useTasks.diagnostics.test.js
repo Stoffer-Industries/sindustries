@@ -235,6 +235,35 @@ describe('reconcileTaskRows', () => {
     expect(next[0]).toBe(current[0]);
     expect(next[1]).not.toBe(current[1]);
   });
+
+  it('puts a row that comes BACK at the index it held, not at the tail', () => {
+    const positions = new Map();
+    let current = [task('a'), task('b'), task('c')];
+    current = reconcileTaskRows(current, current, positions);
+    // `b` is archived: it leaves the board.
+    current = reconcileTaskRows(current, [task('a'), task('c')], positions);
+    expect(current.map((row) => row.id)).toEqual(['a', 'c']);
+    // `b` is unarchived and the API returns it LAST. It goes back to the
+    // slot it held, so the array order the board had is the array order
+    // it has again.
+    const next = reconcileTaskRows(current, [task('a'), task('c'), task('b')], positions);
+    expect(next.map((row) => row.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('appends a row the board has never shown in the order the API returned it', () => {
+    const positions = new Map();
+    const current = [task('a')];
+    const next = reconcileTaskRows(current, [task('a'), task('x'), task('y')], positions);
+    expect(next.map((row) => row.id)).toEqual(['a', 'x', 'y']);
+  });
+
+  it('appends a returning row at the tail when no position map is given', () => {
+    // The map is optional: without it the function cannot tell a row that
+    // comes back from a row the board has never shown.
+    const current = [task('a'), task('c')];
+    const next = reconcileTaskRows(current, [task('a'), task('c'), task('b')]);
+    expect(next.map((row) => row.id)).toEqual(['a', 'c', 'b']);
+  });
 });
 
 describe('formatDiagnostics', () => {

@@ -61,8 +61,15 @@ function rowsEquivalent(a, b) {
  * that is still on the board and appends the new ones, so a card only moves
  * when its OWN row changed. When nothing changed at all the previous array
  * is returned unchanged, and React does not re-render the board at all.
+ *
+ * `positions` is the map of the index each id held on the board, keyed by
+ * id. It is how a row that comes BACK (archived, then unarchived) finds
+ * its place again: without it a returning row is a row the board is not
+ * showing, and it would be appended at the tail of the array - the one
+ * write that parks a card at the bottom of its column. The map is
+ * optional, so the function still works on its own.
  */
-export function reconcileTaskRows(current, incoming) {
+export function reconcileTaskRows(current, incoming, positions) {
   const incomingById = new Map(incoming.map((row) => [String(row.id), row]));
 
   const next = [];
@@ -86,11 +93,44 @@ export function reconcileTaskRows(current, incoming) {
   }
   // Rows the board was not showing yet are appended in the order the API
   // returned them. They never displace a row the viewer is looking at.
+  const fresh = [];
   for (const row of incoming) {
     if (!incomingById.has(String(row.id))) continue;
     incomingById.delete(String(row.id));
     changed = true;
-    next.push(row);
+    fresh.push(row);
+  }
+
+  if (positions && fresh.length > 0) {
+    // A row that comes BACK goes to the position it held before it left,
+    // not to the tail: an unarchive is a write to a row the board already
+    // knows, and parking it at the end contradicts the rule stated above.
+    // A row the board has never shown is still appended in the API's order.
+    const returning = [];
+    const brandNew = [];
+    for (const row of fresh) {
+      const remembered = positions.get(String(row.id));
+      if (remembered === undefined) {
+        brandNew.push(row);
+        continue;
+      }
+      returning.push({ row, index: remembered });
+    }
+    // Lowest remembered index first, so the rows the board is showing keep
+    // their relative order.
+    returning.sort((a, b) => a.index - b.index);
+    for (const { row, index } of returning) {
+      next.splice(Math.min(Math.max(index, 0), next.length), 0, row);
+    }
+    next.push(...brandNew);
+  } else {
+    next.push(...fresh);
+  }
+
+  if (positions) {
+    // Remember where every row sits. A row that left the board KEEPS its
+    // last known index: that is the place it comes back to.
+    next.forEach((row, index) => positions.set(String(row.id), index));
   }
 
   return changed ? next : current;
@@ -138,6 +178,10 @@ export function useTasks(filters, options = {}) {
   // summary row is merged over the cached detail so a list refresh never
   // strips the detail-only fields the open editor needs.
   const detailsRef = useRef(new Map());
+  // The index every row held on the board, keyed by task id. A row that
+  // comes BACK (archived, then unarchived) is put back at the index it
+  // held instead of at the tail of the array.
+  const positionsRef = useRef(new Map());
   const [hydratedTaskIds, setHydratedTaskIds] = useState(() => new Set());
   // The last reload events, newest last. Bounded by DIAGNOSTICS_LIMIT.
   const diagnosticsRef = useRef([]);
@@ -195,7 +239,7 @@ export function useTasks(filters, options = {}) {
       if (!result.notModified) {
         // Reconcile by id instead of replacing the array: an unrelated task
         // changing must not move the card the viewer is reading.
-        setTasks((current) => reconcileTaskRows(current, result.tasks.map(mergeRow)));
+        setTasks((current) => reconcileTaskRows(current, result.tasks.map(mergeRow), positionsRef.current));
       }
       recordDiagnostic(cause, {
         ...detail,
