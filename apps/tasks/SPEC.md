@@ -286,12 +286,12 @@ changed.
    one stream connection at a time; a reconnect never leaves a second
    connection open.
 10. Every reload the board performs is labelled with a **cause** — `initial`,
-    `mutation`, `poll`, `window-focus`, `tab-visible`, `stream-resync` or
-    `stream-overflow` — and the `resync` frame's `reason` and `cursor` are
-    kept instead of being discarded. Before this, all six reload call sites
-    were indistinguishable from the viewer's seat and the server's reason
-    never left the frame, so "the board refreshes randomly" could not be
-    answered.
+    `mutation`, `poll`, `fallback-poll`, `window-focus`, `tab-visible`,
+    `stream-resync` or `stream-overflow` — and the `resync` frame's `reason`
+    and `cursor` are kept instead of being discarded. Before this, all six
+    reload call sites were indistinguishable from the viewer's seat and the
+    server's reason never left the frame, so "the board refreshes randomly"
+    could not be answered.
 11. The board keeps the last 50 reload events (timestamp, cause and detail)
     and the **Copy diagnostics** button puts them on the clipboard as a
     timestamped trace. The server logs every `resync` it sends with the same
@@ -321,6 +321,17 @@ changed.
     is the evidence a client-side trace cannot produce on its own: the board's
     trace only records a cause *after* the server has sent a frame, so a
     trigger that never reached the browser left no record at all.
+15. The **fallback-interval poll** — the other trigger AC1 names — is its
+    own labelled cause, and the stream's lifecycle is part of the trace.
+    When the stream cannot be established the board polls on the fallback
+    interval with **no server frame involved**, so the reload is recorded
+    as `fallback-poll` (with the interval that drove it and the stream
+    status at the time) instead of the ordinary `poll`. The trace also
+    records the stream's transitions (`stream-status`: `live`, `fallback`,
+    `idle`), so a trace of steady reloads says whether the stream was up.
+    The internal `connecting` retry state is not recorded: a fallback board
+    retries forever and the churn would push the reload events out of the
+    bounded trace.
 
 Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
 diagnostics`, `reconcileTaskRows`, `formatDiagnostics`) and

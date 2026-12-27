@@ -331,12 +331,47 @@ export function useTasks(filters, options = {}) {
     reloadTasks({ suppressErrors: true, background: true, cause: 'stream-resync', detail: { reason, cursor } }).catch(() => {});
   }, [reloadTasks, recordDiagnostic]);
 
+  /**
+   * The stream's lifecycle is part of the answer to "what triggered this
+   * reload?". A board whose stream dropped to `fallback` reloads on the
+   * fallback interval with NO server frame involved, so the trace has to
+   * record the transition: without it a trace of steady 30-second reloads
+   * cannot say whether the stream was up.
+   *
+   * AC1 names this path explicitly - "which SSE frame/reason (resync reason,
+   * or fallback-interval poll) triggers it" - and the two are only
+   * distinguishable when the stream's status is in the trace.
+   */
+  const lastStreamStatusRef = useRef(null);
+  const handleStreamStatus = useCallback((change = {}) => {
+    const to = change?.to ?? null;
+    const from = change?.from ?? null;
+    // `connecting` is an internal retry state and a fallback board retries
+    // forever: recording every retry would push the reload events out of
+    // the bounded trace. Only the states the viewer can act on are kept,
+    // and only when the state actually changed.
+    if (to === 'connecting' || to === from) return;
+    if (lastStreamStatusRef.current === to) return;
+    lastStreamStatusRef.current = to;
+    recordDiagnostic('stream-status', {
+      status: to,
+      from
+    });
+  }, [recordDiagnostic]);
+
   const streamEnabled = autoRefresh && !pauseAutoRefresh && enableStream;
+  // The stream status has to be readable INSIDE the interval callback, not
+  // only when the effect is set up: the stream can drop to `fallback`
+  // between two polls, and the poll that fires after that has to be
+  // labelled as the fallback poll.
+  const streamStatusRef = useRef('idle');
   const { status: streamStatus } = useTaskChangeStream({
     enabled: streamEnabled,
     onTaskChange: handleTaskChange,
-    onResync: handleResync
+    onResync: handleResync,
+    onStatusChange: handleStreamStatus
   });
+  streamStatusRef.current = streamStatus;
 
   useEffect(() => {
     reloadTasks({ cause: 'initial' }).catch(() => {});
@@ -354,14 +389,26 @@ export function useTasks(filters, options = {}) {
   useEffect(() => {
     if (!autoRefresh || pauseAutoRefresh) return undefined;
 
-    function refreshVisibleTasks(cause) {
+    function refreshVisibleTasks(cause, detail = {}) {
       if (document.visibilityState === 'hidden') return;
-      reloadTasks({ suppressErrors: true, background: true, cause }).catch(() => {});
+      reloadTasks({ suppressErrors: true, background: true, cause, detail }).catch(() => {});
     }
 
     const intervalId = effectiveRefreshIntervalMs === null
       ? null
-      : window.setInterval(() => refreshVisibleTasks('poll'), effectiveRefreshIntervalMs);
+      : window.setInterval(() => {
+          // The fallback-interval poll is a DIFFERENT trigger from the
+          // ordinary auto-refresh poll, and AC1 asks which one fired: when
+          // the stream could not be established the board reloads on the
+          // fallback interval with no server frame involved. The trace says
+          // which interval drove the reload and what the stream was doing.
+          const status = streamStatusRef.current;
+          const cause = status === 'fallback' ? 'fallback-poll' : 'poll';
+          refreshVisibleTasks(cause, {
+            intervalMs: effectiveRefreshIntervalMs,
+            streamStatus: status
+          });
+        }, effectiveRefreshIntervalMs);
     // A window focus and a tab becoming visible are two different causes and
     // they are labelled as such: they are NOT the same event, and the trace
     // the viewer pastes has to say which one fired.
