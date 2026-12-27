@@ -23,7 +23,7 @@ services/budget-api/.env.dev.local
 services/budget-api/.env.prodlike.local
 services/budget-api/src/generated
 services/budget-api/generated
-apps/tasks/test-results/.last-run.json
+apps/tasks/test-results/
 .db-backups/
 .vercel
 /agents/workflows/bookmark/state/
