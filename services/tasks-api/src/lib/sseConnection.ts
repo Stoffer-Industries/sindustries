@@ -32,6 +32,14 @@ export type SseConnectionOptions = {
   lagGraceMs: number;
   now?: () => number;
   onClose?: (reason: string) => void;
+  /**
+   * Called when the connection gives up on an incremental catch-up and
+   * tells the client to reload instead. The reason and the cursor are the
+   * client's half of the evidence; the server logs its own half (task
+   * 19690ed8, tech design 1d) so a board that "refreshed randomly" can be
+   * explained from BOTH sides instead of from one.
+   */
+  onResync?: (info: { reason: string; cursor: string }) => void;
 };
 
 export type SseChange = {
@@ -94,6 +102,10 @@ export class SseConnection {
           { reason: 'pending_overflow' },
           this.lastSeq.toString()
         );
+        this.options.onResync?.({
+          reason: 'pending_overflow',
+          cursor: this.lastSeq.toString()
+        });
         return;
       }
       this.pending.set(change.taskId, {
@@ -180,6 +192,10 @@ export class SseConnection {
     const now = this.options.now ? this.options.now() : Date.now();
     if (now - this.laggingSince >= this.options.lagGraceMs) {
       this.writeFrame('resync', { reason: 'lag_timeout' }, this.lastSeq.toString());
+      this.options.onResync?.({
+        reason: 'lag_timeout',
+        cursor: this.lastSeq.toString()
+      });
       this.close('lag_timeout');
     }
   }
