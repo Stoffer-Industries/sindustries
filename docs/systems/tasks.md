@@ -780,7 +780,13 @@ reason and cursor (`[tasks-api] task stream resync`), so the client trace
 and the server log correlate on the cursor. A background catch-up reconciles
 the incoming list **by id** over the rows already on the board instead of
 replacing the array, so a write to an unrelated task cannot move a card the
-viewer is reading.
+viewer is reading, and a row that is unchanged keeps its object identity so
+it is not re-created. A background catch-up also preserves the viewer's
+**reading position**: the board anchors on the topmost card still visible in
+the viewport and, if the content above it changed height, scrolls by the
+difference so that card stays where the viewer left it. The anchor is
+honoured only while the viewer has not scrolled since it was captured, and a
+user-initiated reload keeps its existing behaviour.
 
 **Per-connection limits (AC2).** At most one frame per
 `TASKS_API_SSE_MIN_INTERVAL_MS` (500 ms); at most
