@@ -1,6 +1,6 @@
 # Tasks App — Behavioural Spec
 
-**Last updated:** 2026-12-14 (cold-load card projection parity, task c09cd59f)
+**Last updated:** 2026-12-28 (board reload causes, resync diagnostics and by-id reconciliation, task 19690ed8)
 **Original design:** `docs/designs/tasks/SPEC.md` (Mowgli/Pulse v12)
 **System doc:** `docs/systems/tasks.md`
 
@@ -285,6 +285,27 @@ changed.
 9. The connection is closed when the board unmounts. The client holds at most
    one stream connection at a time; a reconnect never leaves a second
    connection open.
+10. Every reload the board performs is labelled with a **cause** — `initial`,
+    `mutation`, `poll`, `window-focus`, `tab-visible`, `stream-resync` or
+    `stream-overflow` — and the `resync` frame's `reason` and `cursor` are
+    kept instead of being discarded. Before this, all six reload call sites
+    were indistinguishable from the viewer's seat and the server's reason
+    never left the frame, so "the board refreshes randomly" could not be
+    answered.
+11. The board keeps the last 50 reload events (timestamp, cause and detail)
+    and the **Copy diagnostics** button puts them on the clipboard as a
+    timestamped trace. The server logs every `resync` it sends with the same
+    reason and cursor, so the client trace and the server log correlate on
+    the cursor.
+12. A background catch-up reconciles **by id** over the rows already on the
+    board instead of replacing the whole task array. A row that is still on
+    the board keeps its position, so a write to an unrelated task cannot move
+    the card the viewer is reading; a card moves when its own content
+    changed. When nothing changed the previous array is returned unchanged
+    and the board does not re-render at all.
+
+Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
+diagnostics`, `reconcileTaskRows`, `formatDiagnostics`).
 
 ### 13. Bounded list summary and conditional read
 

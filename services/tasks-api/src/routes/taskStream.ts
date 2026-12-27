@@ -138,6 +138,16 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
       const sendResync = (reason: string, cursorValue: bigint) => {
         if (resyncSent) return;
         resyncSent = true;
+        // The client is told WHY it cannot catch up incrementally, but the
+        // reason used to exist only in that one frame. Log it here as well:
+        // the board's own trace and the server log can then be correlated by
+        // cursor, which is what turns "the board jumped" into a cause
+        // (task 19690ed8).
+        console.warn('[tasks-api] task stream resync', {
+          reason,
+          cursor: cursorValue.toString(),
+          lastEventId: lastEventId === null ? null : lastEventId.toString()
+        });
         // The resync frame carries the server's current cursor as its SSE
         // id, so the client can RESET its resume point instead of
         // re-entering the same path on every reconnect.
