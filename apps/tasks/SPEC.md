@@ -333,11 +333,21 @@ changed.
     retries forever and the churn would push the reload events out of the
     bounded trace.
 
+    That label holds for the whole time the stream is down, **including
+    while a reconnect attempt is in flight**. `connecting` is a retry state
+    INSIDE the fallback window, not a way out of it, so a poll that fires
+    during such an attempt is still the fallback-interval poll — the board
+    is polling because the stream is not live. The board latches the
+    fallback state, and the reload entry carries `streamDown` so a trace
+    says which of the two it was.
+
 Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
 diagnostics`, `reconcileTaskRows`, `formatDiagnostics`) and
 `src/utils/scrollAnchor.test.js` (`pickAnchorCard`, `captureScrollAnchor`,
 `restoreScrollAnchor`) and `src/utils/resyncCapture.test.js`
-(`parseSseFrames`, `captureResyncFrame`).
+(`parseSseFrames`, `captureResyncFrame`) and
+`test/e2e/board-background-catch-up.spec.js` (the poll-triggered
+catch-up, on the running board).
 
 ### 13. Bounded list summary and conditional read
 

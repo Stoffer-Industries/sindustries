@@ -187,6 +187,45 @@ describe('useTasks board diagnostics', () => {
     expect(result.current.diagnostics.some((entry) => entry.cause === 'poll')).toBe(false);
   });
 
+  it('labels the poll as the fallback poll while a reconnect attempt is in flight', async () => {
+    // The stream cannot be established, and then it KEEPS TRYING: the
+    // first attempt rejects (the board drops to `fallback`), and the retry
+    // that follows is still in flight when the poll fires - so the status
+    // says `connecting` while the board is polling because the stream is
+    // down. The old fixture never modelled the retry, which is why the
+    // unit layer called this trigger an ordinary `poll`.
+    openTaskChangeStream
+      .mockRejectedValueOnce(new Error('stream down'))
+      .mockImplementation(() => new Promise(() => {}));
+
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+    expect(result.current.streamStatus).toBe('fallback');
+
+    // The reconnect fires 1 s later and stays in flight.
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(result.current.streamStatus).toBe('connecting');
+
+    // The poll fires 30 s in, while the retry is still in flight.
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+    });
+    await flush();
+
+    // AC1 asks which trigger fired, and a trace that says `poll` here
+    // cannot answer it: the board was NOT live, and this reload was a
+    // timer with no server frame in it.
+    const poll = result.current.diagnostics.find((entry) => entry.cause === 'fallback-poll');
+    expect(poll).toBeDefined();
+    expect(poll.intervalMs).toBe(30000);
+    expect(poll.streamStatus).toBe('connecting');
+    expect(poll.streamDown).toBe(true);
+    expect(result.current.diagnostics.some((entry) => entry.cause === 'poll')).toBe(false);
+  });
+
   it('keeps the ordinary auto-refresh poll distinct from the fallback poll', async () => {
     const { result } = renderHook(() => useTasks(FILTERS, FAST_POLL));
     await flush();
