@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { openTaskChangeStream } from '../tasksApi';
 
 const INITIAL_RECONNECT_DELAY_MS = 1000;
@@ -23,16 +23,33 @@ const MAX_RECONNECT_DELAY_MS = 30000;
  *   - `fallback` the stream could not be established; the caller falls back to
  *                slower polling while this hook keeps retrying with backoff
  *   - `idle`     the stream is closed (disabled, or the tab is hidden)
+ *
+ * `onStatusChange` is called with `{ from, to }` whenever the status
+ * changes. The caller needs the TRANSITION, not just the value: a board
+ * that drops to `fallback` reloads on the fallback interval with no server
+ * frame involved, so the trace has to say that the stream went down before
+ * it can explain the reload that followed (task 19690ed8, AC1).
  */
-export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) {
+export function useTaskChangeStream({ enabled = true, onTaskChange, onResync, onStatusChange }) {
   const [status, setStatus] = useState('idle');
   const lastEventIdRef = useRef(null);
-  const handlersRef = useRef({ onTaskChange, onResync });
-  handlersRef.current = { onTaskChange, onResync };
+  const handlersRef = useRef({ onTaskChange, onResync, onStatusChange });
+  handlersRef.current = { onTaskChange, onResync, onStatusChange };
+  // The status React is holding is not readable from the `connect()`
+  // closure, so the previous status is kept here: the caller is told the
+  // transition (`live` -> `fallback`), not just the new value.
+  const statusRef = useRef('idle');
+  const updateStatus = useCallback((next) => {
+    if (statusRef.current === next) return;
+    const from = statusRef.current;
+    statusRef.current = next;
+    setStatus(next);
+    handlersRef.current.onStatusChange?.({ from, to: next });
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
-      setStatus('idle');
+      updateStatus('idle');
       return undefined;
     }
 
@@ -59,7 +76,7 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
     async function connect() {
       if (cancelled) return;
       controller = new AbortController();
-      setStatus('connecting');
+      updateStatus('connecting');
       try {
         await openTaskChangeStream({
           lastEventId: lastEventIdRef.current,
@@ -68,7 +85,7 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
             if (frame?.id) lastEventIdRef.current = frame.id;
             if (frame?.event === 'hello') {
               attempt = 0;
-              setStatus('live');
+              updateStatus('live');
               return;
             }
             if (frame?.event === 'resync') {
@@ -96,11 +113,11 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
         if (cancelled) return;
         // The server closed the stream without an error. Treat it like a
         // failure and reconnect from the retained cursor.
-        setStatus('fallback');
+        updateStatus('fallback');
         scheduleReconnect();
       } catch {
         if (cancelled || controller.signal.aborted) return;
-        setStatus('fallback');
+        updateStatus('fallback');
         scheduleReconnect();
       }
     }
@@ -110,7 +127,7 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
         // Hidden tab: close the stream and issue no refresh. The retained
         // cursor lets the next connection catch up from the durable log.
         controller?.abort();
-        setStatus('idle');
+        updateStatus('idle');
         return;
       }
       // Visible again: reconnect straight away with the retained cursor.
@@ -129,7 +146,7 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
       controller?.abort();
       controller = null;
     };
-  }, [enabled]);
+  }, [enabled, updateStatus]);
 
   return { status, lastEventId: lastEventIdRef.current };
 }

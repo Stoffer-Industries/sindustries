@@ -27,6 +27,9 @@ vi.mock('./tasksApi', () => ({
 // A stable filters object: a fresh object on every render would change
 // `reloadTasks`' identity and re-trigger the mount effect forever.
 const FILTERS = { status: 'open' };
+// A stable options object: a fresh object on every render would change the
+// hook's internals and re-run the poll effect.
+const FAST_POLL = { refreshIntervalMs: 1000 };
 
 function task(id, extra = {}) {
   return { id, title: `task ${id}`, status: 'open', ...extra };
@@ -74,7 +77,10 @@ describe('useTasks board diagnostics', () => {
     await flush();
 
     expect(result.current.diagnostics.length).toBeGreaterThan(0);
-    const initial = result.current.diagnostics[0];
+    // The trace is chronological, so the stream's first transition can sit
+    // in front of the load: the entry is looked up by cause, not position.
+    const initial = result.current.diagnostics.find((entry) => entry.cause === 'initial');
+    expect(initial).toBeDefined();
     expect(initial.cause).toBe('initial');
     expect(initial.outcome).toBe('reloaded');
     expect(Date.parse(initial.at)).not.toBeNaN();
@@ -143,6 +149,57 @@ describe('useTasks board diagnostics', () => {
     // what the viewer is reading when it happens.
     expect(result.current.lastReload.cause).toBe('stream-resync');
     expect(result.current.lastReload.background).toBe(true);
+  });
+
+  it('records the stream lifecycle so a fallback reload is explainable', async () => {
+    // The stream cannot be established: the board degrades to polling.
+    openTaskChangeStream.mockRejectedValue(new Error('stream down'));
+
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    const fallback = result.current.diagnostics.find(
+      (entry) => entry.cause === 'stream-status' && entry.status === 'fallback'
+    );
+    expect(fallback).toBeDefined();
+    expect(fallback.from).toBe('connecting');
+    expect(result.current.streamStatus).toBe('fallback');
+  });
+
+  it('labels the fallback-interval poll as its own trigger', async () => {
+    openTaskChangeStream.mockRejectedValue(new Error('stream down'));
+
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+    expect(result.current.streamStatus).toBe('fallback');
+
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+    });
+    await flush();
+
+    // AC1 names this trigger explicitly ("resync reason, or fallback-interval
+    // poll"), so it must not be indistinguishable from the ordinary poll.
+    const poll = result.current.diagnostics.find((entry) => entry.cause === 'fallback-poll');
+    expect(poll).toBeDefined();
+    expect(poll.intervalMs).toBe(30000);
+    expect(poll.streamStatus).toBe('fallback');
+    expect(result.current.diagnostics.some((entry) => entry.cause === 'poll')).toBe(false);
+  });
+
+  it('keeps the ordinary auto-refresh poll distinct from the fallback poll', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS, FAST_POLL));
+    await flush();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+
+    const poll = result.current.diagnostics.find((entry) => entry.cause === 'poll');
+    expect(poll).toBeDefined();
+    expect(poll.intervalMs).toBe(1000);
+    expect(result.current.diagnostics.some((entry) => entry.cause === 'fallback-poll')).toBe(false);
   });
 });
 

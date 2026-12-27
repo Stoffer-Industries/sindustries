@@ -772,8 +772,9 @@ unbounded in-memory queue.
 
 **Reload causes and diagnostics (task 19690ed8).** Every client-side reload
 of the board is labelled with a cause (`initial`, `mutation`, `poll`,
-`window-focus`, `tab-visible`, `stream-resync`, `stream-overflow`), and the
-`resync` frame's `reason` and `cursor` are retained rather than discarded.
+`fallback-poll`, `window-focus`, `tab-visible`, `stream-resync`,
+`stream-overflow`), and the `resync` frame's `reason` and `cursor` are
+retained rather than discarded.
 The client keeps the last 50 reload events and exposes them as a copyable,
 timestamped trace; the server logs every `resync` it sends with the same
 reason and cursor (`[tasks-api] task stream resync`), so the client trace
@@ -787,6 +788,19 @@ the viewport and, if the content above it changed height, scrolls by the
 difference so that card stays where the viewer left it. The anchor is
 honoured only while the viewer has not scrolled since it was captured, and a
 user-initiated reload keeps its existing behaviour.
+
+**The fallback-interval poll is a separate trigger (task 19690ed8).** When
+the stream cannot be established the board polls on the fallback interval
+(`TASKS_API_SSE_FALLBACK` path) with **no server frame involved**, so that
+reload is recorded as `fallback-poll` — carrying the interval that drove it
+and the stream status at the time — instead of the ordinary `poll`. The
+trace also records the stream's transitions (`stream-status`: `live`,
+`fallback`, `idle`), so a trace of steady 30-second reloads says whether the
+stream was up. The internal `connecting` retry state is not recorded: a
+fallback board retries forever, and that churn would push the reload events
+out of the bounded trace. This matters because the two triggers AC1 names —
+"resync reason, or fallback-interval poll" — are only distinguishable when
+the stream's status is in the trace.
 
 **On-demand resync capture (task 19690ed8).** `apps/tasks/scripts/capture-resync-repro.mjs`
 connects to `GET /api/v1/tasks/stream` the way the board does — same endpoint,
