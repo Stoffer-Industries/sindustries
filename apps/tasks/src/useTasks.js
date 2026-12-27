@@ -387,9 +387,30 @@ export function useTasks(filters, options = {}) {
    * distinguishable when the stream's status is in the trace.
    */
   const lastStreamStatusRef = useRef(null);
+  /**
+   * The stream is DOWN from the moment it drops to `fallback` until it is
+   * live again - and `connecting` is a retry state INSIDE that window, not
+   * a way out of it: a fallback board keeps retrying in the background, and
+   * every attempt puts the status back to `connecting`.
+   *
+   * Latched, because the poll that fires during such an attempt is still
+   * the FALLBACK-INTERVAL poll - the board is polling because the stream
+   * is not live - and labelling it by the status alone named it an
+   * ordinary `poll`. Both intervals are 30 000 ms, so `intervalMs` did not
+   * disambiguate it either: the trace could not answer AC1's question
+   * ("resync reason, or fallback-interval poll?") for exactly the state it
+   * was asked about. Measured on the running board: a `stream-status
+   * status=fallback from=connecting` entry, then the 30 s poll recorded as
+   * `poll cause=poll intervalMs=30000 streamStatus=connecting`.
+   */
+  const streamDownRef = useRef(false);
   const handleStreamStatus = useCallback((change = {}) => {
     const to = change?.to ?? null;
     const from = change?.from ?? null;
+    // The latch is set and cleared by the STATUS, and a `connecting` inside
+    // a fallback window leaves it set: the stream is still down.
+    if (to === 'fallback') streamDownRef.current = true;
+    else if (to === 'live') streamDownRef.current = false;
     // `connecting` is an internal retry state and a fallback board retries
     // forever: recording every retry would push the reload events out of
     // the bounded trace. Only the states the viewer can act on are kept,
@@ -447,10 +468,16 @@ export function useTasks(filters, options = {}) {
           // fallback interval with no server frame involved. The trace says
           // which interval drove the reload and what the stream was doing.
           const status = streamStatusRef.current;
-          const cause = status === 'fallback' ? 'fallback-poll' : 'poll';
+          // The trigger is the FALLBACK poll whenever the stream is down,
+          // including the window where a reconnect attempt is in flight -
+          // that window is exactly when the board is polling instead of
+          // streaming, so it is exactly when the label has to be right.
+          const streamDown = streamDownRef.current || status === 'fallback';
+          const cause = streamDown ? 'fallback-poll' : 'poll';
           refreshVisibleTasks(cause, {
             intervalMs: effectiveRefreshIntervalMs,
-            streamStatus: status
+            streamStatus: status,
+            streamDown
           });
         }, effectiveRefreshIntervalMs);
     // A window focus and a tab becoming visible are two different causes and
