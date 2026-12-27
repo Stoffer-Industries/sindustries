@@ -301,11 +301,23 @@ changed.
     board instead of replacing the whole task array. A row that is still on
     the board keeps its position, so a write to an unrelated task cannot move
     the card the viewer is reading; a card moves when its own content
-    changed. When nothing changed the previous array is returned unchanged
-    and the board does not re-render at all.
+    changed. A row that is unchanged keeps its **object identity**, so it is
+    not re-created under the viewer. When nothing changed the previous array
+    is returned unchanged and the board does not re-render at all.
+13. A background catch-up also leaves the **reading position** alone. The
+    board anchors on the topmost card still visible in the viewport; if the
+    content above that card changed height (a card above was archived, or a
+    card above changed its own fields and moved column), the board scrolls
+    by the difference so the anchored card stays exactly where the viewer
+    left it. The anchor is only honoured while the viewer has not scrolled
+    since it was captured, and a user-initiated reload (the initial load, a
+    mutation) keeps its existing behaviour — including the deliberate scroll
+    to a task card after a save.
 
 Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
-diagnostics`, `reconcileTaskRows`, `formatDiagnostics`).
+diagnostics`, `reconcileTaskRows`, `formatDiagnostics`) and
+`src/utils/scrollAnchor.test.js` (`pickAnchorCard`, `captureScrollAnchor`,
+`restoreScrollAnchor`).
 
 ### 13. Bounded list summary and conditional read
 

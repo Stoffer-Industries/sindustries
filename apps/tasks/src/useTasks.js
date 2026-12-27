@@ -75,7 +75,13 @@ export function reconcileTaskRows(current, incoming) {
       continue;
     }
     incomingById.delete(String(row.id));
-    if (!rowsEquivalent(row, replacement)) changed = true;
+    // The row is unchanged: the PREVIOUS object is kept, so the card the
+    // viewer is reading is not re-created under them.
+    if (rowsEquivalent(row, replacement)) {
+      next.push(row);
+      continue;
+    }
+    changed = true;
     next.push(replacement);
   }
   // Rows the board was not showing yet are appended in the order the API
@@ -136,6 +142,11 @@ export function useTasks(filters, options = {}) {
   // The last reload events, newest last. Bounded by DIAGNOSTICS_LIMIT.
   const diagnosticsRef = useRef([]);
   const [diagnostics, setDiagnostics] = useState([]);
+  // The last reload the board performed: its cause and whether it was a
+  // background catch-up. The board needs this to tell a background catch-up
+  // (which must not move what the viewer is reading) from a user-initiated
+  // reload (which keeps its current behaviour).
+  const [lastReload, setLastReload] = useState(null);
 
   /**
    * Record WHY the board reloaded. Every reload call site is labelled, so a
@@ -191,6 +202,7 @@ export function useTasks(filters, options = {}) {
         outcome: result.notModified ? 'not-modified' : 'reloaded',
         rows: result.notModified ? null : result.tasks.length
       });
+      setLastReload({ cause, background, at: new Date().toISOString() });
       setError('');
       if (!background) setIsLoading(false);
       return result;
@@ -418,6 +430,10 @@ export function useTasks(filters, options = {}) {
     // The last reload events, newest last, bounded to DIAGNOSTICS_LIMIT.
     // `diagnosticsText` is the copy/paste form for a bug report.
     diagnostics,
-    diagnosticsText: formatDiagnostics(diagnostics)
+    diagnosticsText: formatDiagnostics(diagnostics),
+    // The last reload: `{ cause, background, at }`. `background: true` means
+    // the board caught itself up on its own, and the board must not disturb
+    // what the viewer is reading when that happens.
+    lastReload
   };
 }

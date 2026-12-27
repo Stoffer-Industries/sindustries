@@ -126,6 +126,24 @@ describe('useTasks board diagnostics', () => {
 
     expect(result.current.tasks).toBe(before);
   });
+
+  it('reports the last reload so the board can tell a catch-up from a user load', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    // The mount load is a user-visible load.
+    expect(result.current.lastReload.cause).toBe('initial');
+    expect(result.current.lastReload.background).toBe(false);
+
+    await act(async () => {
+      await result.current.reloadTasks({ background: true, cause: 'stream-resync' });
+    });
+
+    // A background catch-up is flagged as such: the board must not move
+    // what the viewer is reading when it happens.
+    expect(result.current.lastReload.cause).toBe('stream-resync');
+    expect(result.current.lastReload.background).toBe(true);
+  });
 });
 
 describe('reconcileTaskRows', () => {
@@ -149,6 +167,16 @@ describe('reconcileTaskRows', () => {
     const current = [task('a'), task('b')];
     const next = reconcileTaskRows(current, [task('b'), task('c')]);
     expect(next.map((row) => row.id)).toEqual(['b', 'c']);
+  });
+
+  it('keeps the previous row object for a row that did not change', () => {
+    const current = [task('a'), task('b')];
+    const incoming = [task('a'), task('b', { title: 'task b edited' })];
+    const next = reconcileTaskRows(current, incoming);
+    // The card the viewer is reading is not re-created under them: the
+    // untouched row keeps its identity, so React does not re-render it.
+    expect(next[0]).toBe(current[0]);
+    expect(next[1]).not.toBe(current[1]);
   });
 });
 
