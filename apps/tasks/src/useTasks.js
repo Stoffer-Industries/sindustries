@@ -13,6 +13,11 @@ const STREAM_FALLBACK_REFRESH_INTERVAL_MS = 30000;
 // number of detail calls.
 const MAX_TARGETED_REFRESH = 50;
 const TARGETED_REFRESH_CONCURRENCY = 4;
+// The diagnostics ring buffer keeps the last N reload events so the viewer
+// can paste a timestamped trace of what the board did and why (task
+// 19690ed8). It is bounded on purpose: a board left open for a day must not
+// grow an unbounded array in memory.
+const DIAGNOSTICS_LIMIT = 50;
 const SUMMARY_OWNED_FIELDS = [
   'id', 'title', 'status', 'statusChangedAt', 'priority', 'dueAt',
   'completedAt', 'assignee', 'archivedAt', 'blocked', 'createdAt',
@@ -20,6 +25,86 @@ const SUMMARY_OWNED_FIELDS = [
   'attentionOwners', 'workflowGates'
 ];
 
+/**
+ * Compare two board rows by value.
+ *
+ * The summary endpoint hands back a fresh array/object for every row on
+ * every read, so a reference comparison would report "changed" for every
+ * row on every poll and the board would re-render for no reason. Arrays and
+ * objects are compared structurally instead.
+ */
+function rowsEquivalent(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    const left = a[key];
+    const right = b[key];
+    if (left === right) continue;
+    if (left && right && typeof left === 'object' && typeof right === 'object') {
+      if (JSON.stringify(left) === JSON.stringify(right)) continue;
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Reconcile an incoming list over the rows the board is already showing.
+ *
+ * A full list reload used to REPLACE the whole array, so a write to an
+ * unrelated task reshuffled the board and the viewer watched a card they
+ * were reading move under them. This keeps the previous order for every id
+ * that is still on the board and appends the new ones, so a card only moves
+ * when its OWN row changed. When nothing changed at all the previous array
+ * is returned unchanged, and React does not re-render the board at all.
+ */
+export function reconcileTaskRows(current, incoming) {
+  const incomingById = new Map(incoming.map((row) => [String(row.id), row]));
+
+  const next = [];
+  let changed = current.length !== incoming.length;
+  for (const row of current) {
+    const replacement = incomingById.get(String(row.id));
+    // The id is gone (archived, or filtered out by a status change).
+    if (!replacement) {
+      changed = true;
+      continue;
+    }
+    incomingById.delete(String(row.id));
+    if (!rowsEquivalent(row, replacement)) changed = true;
+    next.push(replacement);
+  }
+  // Rows the board was not showing yet are appended in the order the API
+  // returned them. They never displace a row the viewer is looking at.
+  for (const row of incoming) {
+    if (!incomingById.has(String(row.id))) continue;
+    incomingById.delete(String(row.id));
+    changed = true;
+    next.push(row);
+  }
+
+  return changed ? next : current;
+}
+
+/**
+ * Render the diagnostics ring buffer as the text the viewer pastes into a
+ * bug report. One line per reload, newest last, every line timestamped so
+ * it can be correlated against the server log.
+ */
+export function formatDiagnostics(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return '';
+  return entries.map((entry) => {
+    const rest = Object.entries(entry)
+      .filter(([key]) => key !== 'at')
+      .map(([key, value]) => `${key}=${value === null || value === undefined ? '-' : value}`)
+      .join(' ');
+    return `${entry.at} ${entry.cause} ${rest}`.replace(/\s+/g, ' ').trim();
+  }).join('\n');
+}
 function preserveSummaryFields(detail, current) {
   const merged = { ...detail };
   for (const field of SUMMARY_OWNED_FIELDS) {
@@ -48,6 +133,22 @@ export function useTasks(filters, options = {}) {
   // strips the detail-only fields the open editor needs.
   const detailsRef = useRef(new Map());
   const [hydratedTaskIds, setHydratedTaskIds] = useState(() => new Set());
+  // The last reload events, newest last. Bounded by DIAGNOSTICS_LIMIT.
+  const diagnosticsRef = useRef([]);
+  const [diagnostics, setDiagnostics] = useState([]);
+
+  /**
+   * Record WHY the board reloaded. Every reload call site is labelled, so a
+   * trace copied from the board says which of the six causes ran - the
+   * report Tom filed could not be answered while all of them looked the
+   * same from the viewer's seat.
+   */
+  const recordDiagnostic = useCallback((cause, detail = {}) => {
+    const entry = { at: new Date().toISOString(), cause, ...detail };
+    diagnosticsRef.current = [...diagnosticsRef.current, entry].slice(-DIAGNOSTICS_LIMIT);
+    setDiagnostics(diagnosticsRef.current);
+    return entry;
+  }, []);
 
   const markHydrated = useCallback((id) => {
     const key = String(id);
@@ -68,7 +169,7 @@ export function useTasks(filters, options = {}) {
     return cached ? { ...cached, ...summary } : summary;
   }, []);
 
-  const reloadTasks = useCallback(async ({ suppressErrors = false, background = false } = {}) => {
+  const reloadTasks = useCallback(async ({ suppressErrors = false, background = false, cause = 'unknown', detail = {} } = {}) => {
     const requestId = latestRequestRef.current + 1;
     latestRequestRef.current = requestId;
     // A background poll must not flash the board's loading state; only the
@@ -81,18 +182,26 @@ export function useTasks(filters, options = {}) {
       // `304 Not Modified`: nothing changed. The rows on screen stay exactly
       // as they are - same array identity, no re-render, no loading flash.
       if (!result.notModified) {
-        setTasks(result.tasks.map(mergeRow));
+        // Reconcile by id instead of replacing the array: an unrelated task
+        // changing must not move the card the viewer is reading.
+        setTasks((current) => reconcileTaskRows(current, result.tasks.map(mergeRow)));
       }
+      recordDiagnostic(cause, {
+        ...detail,
+        outcome: result.notModified ? 'not-modified' : 'reloaded',
+        rows: result.notModified ? null : result.tasks.length
+      });
       setError('');
       if (!background) setIsLoading(false);
       return result;
     } catch (e) {
       if (latestRequestRef.current !== requestId) throw e;
+      recordDiagnostic(cause, { ...detail, outcome: 'failed', error: e?.message ?? String(e) });
       if (!suppressErrors) setError(e.message);
       if (!background) setIsLoading(false);
       throw e;
     }
-  }, [filters, mergeRow]);
+  }, [filters, mergeRow, recordDiagnostic]);
 
   const runMutation = useCallback(async (request) => {
     setError('');
@@ -104,7 +213,7 @@ export function useTasks(filters, options = {}) {
         detailsRef.current.set(String(result.id), result);
         markHydrated(String(result.id));
       }
-      await reloadTasks({ suppressErrors: true });
+      await reloadTasks({ suppressErrors: true, cause: 'mutation' });
       return result;
     } catch (e) {
       setError(e.message);
@@ -191,15 +300,24 @@ export function useTasks(filters, options = {}) {
     // Hidden-tab suppression: no refresh while the tab is hidden.
     if (document.visibilityState === 'hidden') return;
     if (taskIds.length > MAX_TARGETED_REFRESH) {
-      reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
+      reloadTasks({ suppressErrors: true, background: true, cause: 'stream-overflow', detail: { changedIds: taskIds.length } }).catch(() => {});
       return;
     }
     refreshTasksByIds(taskIds, kinds).catch(() => {});
   }, [reloadTasks, refreshTasksByIds]);
 
-  const handleResync = useCallback(() => {
-    reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
-  }, [reloadTasks]);
+  /**
+   * The server tells the client WHY it cannot catch up incrementally
+   * (`cursor_expired`, `replay_truncated`, `pending_overflow`,
+   * `lag_timeout`). The reason used to be thrown away here, so the board
+   * could not answer the question the report actually asked.
+   */
+  const handleResync = useCallback((resync = {}) => {
+    const reason = resync?.reason ?? null;
+    const cursor = resync?.cursor ?? null;
+    recordDiagnostic('stream-resync', { reason, cursor });
+    reloadTasks({ suppressErrors: true, background: true, cause: 'stream-resync', detail: { reason, cursor } }).catch(() => {});
+  }, [reloadTasks, recordDiagnostic]);
 
   const streamEnabled = autoRefresh && !pauseAutoRefresh && enableStream;
   const { status: streamStatus } = useTaskChangeStream({
@@ -209,7 +327,7 @@ export function useTasks(filters, options = {}) {
   });
 
   useEffect(() => {
-    reloadTasks().catch(() => {});
+    reloadTasks({ cause: 'initial' }).catch(() => {});
   }, [reloadTasks]);
 
   // While the stream is live the board does not poll: the stream is the fast
@@ -224,21 +342,29 @@ export function useTasks(filters, options = {}) {
   useEffect(() => {
     if (!autoRefresh || pauseAutoRefresh) return undefined;
 
-    function refreshVisibleTasks() {
+    function refreshVisibleTasks(cause) {
       if (document.visibilityState === 'hidden') return;
-      reloadTasks({ suppressErrors: true, background: true }).catch(() => {});
+      reloadTasks({ suppressErrors: true, background: true, cause }).catch(() => {});
     }
 
     const intervalId = effectiveRefreshIntervalMs === null
       ? null
-      : window.setInterval(refreshVisibleTasks, effectiveRefreshIntervalMs);
-    window.addEventListener('focus', refreshVisibleTasks);
-    document.addEventListener('visibilitychange', refreshVisibleTasks);
+      : window.setInterval(() => refreshVisibleTasks('poll'), effectiveRefreshIntervalMs);
+    // A window focus and a tab becoming visible are two different causes and
+    // they are labelled as such: they are NOT the same event, and the trace
+    // the viewer pastes has to say which one fired.
+    const onWindowFocus = () => refreshVisibleTasks('window-focus');
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshVisibleTasks('tab-visible');
+    };
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       if (intervalId !== null) window.clearInterval(intervalId);
-      window.removeEventListener('focus', refreshVisibleTasks);
-      document.removeEventListener('visibilitychange', refreshVisibleTasks);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [autoRefresh, pauseAutoRefresh, effectiveRefreshIntervalMs, reloadTasks]);
 
@@ -288,6 +414,10 @@ export function useTasks(filters, options = {}) {
     // Ids whose detail has been fetched. A card may only open its editor
     // after the detail is hydrated - the summary row carries no
     // description, approvals or dependencies.
-    hydratedTaskIds
+    hydratedTaskIds,
+    // The last reload events, newest last, bounded to DIAGNOSTICS_LIMIT.
+    // `diagnosticsText` is the copy/paste form for a bug report.
+    diagnostics,
+    diagnosticsText: formatDiagnostics(diagnostics)
   };
 }

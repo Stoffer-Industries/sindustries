@@ -770,6 +770,18 @@ client reloads the full list. `resync` is also the answer when a client falls
 too far behind, so a slow client degrades into a reload rather than an
 unbounded in-memory queue.
 
+**Reload causes and diagnostics (task 19690ed8).** Every client-side reload
+of the board is labelled with a cause (`initial`, `mutation`, `poll`,
+`window-focus`, `tab-visible`, `stream-resync`, `stream-overflow`), and the
+`resync` frame's `reason` and `cursor` are retained rather than discarded.
+The client keeps the last 50 reload events and exposes them as a copyable,
+timestamped trace; the server logs every `resync` it sends with the same
+reason and cursor (`[tasks-api] task stream resync`), so the client trace
+and the server log correlate on the cursor. A background catch-up reconciles
+the incoming list **by id** over the rows already on the board instead of
+replacing the array, so a write to an unrelated task cannot move a card the
+viewer is reading.
+
 **Per-connection limits (AC2).** At most one frame per
 `TASKS_API_SSE_MIN_INTERVAL_MS` (500 ms); at most
 `TASKS_API_SSE_MAX_IDS_PER_EVENT` (200) task ids per frame; at most

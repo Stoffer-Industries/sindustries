@@ -1,0 +1,169 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import { useTasks, reconcileTaskRows, formatDiagnostics } from './useTasks';
+import { fetchTask, fetchTasks, openTaskChangeStream } from './tasksApi';
+
+// Task 19690ed8 - the board visibly refreshes/jumps while Tom is watching
+// it. Two things are under test here:
+//
+//  1. Every reload the board performs is labelled with a CAUSE and a
+//     timestamp, and the stream's resync REASON is no longer thrown away.
+//     Before this, all six reload call sites looked identical from the
+//     viewer's seat and the server's `cursor_expired` / `replay_truncated` /
+//     `pending_overflow` / `lag_timeout` reasons never left the frame.
+//  2. A background catch-up reconciles BY ID instead of replacing the whole
+//     array, so a write to an unrelated task cannot move the card the
+//     viewer is reading.
+vi.mock('./tasksApi', () => ({
+  fetchTasks: vi.fn(),
+  fetchTask: vi.fn(),
+  openTaskChangeStream: vi.fn(),
+  createTask: vi.fn(),
+  updateTask: vi.fn(),
+  archiveTask: vi.fn(),
+  createTaskComment: vi.fn()
+}));
+
+// A stable filters object: a fresh object on every render would change
+// `reloadTasks`' identity and re-trigger the mount effect forever.
+const FILTERS = { status: 'open' };
+
+function task(id, extra = {}) {
+  return { id, title: `task ${id}`, status: 'open', ...extra };
+}
+
+// jsdom exposes visibilityState as a getter-only property.
+function setVisibility(value) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('useTasks board diagnostics', () => {
+  let emitFrame;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchTasks.mockReset();
+    fetchTask.mockReset();
+    openTaskChangeStream.mockReset();
+    emitFrame = null;
+    setVisibility('visible');
+
+    fetchTasks.mockResolvedValue({ tasks: [task('a'), task('b')], etag: null, notModified: false });
+    fetchTask.mockImplementation(async (id) => task(id, { refreshed: true }));
+    openTaskChangeStream.mockImplementation((options) => {
+      emitFrame = options.onFrame;
+      // The stream stays open for the life of the test.
+      return new Promise(() => {});
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('labels the initial load and keeps a timestamped trace', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    expect(result.current.diagnostics.length).toBeGreaterThan(0);
+    const initial = result.current.diagnostics[0];
+    expect(initial.cause).toBe('initial');
+    expect(initial.outcome).toBe('reloaded');
+    expect(Date.parse(initial.at)).not.toBeNaN();
+  });
+
+  it('records the resync reason the server sends instead of dropping it', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    await act(async () => {
+      emitFrame({ event: 'hello', id: '41253', data: { cursor: '41253' } });
+    });
+    await act(async () => {
+      emitFrame({
+        event: 'resync',
+        id: '41254',
+        data: { reason: 'cursor_expired', cursor: '41254' }
+      });
+    });
+    await flush();
+
+    const resync = result.current.diagnostics.find((entry) => entry.cause === 'stream-resync');
+    expect(resync).toBeDefined();
+    expect(resync.reason).toBe('cursor_expired');
+    expect(resync.cursor).toBe('41254');
+  });
+
+  it('never grows the trace past its bound', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    for (let i = 0; i < 60; i += 1) {
+      await act(async () => {
+        await result.current.reloadTasks({ background: true });
+      });
+    }
+
+    expect(result.current.diagnostics.length).toBeLessThanOrEqual(50);
+  });
+
+  it('does not replace the board when a background reload returns the same rows', async () => {
+    const { result } = renderHook(() => useTasks(FILTERS));
+    await flush();
+
+    const before = result.current.tasks;
+    await act(async () => {
+      await result.current.reloadTasks({ background: true });
+    });
+
+    expect(result.current.tasks).toBe(before);
+  });
+});
+
+describe('reconcileTaskRows', () => {
+  it('returns the same array when nothing changed', () => {
+    const current = [task('a'), task('b')];
+    const incoming = [task('a'), task('b')];
+    expect(reconcileTaskRows(current, incoming)).toBe(current);
+  });
+
+  it('keeps a card in place when an unrelated task changed', () => {
+    const current = [task('a'), task('b'), task('c')];
+    // The API returns the rows in a different order, and `b` changed.
+    const incoming = [task('c'), task('b', { title: 'task b edited' }), task('a')];
+    const next = reconcileTaskRows(current, incoming);
+
+    expect(next.map((row) => row.id)).toEqual(['a', 'b', 'c']);
+    expect(next.find((row) => row.id === 'b').title).toBe('task b edited');
+  });
+
+  it('drops a row that is gone and appends a row that is new', () => {
+    const current = [task('a'), task('b')];
+    const next = reconcileTaskRows(current, [task('b'), task('c')]);
+    expect(next.map((row) => row.id)).toEqual(['b', 'c']);
+  });
+});
+
+describe('formatDiagnostics', () => {
+  it('renders one timestamped line per event', () => {
+    const text = formatDiagnostics([
+      { at: '2026-12-27T15:00:00.000Z', cause: 'stream-resync', reason: 'lag_timeout', cursor: '41254' }
+    ]);
+    expect(text).toContain('2026-12-27T15:00:00.000Z');
+    expect(text).toContain('stream-resync');
+    expect(text).toContain('reason=lag_timeout');
+    expect(text).toContain('cursor=41254');
+  });
+
+  it('returns an empty string for no events', () => {
+    expect(formatDiagnostics([])).toBe('');
+  });
+});

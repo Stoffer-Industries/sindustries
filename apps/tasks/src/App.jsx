@@ -142,6 +142,22 @@ export function App() {
     });
   }
 
+  // Copy the board's reload trace. Every reload the board performs is
+  // labelled with a cause and a timestamp, so this is the evidence a report
+  // like "the board refreshes randomly" needs (task 19690ed8).
+  async function copyDiagnostics() {
+    if (!diagnosticsText) {
+      showToast('No board activity recorded yet', 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(diagnosticsText);
+      showToast('Board diagnostics copied', 'success');
+    } catch {
+      showToast('Could not copy diagnostics', 'error');
+    }
+  }
+
   // Compute filters with debounced search for API calls
   const apiFilters = useMemo(() => ({
     ...filters,
@@ -161,7 +177,8 @@ export function App() {
     archiveTask: archiveTaskRequest,
     createTaskComment: createTaskCommentRequest,
     refreshTask,
-    hydratedTaskIds
+    hydratedTaskIds,
+    diagnosticsText
   } = useTasks(apiFilters, {
     pauseAutoRefresh: selectedId !== null,
     // The visible board polls at 30s. Every poll is a conditional read, so
@@ -344,6 +361,7 @@ export function App() {
             <Button variant="nav" active={view === 'backlog'} onClick={() => setView('backlog')}>Backlog</Button>
             <Button variant="nav" active={view === 'board'} onClick={() => { setView('board'); setFilters((current) => ({ ...current, status: '' })); }}>Kanban</Button>
             <Button type="button" variant="primary" tone="display" onClick={() => setNewTask((current) => ({ ...current, expanded: true }))}>+ New Task</Button>
+            <Button type="button" variant="nav" onClick={copyDiagnostics}>Copy diagnostics</Button>
           </div>
         </div>
       </header>

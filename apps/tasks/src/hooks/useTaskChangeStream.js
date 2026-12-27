@@ -72,7 +72,15 @@ export function useTaskChangeStream({ enabled = true, onTaskChange, onResync }) 
               return;
             }
             if (frame?.event === 'resync') {
-              handlersRef.current.onResync?.();
+              // The server names WHY it cannot catch up incrementally
+              // (`cursor_expired`, `replay_truncated`, `pending_overflow`,
+              // `lag_timeout`) and sends the cursor it wants the client to
+              // resume from. Both used to be dropped on the floor here, so
+              // the board could not answer "what triggered this reload?".
+              handlersRef.current.onResync?.({
+                reason: frame?.data?.reason ?? null,
+                cursor: frame?.data?.cursor ?? null
+              });
               return;
             }
             if (frame?.event === 'task-change') {
