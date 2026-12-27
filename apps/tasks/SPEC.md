@@ -313,11 +313,20 @@ changed.
     since it was captured, and a user-initiated reload (the initial load, a
     mutation) keeps its existing behaviour — including the deliberate scroll
     to a task card after a save.
+14. The `resync` frame can be captured **on demand, without a viewer**.
+    `scripts/capture-resync-repro.mjs` connects to the stream the way the
+    board does — same endpoint, same `Last-Event-ID` resume header — and
+    records the first `resync` frame: the reason the server names, the
+    cursor it wants the client to resume from, and a timestamp. The capture
+    is the evidence a client-side trace cannot produce on its own: the board's
+    trace only records a cause *after* the server has sent a frame, so a
+    trigger that never reached the browser left no record at all.
 
 Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
 diagnostics`, `reconcileTaskRows`, `formatDiagnostics`) and
 `src/utils/scrollAnchor.test.js` (`pickAnchorCard`, `captureScrollAnchor`,
-`restoreScrollAnchor`).
+`restoreScrollAnchor`) and `src/utils/resyncCapture.test.js`
+(`parseSseFrames`, `captureResyncFrame`).
 
 ### 13. Bounded list summary and conditional read
 

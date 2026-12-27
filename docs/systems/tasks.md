@@ -788,6 +788,16 @@ difference so that card stays where the viewer left it. The anchor is
 honoured only while the viewer has not scrolled since it was captured, and a
 user-initiated reload keeps its existing behaviour.
 
+**On-demand resync capture (task 19690ed8).** `apps/tasks/scripts/capture-resync-repro.mjs`
+connects to `GET /api/v1/tasks/stream` the way the board does — same endpoint,
+same `Last-Event-ID` resume header — and records the first `resync` frame:
+the reason the server names, the cursor it wants the client to resume from,
+and a timestamp. The capture exists because the client-side trace cannot
+produce the evidence on its own: it only records a cause *after* the server
+has sent a frame, so a trigger that never reached the browser left no record
+at all. The credential is read from the environment and is never written to
+the evidence record.
+
 **Per-connection limits (AC2).** At most one frame per
 `TASKS_API_SSE_MIN_INTERVAL_MS` (500 ms); at most
 `TASKS_API_SSE_MAX_IDS_PER_EVENT` (200) task ids per frame; at most
