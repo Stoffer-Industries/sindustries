@@ -108,6 +108,27 @@ The access token is read from the encrypted `AkahuConnection` row. It is never a
 
 **Run record.** `AkahuBackfillRun` records the user, the window, the mode, the status (`completed` | `partial` | `failed`), the pages fetched, the rows seen and the rows upserted (`created + updated`). The CLI result uses the same `rowsUpserted` definition and also reports `rowsUpdated` separately. It is written by the same code path that performs the backfill, so there is no second source of truth.
 
+## Akahu account migrations
+
+Reconnecting an Akahu account that had gone INACTIVE makes Akahu issue a **new provider account id** for the same physical account. The live account carries `_migrated`, naming the id it replaced, and the provider re-serves the whole transaction history under the new id with **new** provider transaction ids. Two rules follow, and both are enforced in `src/services/akahuIngest.ts` and `src/services/akahuMigration.ts`.
+
+- **One card per physical account.** `LinkedCard` is unique on `(provider, providerCardId)`, and the new id is a different id, so treating the account as new would create a second card row for the same account — two cards, two balances, and a user-visible duplicate. `ensureAkahuCards` reads `_migrated` and **re-points** the pre-migration row at the new id instead. The row keeps its identity: its `id` is what the transactions, balance snapshots, monthly budget and balance alert config already point at, so re-pointing preserves the history instead of orphaning it.
+- **Content dedup at the migration boundary.** The re-served history carries new provider transaction ids, so the idempotency key (`providerTransactionId`) cannot see that those rows are already stored. For a card that was re-pointed in this run, a transaction at or before the migration boundary that matches a stored transaction by `(occurredAt, merchant, amountCents, direction)` is recognised as the same transaction and is not written twice. Transactions after the boundary are new activity and are always written.
+
+**Duplicate rows created before the fix.** A sync that ran before the re-pointing rule existed left two card rows and a doubled transaction window. The next sync folds that duplicate row into the pre-migration row: the duplicate's transactions are moved across, the ones that are content-duplicates of the survivor are dropped, and the duplicate card row is deleted — its `onDelete: Cascade` relations take its remaining rows with it.
+
+**One-off repair.** `services/budget-api/scripts/repair-akahu-migrated-cards.ts` repairs the rows that already exist, for the incident and any others like it. It finds the pairs from the provider (`_migrated` on the live account), not from a guess about display names. It writes nothing without `--apply`, and prints the before/after row counts it read from the database, so the run can be verified by querying the same rows afterwards.
+
+```bash
+# 1. Always start with a dry run. It writes nothing at all.
+npx tsx scripts/repair-akahu-migrated-cards.ts --user tom@example.co.nz
+
+# 2. Apply once the dry run's plan looks right.
+npx tsx scripts/repair-akahu-migrated-cards.ts --user tom@example.co.nz --apply
+```
+
+**Removing an account.** `DELETE /api/v1/cards/:cardId` lets a user remove a card row themselves. The route is ownership-checked like the other card routes (an unknown card and someone else's card both answer `404`), and it relies on the existing cascade relations — `Transaction`, `AccountBalanceSnapshot`, `CardMonthlyBudget` and `BalanceAlertConfig` all cascade from `LinkedCard` — so no extra cascade logic is needed.
+
 ## Data ownership
 
 | Entity | Owner | Notes |
@@ -126,6 +147,8 @@ The access token is read from the encrypted `AkahuConnection` row. It is never a
 - **Link**: `POST /api/v1/akahu/exchange` — exchanges the authorization code. The code is single-use and is never retried.
 - **Link mode**: `GET /api/v1/akahu/authorize-url` — returns `{ authorizeUrl, mode: 'oauth' }`, or `{ mode: 'personal' }` with no `authorizeUrl` when the session user is the configured personal-mode user (see *Personal App mode*).
 - **Backfill**: `services/budget-api/scripts/akahu-backfill.ts` — operator-only, script-only, no route.
+- **Migration repair**: `services/budget-api/scripts/repair-akahu-migrated-cards.ts` — operator-only, script-only, no route. Dry run unless `--apply`.
+- **Remove account**: `DELETE /api/v1/cards/:cardId` — ownership-checked; cascades to the card's transactions, balance snapshots, monthly budget and balance alert config.
 
 ### Failure modes
 

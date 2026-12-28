@@ -58,6 +58,9 @@ The sync route reports whether the requested window was covered in full. The app
 - Header subtitle shows either signed-in email or demo-state copy.
 - Header `more` button opens Settings.
 - A compact build/update banner appears above the navigator and remains visible while moving between screens.
+- Selecting an account opens an inline editor for that account's balance alert.
+- A signed-in account's inline editor carries a **Remove account** action (alongside **Remove balance alert**). It asks for confirmation, then calls `DELETE /cards/:cardId` for the selected card and reloads the account list. The removal is permanent and takes the account's transactions with it; it does not close the account at the bank.
+- Demo accounts (the unsigned-in placeholder balances) carry no **Remove account** action.
 
 ### Settings
 

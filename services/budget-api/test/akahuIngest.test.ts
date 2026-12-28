@@ -5,16 +5,31 @@ import type { AkahuAccount, AkahuTransaction } from '../src/services/akahuClient
 // picks up the mock when it loads prisma via `../lib/prisma`.
 const linkedCardFindUnique = vi.fn();
 const linkedCardUpsert = vi.fn();
+const linkedCardUpdate = vi.fn();
+const linkedCardDelete = vi.fn();
 const snapshotCreate = vi.fn();
 const txFindUnique = vi.fn();
+const txFindMany = vi.fn();
 const txCreate = vi.fn();
 const txUpdate = vi.fn();
+const txUpdateMany = vi.fn();
 
 vi.mock('../src/lib/prisma', () => ({
   prisma: {
-    linkedCard: { findUnique: linkedCardFindUnique, upsert: linkedCardUpsert },
+    linkedCard: {
+      findUnique: linkedCardFindUnique,
+      upsert: linkedCardUpsert,
+      update: linkedCardUpdate,
+      delete: linkedCardDelete
+    },
     accountBalanceSnapshot: { create: snapshotCreate },
-    transaction: { findUnique: txFindUnique, create: txCreate, update: txUpdate }
+    transaction: {
+      findUnique: txFindUnique,
+      findMany: txFindMany,
+      create: txCreate,
+      update: txUpdate,
+      updateMany: txUpdateMany
+    }
   }
 }));
 
@@ -51,10 +66,14 @@ const cardMap = () => new Map([['acc-1', { id: 'card-1' }]]);
 beforeEach(() => {
   linkedCardFindUnique.mockReset();
   linkedCardUpsert.mockReset();
+  linkedCardUpdate.mockReset();
+  linkedCardDelete.mockReset();
   snapshotCreate.mockReset();
   txFindUnique.mockReset();
+  txFindMany.mockReset();
   txCreate.mockReset();
   txUpdate.mockReset();
+  txUpdateMany.mockReset();
   categorizeTransaction.mockReset();
   categorizeTransaction.mockResolvedValue({ category: 'Groceries', confidence: 0.9, source: 'rule' });
   // The cross-tenant paths log a warning on purpose; keep the suite output clean.
@@ -195,5 +214,146 @@ describe('upsertAkahuSettledTransactions', () => {
         cardsByProviderId: cardMap()
       })
     ).rejects.toMatchObject({ code: 'P1000' });
+  });
+});
+
+describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
+  // Akahu issues a NEW provider account id for the same physical account when
+  // a user reconnects one that had gone INACTIVE, and points at the previous
+  // id in `_migrated`.
+  const migratedAccount = (over: Partial<AkahuAccount> = {}): AkahuAccount => ({
+    _id: 'acc-new',
+    _migrated: 'acc-old',
+    name: 'Airpoints Visa Platinum',
+    balance: { current: 100, available: 100, currency: 'NZD' },
+    ...over
+  });
+
+  it('re-points the pre-migration card row instead of creating a second one', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce(null) // no row for the new id yet
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' }); // the pre-migration row
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    const result = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // No second card row for the same physical account.
+    expect(linkedCardUpsert).not.toHaveBeenCalled();
+    expect(linkedCardUpdate).toHaveBeenCalledTimes(1);
+    expect(linkedCardUpdate.mock.calls[0][0].where).toEqual({ id: 'card-old' });
+    expect(linkedCardUpdate.mock.calls[0][0].data.providerCardId).toBe('acc-new');
+
+    // The transaction map points at the surviving card row.
+    expect(result.cardsByProviderId.get('acc-new')).toEqual({ id: 'card-old' });
+    expect(result.migrations.get('acc-new')).toMatchObject({
+      cardId: 'card-old',
+      previousProviderCardId: 'acc-old',
+      providerCardId: 'acc-new'
+    });
+  });
+
+  it('folds a duplicate card row that an earlier sync already created into the pre-migration row', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce({ id: 'card-dup', userId: 'user-1' }) // the row for the new id
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' }); // the pre-migration row
+    txFindMany
+      .mockResolvedValueOnce([
+        {
+          occurredAt: new Date('2026-10-01T00:00:00.000Z'),
+          merchant: 'Kobo',
+          amountCents: 450,
+          direction: 'debit'
+        }
+      ])
+      .mockResolvedValueOnce([
+        {
+          occurredAt: new Date('2026-10-01T00:00:00.000Z'),
+          merchant: 'Kobo',
+          amountCents: 450,
+          direction: 'debit'
+        }
+      ]);
+    txUpdateMany.mockResolvedValueOnce({ count: 0 });
+    linkedCardDelete.mockResolvedValueOnce({ id: 'card-dup' });
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    const result = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // The duplicate card row is deleted (its cascade takes the duplicate
+    // transactions), and the survivor takes the new provider id.
+    expect(linkedCardDelete.mock.calls[0][0].where).toEqual({ id: 'card-dup' });
+    expect(linkedCardUpdate.mock.calls[0][0].data.providerCardId).toBe('acc-new');
+    expect(result.cardsByProviderId.get('acc-new')).toEqual({ id: 'card-old' });
+  });
+
+  it('does not write a transaction that was already stored under the pre-migration id', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' });
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    const cards = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // The provider re-serves the same transaction under a NEW transaction id.
+    txFindUnique.mockResolvedValueOnce(null);
+    txFindMany.mockResolvedValueOnce([
+      {
+        occurredAt: new Date('2026-12-01T00:00:00.000Z'),
+        merchant: 'Kobo',
+        amountCents: 450,
+        direction: 'debit'
+      }
+    ]);
+
+    const result = await ingest.upsertAkahuSettledTransactions({
+      userId: 'user-1',
+      transactions: [transaction({ _id: 'txn-new-id', _account: 'acc-new' })],
+      cardsByProviderId: cards.cardsByProviderId,
+      migrations: cards.migrations
+    });
+
+    expect(result.deduplicated).toBe(1);
+    expect(result.created).toBe(0);
+    expect(txCreate).not.toHaveBeenCalled();
+  });
+
+  it('still writes a transaction that was not stored before the migration', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' });
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    const cards = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    txFindUnique.mockResolvedValueOnce(null);
+    txFindMany.mockResolvedValueOnce([]);
+    txCreate.mockResolvedValueOnce({ id: 'txn-new' });
+
+    const result = await ingest.upsertAkahuSettledTransactions({
+      userId: 'user-1',
+      transactions: [transaction({ _id: 'txn-new-id', _account: 'acc-new', date: '2026-12-27T00:00:00.000Z' })],
+      cardsByProviderId: cards.cardsByProviderId,
+      migrations: cards.migrations
+    });
+
+    expect(result.deduplicated).toBe(0);
+    expect(result.created).toBe(1);
+    expect(txCreate).toHaveBeenCalledTimes(1);
   });
 });

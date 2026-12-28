@@ -236,7 +236,7 @@ akahuRouter.post(
       }
 
       // Upsert accounts into LinkedCard so the rest of the app can treat them "card-like".
-      const { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant } =
+      const { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant, migrations } =
         await ensureAkahuCards({
           userId,
           accounts,
@@ -244,12 +244,19 @@ akahuRouter.post(
         });
 
       // Upsert transactions (idempotent by providerTransactionId).
-      const { created, updated, categorized: settledCategorized, skipped, skippedCrossTenant } =
-        await upsertAkahuSettledTransactions({
-          userId,
-          transactions: txns,
-          cardsByProviderId
-        });
+      const {
+        created,
+        updated,
+        categorized: settledCategorized,
+        skipped,
+        skippedCrossTenant,
+        deduplicated
+      } = await upsertAkahuSettledTransactions({
+        userId,
+        transactions: txns,
+        cardsByProviderId,
+        migrations
+      });
       // Pending rows are categorised too, so the reported total covers both.
       let categorized = settledCategorized;
 
@@ -325,6 +332,8 @@ akahuRouter.post(
         balanceSnapshotsCreated,
         categorized,
         cardsSkippedCrossTenant,
+        cardsRepointed: migrations.size,
+        transactionsDeduplicated: deduplicated,
         transactionsSkippedNoCard: skipped,
         transactionsSkippedCrossTenant: skippedCrossTenant,
         refresh,
