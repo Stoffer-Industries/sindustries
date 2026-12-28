@@ -169,6 +169,31 @@ No change to: the wire format, the database, the task model, the OpenClaw worksp
 
 **What is deliberately not tested here:** the server-side resync *rates* under production load (that is a metrics question answered by the layer-1d logs, not a test).
 
+## Post-acceptance correction: mobile task-detail render budget
+
+Tom's acceptance run showed that the board-position repair did not cover the
+whole symptom: opening `e1fb80f5` could terminate Mobile Safari's WebContent
+process. That task's live detail is 294,414 bytes and carries a 9,358-character
+description plus 228 comments (223,668 characters of comment text). The editor
+was parsing, sanitizing and mounting every Markdown comment synchronously.
+
+The source of truth remains the API-owned task detail; the repair is UI-local
+render state. The editor renders the newest 20 comments and reveals older pages
+of 20 on demand. The total count remains visible, so bounded rendering does not
+hide that history exists. A task-id change resets the window before rendering.
+
+Measured with the exact live `e1fb80f5` payload in a 390x844 WebKit viewport:
+
+| shape | editor ready | comment cards | DOM elements | body scroll height | HTML chars |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| eager history (merged PR #1334) | 509 ms | 228 | 5,340 | 209,139 px | 486,666 |
+| bounded initial page | 226 ms | 20 | 639 | 18,763 px | 150,876 |
+
+An iPhone 16e simulator running iOS 26.3 also loaded the exact task through
+Mobile Safari after the repair and kept its WebContent process alive. That
+proves the device/WebKit path, not Tom's physical phone's memory ceiling; Tom's
+acceptance remains the final physical-device check.
+
 ## Rollout and rollback
 
 - **Slice 1 (this PR's scope):** layer 1 + layer 2 + the docs. Shipped behind no flag - the change is a no-op for behaviour until a catch-up happens, and after it the behaviour is strictly less disruptive.
