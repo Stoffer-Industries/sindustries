@@ -76,6 +76,20 @@ class BuildMarkerTests(unittest.TestCase):
             create_code_task.build_marker("docs/specs/x.md", None)
 
 
+class EnvelopeTests(unittest.TestCase):
+    def test_unwraps_the_data_envelope(self):
+        self.assertEqual(
+            create_code_task.unwrap({"data": {"id": "abc", "comments": []}}),
+            {"id": "abc", "comments": []},
+        )
+
+    def test_null_data_degrades_to_an_empty_dict(self):
+        self.assertEqual(create_code_task.unwrap({"data": None}), {})
+
+    def test_a_bare_object_is_passed_through(self):
+        self.assertEqual(create_code_task.unwrap({"id": "abc"}), {"id": "abc"})
+
+
 class MarkerDetectionTests(unittest.TestCase):
     def test_marker_must_be_the_tag_at_the_start(self):
         self.assertTrue(create_code_task.comment_is_marker("[tech-design] https://x/y.md"))

@@ -148,6 +148,19 @@ def resolve_token() -> str:
     )
 
 
+def unwrap(body):
+    """Unwrap the Tasks API `data` envelope.
+
+    The API answers every task route as ``{"data": {...}}``. A body whose
+    ``data`` is null (or not an object) degrades to ``{}`` rather than
+    ``None`` so a caller can call ``.get`` on the result.
+    """
+    if isinstance(body, dict) and "data" in body:
+        data = body["data"]
+        return data if isinstance(data, dict) else {}
+    return body if isinstance(body, dict) else {}
+
+
 def request(
     method: str,
     path: str,
@@ -171,7 +184,7 @@ def request(
     with _proxy_free_opener().open(req, timeout=30) as resp:
         body = resp.read().decode("utf-8")
     try:
-        return json.loads(body)
+        return unwrap(json.loads(body))
     except json.JSONDecodeError:
         return {"raw": body}
 
