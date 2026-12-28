@@ -3,9 +3,11 @@ import { categorizeTransaction } from './categorizer';
 import type { AkahuAccount, AkahuTransaction } from './akahuClient';
 import {
   akahuContentKey,
-  loadAkahuContentKeys,
+  claimAkahuContentMatch,
+  loadAkahuContentIndex,
   mergeAkahuDuplicateCards,
-  type AkahuCardMigration
+  type AkahuCardMigration,
+  type AkahuContentIndex
 } from './akahuMigration';
 
 /**
@@ -77,7 +79,12 @@ export async function ensureAkahuCards(params: {
     // skipped, so the transactions under it are skipped too (no card).
     const existing = await prisma.linkedCard.findUnique({
       where: { provider_providerCardId: { provider: 'akahu', providerCardId: acc._id } },
-      select: { id: true, userId: true }
+      select: {
+        id: true,
+        userId: true,
+        providerCardMigratedFrom: true,
+        providerCardMigratedAt: true
+      }
     });
 
     if (existing && existing.userId !== params.userId) {
@@ -104,7 +111,6 @@ export async function ensureAkahuCards(params: {
         where: { provider_providerCardId: { provider: 'akahu', providerCardId: migratedFrom } },
         select: { id: true, userId: true }
       });
-
       if (predecessor && predecessor.userId !== params.userId) {
         cardsSkippedCrossTenant += 1;
         console.warn('[akahu-ingest] skipped a migrated provider account linked to another user', {
@@ -137,7 +143,14 @@ export async function ensureAkahuCards(params: {
             availableBalanceCents,
             balanceCurrency,
             balanceOverdrawn,
-            balanceUpdatedAt: hasBalance ? balanceCapturedAt : null
+            balanceUpdatedAt: hasBalance ? balanceCapturedAt : null,
+            // The migration marker lives on the row. The re-point overwrites
+            // the id the predecessor was found by, so without a marker on the
+            // row the next sync cannot tell that this card was migrated and
+            // the content rule stops applying — the re-served history comes
+            // back a sync later.
+            providerCardMigratedFrom: migratedFrom,
+            providerCardMigratedAt: balanceCapturedAt
           },
           select: { id: true }
         });
@@ -164,6 +177,26 @@ export async function ensureAkahuCards(params: {
           balanceSnapshotsCreated += 1;
         }
         continue;
+      }
+
+      // The predecessor row is gone because an EARLIER sync already re-pointed
+      // it — that re-point rewrote the row's provider id, so the lookup by
+      // the predecessor id returns nothing. The card row for the new id then
+      // carries the migration marker, and the card stays migration-scoped on
+      // every later sync: the provider keeps re-serving the pre-migration
+      // history under new transaction ids, and the content rule has to keep
+      // recognising it.
+      //
+      // The boundary is the PERSISTED detection instant, not this sync's
+      // clock, so it does not drift forward with every sync: transactions
+      // after it are new activity and are always written.
+      if (existing && existing.providerCardMigratedFrom) {
+        migrations.set(acc._id, {
+          cardId: existing.id,
+          previousProviderCardId: existing.providerCardMigratedFrom,
+          providerCardId: acc._id,
+          migrationBoundary: existing.providerCardMigratedAt ?? balanceCapturedAt
+        });
       }
     }
 
@@ -236,12 +269,14 @@ export async function ensureAkahuCards(params: {
  * winner inserted and converges on it, so the run still ends with one row
  * per provider transaction instead of failing.
  *
- * `migrations` carries the cards that were re-pointed during this run
- * (see `ensureAkahuCards`). For those cards the provider re-serves the
- * pre-migration history under NEW provider transaction ids, so the
- * idempotency key cannot see the duplicates. Those transactions are
- * recognised by content instead and are not written twice. Task 226ebe9e
- * (AC2).
+ * `migrations` carries the cards that are migration-scoped: the ones
+ * re-pointed during this run, and the ones a PREVIOUS run re-pointed — the
+ * marker on the card row keeps them scoped, so the content rule survives the
+ * re-point (see `ensureAkahuCards`). For those cards the provider
+ * re-serves the pre-migration history under NEW provider transaction ids, so
+ * the idempotency key cannot see the duplicates. Those transactions are
+ * recognised by content instead, and the stored row is re-keyed onto the
+ * provider's new id rather than written a second time. Task 226ebe9e (AC2).
  */
 export async function upsertAkahuSettledTransactions(params: {
   userId: string;
@@ -262,7 +297,7 @@ export async function upsertAkahuSettledTransactions(params: {
   let skipped = 0;
   let skippedCrossTenant = 0;
   let deduplicated = 0;
-  const contentKeysByCard = new Map<string, Set<string>>();
+  const contentIndexByCard = new Map<string, AkahuContentIndex>();
 
   for (const t of params.transactions) {
     const card = params.cardsByProviderId.get(t._account);
@@ -307,14 +342,21 @@ export async function upsertAkahuSettledTransactions(params: {
     // The provider re-serves the pre-migration history under NEW provider
     // transaction ids, so the idempotency key above cannot see that these
     // rows are already stored. Recognise them by content, scoped to the
-    // migration boundary: a transaction that occurred after the migration is
+    // migration boundary: a transaction that occurred after the boundary is
     // new activity and is always written.
+    //
+    // A content match RE-KEYS the stored row onto the provider's new id
+    // instead of dropping the incoming copy. Dropping it left the stored row
+    // holding the OLD id — so the provider's new id was never written
+    // anywhere — and the next sync missed on the id lookup with no content
+    // rule left to fall back on, and wrote the whole re-served window again.
+    // Re-keying makes every later sync idempotent on the id alone.
     const migration = params.migrations?.get(t._account);
     if (migration && settlement.occurredAt.getTime() <= migration.migrationBoundary.getTime()) {
-      let keys = contentKeysByCard.get(migration.cardId);
-      if (!keys) {
-        keys = await loadAkahuContentKeys(migration.cardId);
-        contentKeysByCard.set(migration.cardId, keys);
+      let index = contentIndexByCard.get(migration.cardId);
+      if (!index) {
+        index = await loadAkahuContentIndex(migration.cardId);
+        contentIndexByCard.set(migration.cardId, index);
       }
       const key = akahuContentKey({
         occurredAt: settlement.occurredAt,
@@ -322,11 +364,43 @@ export async function upsertAkahuSettledTransactions(params: {
         amountCents: settlement.amountCents,
         direction: settlement.direction
       });
-      if (keys.has(key)) {
+      const match = claimAkahuContentMatch(index, key);
+      if (match) {
+        try {
+          await prisma.transaction.update({
+            where: { id: match.id },
+            data: { providerTransactionId }
+          });
+        } catch (err: any) {
+          // A concurrent writer claimed the provider's new id between the
+          // idempotency lookup above and this re-key. Converge on the row
+          // they wrote instead of failing the run, exactly as the create
+          // path below does.
+          if (String(err?.code) !== 'P2002') throw err;
+
+          const winner = await prisma.transaction.findUnique({
+            where: { providerTransactionId },
+            select: { id: true, userId: true }
+          });
+          if (!winner) throw err;
+
+          if (winner.userId !== params.userId) {
+            skippedCrossTenant += 1;
+            console.warn('[akahu-ingest] skipped a provider transaction owned by another user', {
+              providerTransactionId,
+              ownerUserId: winner.userId,
+              requestedUserId: params.userId
+            });
+            continue;
+          }
+
+          await prisma.transaction.update({ where: { id: winner.id }, data: settlement });
+          updated += 1;
+          continue;
+        }
         deduplicated += 1;
         continue;
       }
-      keys.add(key);
     }
 
     const categoryInputMerchant = merchant ?? t.description ?? 'unknown';

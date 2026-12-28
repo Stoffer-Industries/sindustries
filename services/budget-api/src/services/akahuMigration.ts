@@ -28,9 +28,11 @@ import { prisma } from '../lib/prisma';
 /**
  * A card row that was re-pointed from one provider account id to another.
  *
- * `migrationBoundary` is the instant the migration was detected. Transactions
- * at or before it that arrive again under the new provider id are re-serves
- * of what was already stored; transactions after it are new activity.
+ * `migrationBoundary` is the instant the migration was DETECTED, and it is
+ * persisted on the card row (`LinkedCard.providerCardMigratedAt`) so it does
+ * not drift forward with every sync. Transactions at or before it that arrive
+ * again under the new provider id are re-serves of what is already stored;
+ * transactions after it are new activity and are always written.
  */
 export type AkahuCardMigration = {
   /** The `LinkedCard` row id that survived the migration. */
@@ -77,6 +79,12 @@ export function akahuContentKey(t: ContentKeyInput): string {
  * relations take its remaining rows (dropped duplicate transactions, balance
  * snapshots, monthly budgets, balance alert config) with it.
  *
+ * The content match is COUNTED, not a set: two genuinely distinct
+ * transactions can share a content key (same minute, same merchant, same
+ * amount, same direction), and a set would fold the second one into the
+ * first and lose it. N stored rows match N incoming rows; the N+1st is
+ * recognised as new and moved across.
+ *
  * Both cards must belong to the same user; the caller owns that check.
  */
 export async function mergeAkahuDuplicateCards(params: {
@@ -96,17 +104,23 @@ export async function mergeAkahuDuplicateCards(params: {
     prisma.transaction.findMany({ where: { cardId: params.duplicateCardId }, select })
   ]);
 
-  const survivorKeys = new Set(survivorTxns.map(akahuContentKey));
+  const survivorKeyCounts = new Map<string, number>();
+  for (const t of survivorTxns) {
+    const key = akahuContentKey(t);
+    survivorKeyCounts.set(key, (survivorKeyCounts.get(key) ?? 0) + 1);
+  }
+
   const moveIds: string[] = [];
   let duplicateTransactionsDropped = 0;
 
   for (const t of duplicateTxns) {
     const key = akahuContentKey(t);
-    if (survivorKeys.has(key)) {
+    const remaining = survivorKeyCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      survivorKeyCounts.set(key, remaining - 1);
       duplicateTransactionsDropped += 1;
       continue;
     }
-    survivorKeys.add(key);
     moveIds.push(t.id);
   }
 
@@ -125,15 +139,74 @@ export async function mergeAkahuDuplicateCards(params: {
 }
 
 /**
- * Loads the content keys of the transactions already stored on a card.
+ * A stored transaction, as the content index sees it.
+ *
+ * The row id is carried because a content match does not just DROP the
+ * incoming copy — it RE-KEYS the stored row onto the provider's new
+ * transaction id. Dropping the incoming copy leaves the stored row holding
+ * the old id, so the provider's new id is never written anywhere and the next
+ * sync re-creates the duplicate.
+ */
+export type AkahuStoredContentRow = {
+  /** The `Transaction` row id. */
+  id: string;
+  /** The provider transaction id the row currently holds. */
+  providerTransactionId: string;
+};
+
+/**
+ * The stored transactions of one card, bucketed by content key.
+ *
+ * A bucket holds every stored row that shares the key, so multiplicity
+ * survives the index: N stored rows match N incoming rows and the N+1st is
+ * recognised as new.
+ */
+export type AkahuContentIndex = Map<string, AkahuStoredContentRow[]>;
+
+/**
+ * Loads the stored transactions of a card, bucketed by content key.
  *
  * Used by the ingest path to recognise a re-served transaction under a new
  * provider transaction id.
  */
-export async function loadAkahuContentKeys(cardId: string): Promise<Set<string>> {
+export async function loadAkahuContentIndex(cardId: string): Promise<AkahuContentIndex> {
   const rows = await prisma.transaction.findMany({
     where: { cardId },
-    select: { occurredAt: true, merchant: true, amountCents: true, direction: true }
+    select: {
+      id: true,
+      providerTransactionId: true,
+      occurredAt: true,
+      merchant: true,
+      amountCents: true,
+      direction: true
+    }
   });
-  return new Set(rows.map(akahuContentKey));
+
+  const index: AkahuContentIndex = new Map();
+  for (const row of rows) {
+    const key = akahuContentKey(row);
+    const bucket = index.get(key);
+    if (bucket) {
+      bucket.push({ id: row.id, providerTransactionId: row.providerTransactionId });
+    } else {
+      index.set(key, [{ id: row.id, providerTransactionId: row.providerTransactionId }]);
+    }
+  }
+  return index;
+}
+
+/**
+ * Claims one stored row for an incoming transaction with the same content.
+ *
+ * The claimed row is removed from its bucket, so the next incoming
+ * transaction with the same content key matches the next stored row — two
+ * stored rows match two incoming rows, and the third is new.
+ */
+export function claimAkahuContentMatch(
+  index: AkahuContentIndex,
+  key: string
+): AkahuStoredContentRow | null {
+  const bucket = index.get(key);
+  if (!bucket || bucket.length === 0) return null;
+  return bucket.shift() ?? null;
 }
