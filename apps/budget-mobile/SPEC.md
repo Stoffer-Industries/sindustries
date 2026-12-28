@@ -19,6 +19,7 @@ Budget Mobile gives Tom an on-device view of Sindustries budget accounts, balanc
 4. **Sync Akahu transactions**
    - User taps **Sync now**, or links Akahu for the first time.
    - The app calls `POST /api/v1/akahu/sync` and reads the response's completeness fields.
+   - When the response names accounts that need a reconnect, the app shows a persistent **Bank connection needs attention** panel naming each account and a **Reconnect Akahu** action, instead of only showing a status line. The panel stays until a later sync reports no account that needs a reconnect.
 5. **Link Akahu**
    - User taps **Link Akahu** on Accounts.
    - The app calls `GET /api/v1/akahu/authorize-url` and follows the mode it gets back: the OAuth browser flow, or the personal-mode path below.
