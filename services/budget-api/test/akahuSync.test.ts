@@ -475,4 +475,47 @@ describe('POST /api/v1/akahu/sync', () => {
       pending: true
     });
   });
+
+  it('reports the accounts that need a reconnect and does not report a clean complete sync', async () => {
+    // Akahu keeps a connection whose status is not ACTIVE alive with its
+    // last known snapshot: the sync fetches no new rows and still succeeds.
+    // The response has to say so instead of looking like a clean "Sync
+    // complete" (task c92b31a0, AC1 + AC3).
+    mocks.akahuGetAccounts.mockResolvedValue([
+      { _id: 'acc_1', name: 'Credit card', status: 'ACTIVE' },
+      { _id: 'acc_2', name: 'Airpoints Visa Platinum', status: 'INACTIVE' }
+    ]);
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(res.body.accountsNeedingReauth).toEqual([
+      { id: 'acc_2', name: 'Airpoints Visa Platinum', status: 'INACTIVE' }
+    ]);
+    expect(res.body.reauthRequired).toBe(true);
+    // Not a clean sync: the caller must not be told "Sync complete".
+    expect(res.body.complete).toBe(false);
+    // The checkpoint must not advance, so the same window is re-requested
+    // after the user reconnects instead of skipping the outage.
+    expect(res.body.checkpointAdvanced).toBe(false);
+    expect(mocks.prisma.akahuConnection.update).not.toHaveBeenCalled();
+  });
+
+  it('reports a clean complete sync when every account is ACTIVE', async () => {
+    mocks.akahuGetAccounts.mockResolvedValue([{ _id: 'acc_1', name: 'Credit card', status: 'ACTIVE' }]);
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(res.body.accountsNeedingReauth).toEqual([]);
+    expect(res.body.reauthRequired).toBe(false);
+    expect(res.body.complete).toBe(true);
+    expect(res.body.checkpointAdvanced).toBe(true);
+  });
 });

@@ -168,6 +168,15 @@ npx tsx scripts/repair-akahu-migrated-cards.ts --user tom@example.co.nz --apply
 | `401 UNAUTHORIZED` from a sync with personal mode configured | The session user's email does not match `AKAHU_PERSONAL_USER_EMAIL`. | Expected for every user but the configured one. The personal token is never a fallback: link that user through OAuth, or change the configured email. |
 | Backfill refuses a window | The window is outside the provider's historical allowance. | Narrow the window, or supply an explicit `--max-lookback-days` if the provider does not report `access_granted_at`. |
 
+## Inactive bank connections
+
+Akahu reports a per-account connection `status` on `/v1/accounts`. A connection that is not `ACTIVE` keeps answering with its last known snapshot: the provider returns no new transactions, but the request succeeds. The sync therefore used to report `complete: true` while the account silently stopped updating, and the app showed "Sync complete" for ever. Two rules follow, both enforced in `src/services/akahuAccountStatus.ts` and `src/routes/akahu.ts`.
+
+- **A sync names the accounts that need a reconnect.** `POST /api/v1/akahu/sync` answers with `reauthRequired: boolean` and `accountsNeedingReauth: [{ id, name, status }]`. An account needs a reconnect when its status is present and is neither `ACTIVE` nor `PENDING` (`PENDING` is a consent still in flight, not a broken connection). An account with no status is left alone: an absent status is unknown, not evidence of a broken connection.
+- **A sync that needs a reconnect is not a clean sync.** `complete` becomes `false` when `reauthRequired` is set, so a caller cannot read "Sync complete" off a connection that cannot deliver data. `complete: false` then means one of two things — the window was not traversed to the end, or an account has to be reconnected — and the two are told apart by `reauthRequired`.
+- **The checkpoint does not advance while a connection is inactive.** `AkahuConnection.lastSyncedAt` stays where it was, so the next sync re-requests the same window and the transactions accrued during the outage are picked up once the user reconnects. Advancing it would permanently skip the gap the user is about to care about.
+- **The mobile app owns the user-facing half.** It shows a persistent panel naming the accounts that need a reconnect and a **Reconnect Akahu** action, rather than a transient status string. The provider contract stays in the service: the app never sees an Akahu access token.
+
 ## Related documents
 
 - `docs/specs/budget-akahu.md` — the product spec and provider contract.
