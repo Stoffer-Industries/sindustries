@@ -957,9 +957,21 @@ the PR URL is not in the description. That is the point of the mechanism: there 
 window in which a PR exists and the record still reads `(pending)`, and a stale field has to
 be a loud failure rather than a silent pass.
 
+**Every read is status-aware.** `curl` without `--fail` exits 0 on an HTTP error, and an
+error body carries no `data` — so an expired credential or a 5xx that survives the retries
+looks exactly like "no task carries that prefix". The job would then skip the write and go
+green while the record still reads `(pending)`, which is the exact failure this mechanism
+exists to remove. So both resolution reads (`?q=` and the board fallback) and the read-back
+capture the HTTP status, require `200`, and require the expected body shape (`.data` an array
+for the list reads, an object for the single-task read). A network failure, a non-`200`, or an
+unexpected shape fails the job with the offending body printed. "Skip with a logged reason" is
+reserved for a genuine `200` that carries no matching id.
+
 **Skips, not failures.** A fork PR (no repository secrets), a head ref that is not a task
-branch, an unsupported event, an unresolvable task prefix, and an ambiguous workstream owner
-are all skipped with a logged reason. Only a genuine write failure fails the job.
+branch, an unsupported event, a task prefix that no `200` read resolves, and a `409
+WORKSTREAM_OWNER_AMBIGUOUS` write are skipped with a logged reason. Every other write
+refusal fails the job — including `409 AC_TEXT_CHANGED`, which means the record was **not**
+updated. A refusal reported as a skip is the same lie as a stale record.
 
 **Credential.** The workflow uses the repository's existing Tasks API service credential
 (`PRODUCTION_TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN`, falling back to
@@ -987,9 +999,15 @@ derives the PR state from GitHub when `--pr-state` is not given (`OPEN` + draft 
 `--dry-run` resolves and prints without writing.
 
 **It exits non-zero when the write does not land, and that failure is meant to fail the PR
-command sequence.** A `404` means the endpoint is not deployed on the target host; a `409` means
-the task has more than one workstream bullet, so the endpoint refuses to guess which one to
-write and the caller must name the owner with `--owner`. Neither is swallowed.
+command sequence.** It classifies on the machine-readable `error.code`, never on the status
+alone, because one status carries more than one meaning. A `404` is a deployment gap only when
+the code is absent; `404 TASK_NOT_FOUND` is a missing or archived task and `404
+WORKSTREAM_OWNER_NOT_FOUND` is a `--owner` that matches no bullet, and neither is fixed by a
+deploy. A `409` is benign only when the code is `WORKSTREAM_OWNER_AMBIGUOUS` (name the owner
+with `--owner`); `409 AC_TEXT_CHANGED` is a refusal — the record was not updated and no
+`--owner` value can make the write permitted. Its reads are status-aware for the same reason
+as the workflow's: a read that fails is reported as "the API could not be read", never as "no
+task matches that prefix".
 
 The script replaced a prose step in `pr-open/SKILL.md` §5 that told the agent to PATCH the task
 description by hand. That step was the defect: it sat after `gh pr create` / `gh pr ready`, it

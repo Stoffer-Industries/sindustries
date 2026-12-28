@@ -73,6 +73,35 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Every read of the Tasks API is STATUS-AWARE. `curl` without `--fail`
+          # exits 0 on an HTTP error, and an error body carries no `.data` — so an
+          # expired credential or a 5xx that survives `--retry 2` looks exactly
+          # like "no task carries that prefix". The job would then skip the write
+          # and go GREEN while the record still reads `(pending)`, which is the
+          # exact failure this mechanism exists to remove. So: capture the status,
+          # require 200, require the expected shape, and fail loudly otherwise.
+          # "Skip with a logged reason" is reserved for a genuine 200 that carries
+          # no matching id.
+          api_read() { # api_read <path> <body-file> <expected .data type: array|object>
+            local path="$1" out="$2" want="$3" code=""
+            if ! code="$(curl -sS --max-time 60 --retry 2 -o "$out" -w '%{http_code}' \
+                  -H "Authorization: Bearer $TASKS_API_TOKEN" \
+                  "${TASKS_API_URL}${path}")"; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} could not be sent (network error, retries exhausted) — the task record was NOT read."
+              exit 1
+            fi
+            if [[ "$code" != "200" ]]; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} returned HTTP ${code} — the task record was NOT read. Failing loudly: a green check over a record that still reads '(pending)' is the defect this mechanism exists to remove."
+              jq -c . "$out" 2>/dev/null || head -c 500 "$out" || true
+              exit 1
+            fi
+            if ! jq -e --arg want "$want" 'has("data") and (.data | type == $want)' "$out" >/dev/null 2>&1; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} returned HTTP 200 but not the expected shape (expected .data to be a ${want}) — refusing to read that as 'nothing matched'."
+              jq -c . "$out" 2>/dev/null || head -c 500 "$out" || true
+              exit 1
+            fi
+          }
+
           if [[ -z "${PR_NUMBER:-}" ]]; then
             echo "::notice::sync-task-workstream: no PR number in this event — nothing to sync."
             echo "resolved=false" >> "$GITHUB_OUTPUT"
@@ -117,20 +146,22 @@ jobs:
           # Resolve the task id. `q` narrows by title/description, so it is the cheap
           # path; the full board read is the fallback for a task whose description does
           # not yet name its own branch (the Branch: line still reads `(pending)`).
+          # Both reads go through `api_read`, so a non-200 or an unexpected shape
+          # fails the job instead of being mistaken for "nothing matched".
           TASK_ID=""
-          CANDIDATES="$(curl -sS --max-time 30 --retry 2 -H "Authorization: Bearer $TASKS_API_TOKEN" \
-            "${TASKS_API_URL}/tasks?q=${TASK_PREFIX}&limit=100")"
-          TASK_ID="$(jq -r --arg p "$TASK_PREFIX" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' <<< "$CANDIDATES")"
+          api_read "/tasks?q=${TASK_PREFIX}&limit=100" /tmp/task-search.json array
+          TASK_ID="$(jq -r --arg p "$TASK_PREFIX" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' /tmp/task-search.json)"
 
           if [[ -z "$TASK_ID" ]]; then
-            echo "::notice::sync-task-workstream: task $TASK_PREFIX not found via ?q= — falling back to a board read."
-            BOARD="$(curl -sS --max-time 60 --retry 2 -H "Authorization: Bearer $TASKS_API_TOKEN" \
-              "${TASKS_API_URL}/tasks?limit=10000")"
-            TASK_ID="$(jq -r --arg p "$TASK_PREFIX" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' <<< "$BOARD")"
+            echo "::notice::sync-task-workstream: task $TASK_PREFIX not found via ?q= (HTTP 200, no match) — falling back to a board read."
+            api_read "/tasks?limit=10000" /tmp/task-board.json array
+            TASK_ID="$(jq -r --arg p "$TASK_PREFIX" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' /tmp/task-board.json)"
           fi
 
           if [[ -z "$TASK_ID" ]]; then
-            echo "::notice::sync-task-workstream: no task matches prefix $TASK_PREFIX — skipping with a logged reason."
+            # Both reads returned HTTP 200 with the expected shape and neither
+            # carried a matching id. THAT is the only case where skipping is right.
+            echo "::notice::sync-task-workstream: no task matches prefix $TASK_PREFIX (both reads returned HTTP 200) — skipping with a logged reason."
             echo "resolved=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -218,12 +249,34 @@ jobs:
         run: |
           set -euo pipefail
 
+          # The read-back is a read too, so it gets the same status discipline as
+          # the resolve step: a non-200 must not be reported as "the record does
+          # not name the branch", because that is a different fault with a
+          # different fix.
+          api_read() { # api_read <path> <body-file> <expected .data type: array|object>
+            local path="$1" out="$2" want="$3" code=""
+            if ! code="$(curl -sS --max-time 60 --retry 2 -o "$out" -w '%{http_code}' \
+                  -H "Authorization: Bearer $TASKS_API_TOKEN" \
+                  "${TASKS_API_URL}${path}")"; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} could not be sent (network error, retries exhausted) — the task record was NOT read."
+              exit 1
+            fi
+            if [[ "$code" != "200" ]]; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} returned HTTP ${code} — the task record was NOT read, so this run cannot prove the Branch:/PR: lines are fresh."
+              jq -c . "$out" 2>/dev/null || head -c 500 "$out" || true
+              exit 1
+            fi
+            if ! jq -e --arg want "$want" 'has("data") and (.data | type == $want)' "$out" >/dev/null 2>&1; then
+              echo "::error::sync-task-workstream: the Tasks API read of ${path} returned HTTP 200 but not the expected shape (expected .data to be a ${want})."
+              jq -c . "$out" 2>/dev/null || head -c 500 "$out" || true
+              exit 1
+            fi
+          }
+
           # Read the task back IN THE SAME RUN. The point of AC1 is that there is no
           # window in which the PR exists but the record still reads `(pending)`.
-          TASK="$(curl -sS --max-time 30 --retry 2 -H "Authorization: Bearer $TASKS_API_TOKEN" \
-            "${TASKS_API_URL}/tasks/${TASK_ID}")"
-
-          DESCRIPTION="$(jq -r '.data.description // ""' <<< "$TASK")"
+          api_read "/tasks/${TASK_ID}" /tmp/task-verify.json object
+          DESCRIPTION="$(jq -r '.data.description // ""' /tmp/task-verify.json)"
 
           if ! grep -qF "$BRANCH" <<< "$DESCRIPTION"; then
             echo "::error::sync-task-workstream: task $TASK_ID does not name branch '$BRANCH' after the write"

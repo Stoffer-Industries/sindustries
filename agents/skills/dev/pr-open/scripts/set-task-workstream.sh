@@ -48,7 +48,11 @@ set -euo pipefail
 TASK_BRANCH_RE='^task-([0-9a-fA-F]{8})-[a-zA-Z0-9._-]+$'
 
 usage() {
-  sed -n '2,48p' "$0" | sed 's/^#\{0,1\} \{0,1\}//'
+  # Print the header comment block: every comment line from the second line of the
+  # file up to (but not including) the first non-comment line. A hard-coded line
+  # range goes stale on the next header edit — and today it already pulled two
+  # lines of code (`set -euo pipefail` and the branch regex) into the usage text.
+  awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
 die() {
@@ -124,6 +128,11 @@ resolve_token() {
 TOKEN="$(resolve_token)"
 [[ -n "$TOKEN" ]] || die 'no Tasks API credential found (set TASKS_API_TOKEN, or run with OPENCLAW_AGENT_ID set so the agent-scoped approval token is used)'
 
+# One temp directory holds every request/response body, so the EXIT trap can
+# clean up in one place and a failure path cannot leave a body behind.
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
 # --- resolve the task from the branch ---------------------------------------
 
 TASK_PREFIX=""
@@ -135,30 +144,57 @@ else
   die "branch '$BRANCH' is not a task branch (expected task-{8 hex}-{slug}); the task cannot be resolved from it"
 fi
 
+# Every read is STATUS-AWARE. `curl` without `--fail` exits 0 on an HTTP error,
+# and an error body carries no `.data` — so an expired credential or an API
+# outage looks exactly like "no task carries that prefix". The script already
+# exits non-zero there; this makes the MESSAGE say which fault it was, and keeps
+# the two apart instead of collapsing them into one wrong sentence.
+#
+# api_get <path> <body-file> [expected .data type: array|object]
+#   0  the read succeeded and the body has the expected shape
+#   1  the read failed — the reason is on stderr
 api_get() {
-  local path="$1"
-  curl -sS --max-time 60 --retry 2 -H "Authorization: Bearer $TOKEN" "${BASE_URL}${path}"
+  local path="$1" out="$2" want="${3:-}" code="" message=""
+  if ! code="$(curl -sS --max-time 60 --retry 2 -o "$out" -w '%{http_code}' \
+        -H "Authorization: Bearer $TOKEN" "${BASE_URL}${path}")"; then
+    printf 'set-task-workstream: the Tasks API read of %s could not be sent (network error, retries exhausted)\n' "$path" >&2
+    return 1
+  fi
+  if [[ "$code" != "200" ]]; then
+    message="$(jq -r '.error.message // ""' "$out" 2>/dev/null || true)"
+    printf 'set-task-workstream: the Tasks API read of %s returned HTTP %s%s\n' \
+      "$path" "$code" "${message:+ — $message}" >&2
+    return 1
+  fi
+  if [[ -n "$want" ]] && ! jq -e --arg want "$want" 'has("data") and (.data | type == $want)' "$out" >/dev/null 2>&1; then
+    printf 'set-task-workstream: the Tasks API read of %s returned HTTP 200 but not the expected shape (expected .data to be a %s)\n' \
+      "$path" "$want" >&2
+    return 1
+  fi
+  return 0
 }
 
 resolve_task_id() {
-  local prefix="$1" body id
+  local prefix="$1" id=""
   # `q` narrows by title/description, so it is the cheap path. It does NOT match
   # on id prefix (the list route only casts `q` to a UUID for a full UUID), so
   # the id prefix is filtered here.
-  body="$(api_get "/tasks?q=${prefix}&limit=100")" || return 1
-  id="$(jq -r --arg p "$prefix" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' <<< "$body" 2>/dev/null || true)"
+  api_get "/tasks?q=${prefix}&limit=100" "$TMP_DIR/search.json" array || return 1
+  id="$(jq -r --arg p "$prefix" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' "$TMP_DIR/search.json" 2>/dev/null || true)"
   if [[ -z "$id" ]]; then
     # Fallback: one board read. This is the path for a task whose own description
     # does not yet name its branch (the `Branch:` line still reads `(pending)`).
-    body="$(api_get "/tasks?limit=10000")" || return 1
-    id="$(jq -r --arg p "$prefix" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' <<< "$body" 2>/dev/null || true)"
+    api_get "/tasks?limit=10000" "$TMP_DIR/board.json" array || return 1
+    id="$(jq -r --arg p "$prefix" '[.data[]? | select(.id | ascii_downcase | startswith($p)) | .id] | first // ""' "$TMP_DIR/board.json" 2>/dev/null || true)"
   fi
   printf '%s' "$id"
 }
 
 if [[ -z "$TASK_ID" ]]; then
-  TASK_ID="$(resolve_task_id "$TASK_PREFIX")"
-  [[ -n "$TASK_ID" ]] || die "no task matches prefix $TASK_PREFIX"
+  if ! TASK_ID="$(resolve_task_id "$TASK_PREFIX")"; then
+    die "the Tasks API could not be read — this is NOT 'no task matches prefix'; see the read error above"
+  fi
+  [[ -n "$TASK_ID" ]] || die "no task matches prefix $TASK_PREFIX (the API answered HTTP 200 on both reads and carried no matching id)"
 fi
 
 # --- resolve the PR state ----------------------------------------------------
@@ -203,8 +239,7 @@ PAYLOAD="$(jq -cn \
   --arg owner "$OWNER" \
   '{branch: $branch, pr: $pr, prState: $prState} + (if $owner == "" then {} else {owner: $owner} end)')"
 
-RESPONSE_FILE="$(mktemp)"
-trap 'rm -f "$RESPONSE_FILE"' EXIT
+RESPONSE_FILE="$TMP_DIR/response.json"
 
 HTTP_CODE="$(curl -sS --max-time 60 --retry 2 -o "$RESPONSE_FILE" -w '%{http_code}' \
   -X PATCH \
@@ -213,17 +248,63 @@ HTTP_CODE="$(curl -sS --max-time 60 --retry 2 -o "$RESPONSE_FILE" -w '%{http_cod
   -d "$PAYLOAD" \
   "${BASE_URL}/tasks/${TASK_ID}/workstreams")" || die "the workstream write for task $TASK_ID could not be sent"
 
+# The endpoint answers every refusal with a machine-readable `error.code`, and the
+# SAME status carries more than one meaning:
+#   409 WORKSTREAM_OWNER_AMBIGUOUS — benign; name the owner with `--owner`.
+#   409 AC_TEXT_CHANGED             — a REFUSAL: the record was NOT updated, and
+#                                      `--owner` cannot help. This must never read
+#                                      as a fixable ambiguity.
+#   404 WORKSTREAM_OWNER_NOT_FOUND   — the `--owner` value matches no bullet. The
+#                                      endpoint IS deployed, so this is not a
+#                                      deployment gap.
+#   404 TASK_NOT_FOUND              — the task is missing or archived.
+# So classify on the CODE, never on the status alone: a refusal reported as a
+# fixable ambiguity points the caller at the wrong remedy, and a bad `--owner`
+# reported as a missing deploy sends the operator after a deploy that already
+# happened.
+ERROR_CODE="$(jq -r '.error.code // ""' "$RESPONSE_FILE" 2>/dev/null || true)"
+ERROR_MESSAGE="$(jq -r '.error.message // ""' "$RESPONSE_FILE" 2>/dev/null || true)"
+
 case "$HTTP_CODE" in
   200) ;;
+  400)
+    printf 'set-task-workstream: HTTP 400 writing task %s (code: %s) — %s\n' \
+      "$TASK_ID" "${ERROR_CODE:-unknown}" "${ERROR_MESSAGE:-the request was rejected}" >&2
+    jq -c . "$RESPONSE_FILE" 2>/dev/null || true
+    exit 1
+    ;;
   404)
-    printf 'set-task-workstream: HTTP 404 writing task %s — this tasks-api host (%s) does not expose PATCH /tasks/:id/workstreams. The endpoint shipped in PR #1306; its deploy has to reach this host before the write can land.\n' \
-      "$TASK_ID" "$BASE_URL" >&2
+    if [[ "$ERROR_CODE" == "WORKSTREAM_OWNER_NOT_FOUND" ]]; then
+      printf 'set-task-workstream: HTTP 404 writing task %s (code: WORKSTREAM_OWNER_NOT_FOUND) — no workstream bullet matches the requested --owner. The endpoint IS deployed, so this is not a deployment gap: re-run with the owner of the bullet to update. (%s)\n' \
+        "$TASK_ID" "${ERROR_MESSAGE:-}" >&2
+    elif [[ "$ERROR_CODE" == "TASK_NOT_FOUND" ]]; then
+      printf 'set-task-workstream: HTTP 404 writing task %s (code: TASK_NOT_FOUND) — the task does not exist or is archived. (%s)\n' \
+        "$TASK_ID" "${ERROR_MESSAGE:-}" >&2
+    else
+      printf 'set-task-workstream: HTTP 404 writing task %s — this tasks-api host (%s) does not expose PATCH /tasks/:id/workstreams. The endpoint shipped in PR #1306; its deploy has to reach this host before the write can land.\n' \
+        "$TASK_ID" "$BASE_URL" >&2
+    fi
     jq -c . "$RESPONSE_FILE" 2>/dev/null || true
     exit 1
     ;;
   409)
-    printf 'set-task-workstream: HTTP 409 writing task %s — the task has more than one workstream bullet, so the endpoint refuses to guess which one to write. Re-run with --owner <the workstream owner>.\n' \
-      "$TASK_ID" >&2
+    case "$ERROR_CODE" in
+      WORKSTREAM_OWNER_AMBIGUOUS)
+        printf 'set-task-workstream: HTTP 409 writing task %s — the task has more than one workstream bullet, so the endpoint refuses to guess which one to write. Re-run with --owner <the workstream owner>.\n' \
+          "$TASK_ID" >&2
+        ;;
+      AC_TEXT_CHANGED)
+        # A REFUSAL, not an ambiguity: the record was NOT updated, and no
+        # `--owner` value can make the write permitted. This has to be looked at
+        # by a human, so the message must not point at the wrong remedy.
+        printf 'set-task-workstream: HTTP 409 writing task %s (code: AC_TEXT_CHANGED) — the endpoint REFUSED the write because the acceptance criteria text would change. The record was NOT updated and --owner will not help: the task description needs a human to look at it. (%s)\n' \
+          "$TASK_ID" "${ERROR_MESSAGE:-}" >&2
+        ;;
+      *)
+        printf 'set-task-workstream: HTTP 409 writing task %s (code: %s) — the endpoint refused the write and the record was NOT updated. (%s)\n' \
+          "$TASK_ID" "${ERROR_CODE:-unknown}" "${ERROR_MESSAGE:-}" >&2
+        ;;
+    esac
     jq -c . "$RESPONSE_FILE" 2>/dev/null || true
     exit 1
     ;;
@@ -240,8 +321,8 @@ esac
 # record still reads `(pending)`. The write is only believed once the record
 # itself says so.
 
-TASK="$(api_get "/tasks/${TASK_ID}")" || die "task $TASK_ID could not be read back after the write"
-DESCRIPTION="$(jq -r '.data.description // ""' <<< "$TASK" 2>/dev/null || true)"
+api_get "/tasks/${TASK_ID}" "$TMP_DIR/verify.json" object || die "task $TASK_ID could not be read back after the write"
+DESCRIPTION="$(jq -r '.data.description // ""' "$TMP_DIR/verify.json" 2>/dev/null || true)"
 
 if ! grep -qF "$BRANCH" <<< "$DESCRIPTION"; then
   printf 'set-task-workstream: task %s does not name branch %s after the write\n' "$TASK_ID" "$BRANCH" >&2
