@@ -19,7 +19,9 @@ Read and follow: `agents/skills/dev/pr-open/SKILL.md`
 
 Read and follow: `agents/skills/dev/pr-review/SKILL.md`
 
-**After completing your review:** submit approve or request-changes via `gh pr review`. Do not merge — the assignee merges.
+**After completing your review:** submit approve or request-changes via `gh pr review`.
+
+**Never run `gh pr merge` on a PR you reviewed — and never enqueue it.** Not with `--auto`, not with `--rebase`, not to "just check the queue", not even when your own approval is the last thing the PR was waiting for. The reviewer never merges; the assignee merges. `gh pr merge` and the merge-queue enqueue are assignee-only actions — stop at `gh pr review` and leave the merge to the assignee.
 
 For code-garden PRs, the single question is: **does this change observable behavior or any spec/API contract?** If yes, request changes. If no, approve. The audit already assessed risk — trust it.
 
@@ -59,6 +61,10 @@ action, and a hand-edit is the manual path this mechanism replaces.
 
 ### Merging after approval
 
+**Role gate — assignee only.** Everything in this section applies ONLY when the acting agent is the PR's **assignee** (`gh pr view <number> --json assignees` names you). If you are acting as the **reviewer**, stop after `gh pr review`: do not run `gh pr merge`, do not enqueue the PR, do not pass `--auto`.
+
+Every precondition in this section — `approvedBy` populated, `reviewDecision: APPROVED`, `mergeStateStatus: CLEAN`, CI green — describes **the PR's state, not who is allowed to merge it.** An approval is permission for the assignee to merge; it is never a trigger for the reviewer to merge.
+
 Poll for review state in your heartbeat. If a PR appears in the unified queue's
 `mergeCandidates`, its designated blocking reviewers have **already approved** —
 that's a precondition for appearing in the list at all, not a pending
@@ -74,9 +80,10 @@ gh pr view <number> --repo Stoffer-Industries/sindustries \
 
 Avoid `--json reviews,reviewRequests`: those identity/team fields require
 `read:org` / `read:discussion`, which repo-only agent tokens intentionally do not
-have. Merge when the queue confirms the required approval(s) are in
-(`approvedBy` populated), `reviewDecision` is `APPROVED`, `mergeStateStatus` is
-`CLEAN`, and CI passes:
+have. Merge when **you are the assignee** and the queue confirms the required
+approval(s) are in (`approvedBy` populated), `reviewDecision` is `APPROVED`,
+`mergeStateStatus` is `CLEAN`, and CI passes. Those four readings are the PR's
+state: they authorise the assignee to merge, and they authorise nobody else —
 
 ```bash
 gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
@@ -111,7 +118,19 @@ notice). Two facts about the command output:
 **Wait for the queue entry, not for the PR state.** After enqueueing, the PR
 keeps reading `state: OPEN` with `mergedAt: null` for the whole queue window
 (~4 minutes on this repo, `AWAITING_CHECKS` while the queue rebuilds and
-re-checks the PR). Poll the entry instead:
+re-checks the PR).
+
+**An open PR is NOT evidence that nobody queued it.** `state: OPEN` with
+`mergedAt: null` is exactly what a queued PR looks like for the whole queue
+window, so reading "the PR is still open" as "the PR was not merged" reports a
+false negative while the queue is merging it. Before asserting that a PR was
+not merged, check the two facts that actually carry it: the **merge-queue
+entry** (`mergeQueueEntry { position state }` — a live entry means it is queued
+or already merging) and the **landed commit** (`mergeCommit.oid` — a non-null
+OID together with `mergedAt` means it landed). Only when both are absent may
+you state that the PR was not merged.
+
+Poll the entry instead:
 
 ```bash
 gh api graphql -f query='query {
