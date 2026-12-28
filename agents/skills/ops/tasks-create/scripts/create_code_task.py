@@ -239,6 +239,7 @@ def create_code_task(
     the caller must not treat a task with no marker as filed.
     """
     transport = transport or request
+    token = resolve_token(agent) if agent else None
     payload: dict = {
         "title": title,
         "priority": priority,
@@ -251,14 +252,14 @@ def create_code_task(
     if tags:
         payload["tags"] = tags
 
-    created = transport("POST", "/tasks", payload)
+    created = transport("POST", "/tasks", payload, token=token)
     task_id = created.get("id")
     if not task_id:
         raise RuntimeError(f"task creation returned no id: {json.dumps(created)[:400]}")
 
-    transport("POST", f"/tasks/{task_id}/comments", {"text": marker})
+    transport("POST", f"/tasks/{task_id}/comments", {"text": marker}, token=token)
 
-    read_back = transport("GET", f"/tasks/{task_id}")
+    read_back = transport("GET", f"/tasks/{task_id}", token=token)
     if not task_carries_marker(read_back):
         raise RuntimeError(
             f"task {task_id} was created but the marker comment is NOT on it - "
