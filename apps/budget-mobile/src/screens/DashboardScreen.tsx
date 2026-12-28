@@ -327,6 +327,30 @@ export function DashboardScreen({ navigation }: Props) {
     dialog.confirm();
   }
 
+  function handleRemoveAccount() {
+    if (!session || !selectedCardId) return;
+    const dialog = NativeConfirmDialogAdapter({
+      title: 'Remove account',
+      message:
+        'This permanently removes this account and its transaction history from the app. It does not close the account at the bank.',
+      confirmLabel: 'Remove',
+      onConfirm: async () => {
+        try {
+          await apiFetch(`/cards/${encodeURIComponent(selectedCardId)}`, {
+            method: 'DELETE',
+            session
+          });
+          setAlertConfigs((prev) => ({ ...prev, [selectedCardId]: null }));
+          setSelectedCardId(null);
+          setSyncVersion((value) => value + 1);
+        } catch (e: any) {
+          Alert.alert('Could not remove account', e?.message ?? 'Unknown error');
+        }
+      }
+    });
+    dialog.confirm();
+  }
+
   const accounts = session && balanceAccounts.length > 0 ? balanceAccounts : demoAccounts;
   const totalBalanceCents = accounts.reduce((sum, account) => {
     const value = account.currentBalanceCents ?? account.availableBalanceCents;
@@ -415,6 +439,9 @@ export function DashboardScreen({ navigation }: Props) {
                           <Text style={styles.deleteLinkText}>Remove balance alert</Text>
                         </Pressable>
                       ) : null}
+                      <Pressable onPress={handleRemoveAccount} style={styles.deleteLink}>
+                        <Text style={styles.deleteLinkText}>Remove account</Text>
+                      </Pressable>
                     </>
                   )}
                 </View>

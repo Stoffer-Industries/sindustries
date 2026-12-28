@@ -101,6 +101,32 @@ cardsRouter.get(
   })
 );
 
+cardsRouter.delete(
+  '/cards/:cardId',
+  asyncHandler(async (req, res) => {
+    const { cardId } = req.params;
+
+    const card = await getCardById(cardId);
+    if (!card) return jsonError(res, 404, 'NOT_FOUND', 'Card not found');
+
+    // Ownership check: only the card's owner can delete it. The delete is
+    // destructive, so an unknown card and someone else's card answer the
+    // same way — a caller must not be able to probe for card ids.
+    if (card.userId !== req.session!.userId) {
+      return jsonError(res, 404, 'NOT_FOUND', 'Card not found');
+    }
+
+    // `Transaction`, `AccountBalanceSnapshot`, `CardMonthlyBudget` and
+    // `BalanceAlertConfig` all cascade from `LinkedCard`, so the card's
+    // history goes with it — that is the point of the route (self-service
+    // removal of an account the provider superseded). No extra cascade
+    // logic is needed.
+    await prisma.linkedCard.delete({ where: { id: cardId } });
+
+    res.status(200).json({ deleted: true, cardId });
+  })
+);
+
 cardsRouter.post(
   '/cards/:cardId/budget',
   asyncHandler(async (req, res) => {

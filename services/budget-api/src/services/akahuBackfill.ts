@@ -203,17 +203,19 @@ export async function runAkahuBackfill(
     };
   }
 
-  const { cardsByProviderId, cardsSkippedCrossTenant } = await ensureAkahuCards({
+  const { cardsByProviderId, cardsSkippedCrossTenant, migrations } = await ensureAkahuCards({
     userId: options.userId,
     accounts,
     captureBalanceSnapshots: false
   });
 
-  const { created, updated, skipped, skippedCrossTenant } = await upsertAkahuSettledTransactions({
-    userId: options.userId,
-    transactions,
-    cardsByProviderId
-  });
+  const { created, updated, skipped, skippedCrossTenant, deduplicated } =
+    await upsertAkahuSettledTransactions({
+      userId: options.userId,
+      transactions,
+      cardsByProviderId,
+      migrations
+    });
 
   const status = traversalFailure
     ? created + updated > 0

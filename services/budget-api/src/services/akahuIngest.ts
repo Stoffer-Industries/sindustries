@@ -1,6 +1,12 @@
 import { prisma } from '../lib/prisma';
 import { categorizeTransaction } from './categorizer';
 import type { AkahuAccount, AkahuTransaction } from './akahuClient';
+import {
+  akahuContentKey,
+  loadAkahuContentKeys,
+  mergeAkahuDuplicateCards,
+  type AkahuCardMigration
+} from './akahuMigration';
 
 /**
  * Shared Akahu ingest path.
@@ -13,6 +19,12 @@ import type { AkahuAccount, AkahuTransaction } from './akahuClient';
  *
  * Both callers are additive and idempotent: rows are keyed by
  * `providerTransactionId` and upserted, never deleted.
+ *
+ * The one exception is an Akahu account migration (a reconnect that makes
+ * Akahu issue a new provider account id for the same physical account).
+ * There the provider re-serves the pre-migration history under NEW
+ * transaction ids, so the idempotency key cannot see the duplicates and the
+ * card key cannot see the account is the same one. Task 226ebe9e (AC1, AC2).
  */
 
 export function akahuAmountToCents(amount: number | undefined): number | null {
@@ -36,8 +48,10 @@ export async function ensureAkahuCards(params: {
   cardsByProviderId: Map<string, { id: string }>;
   balanceSnapshotsCreated: number;
   cardsSkippedCrossTenant: number;
+  migrations: Map<string, AkahuCardMigration>;
 }> {
   const cardsByProviderId = new Map<string, { id: string }>();
+  const migrations = new Map<string, AkahuCardMigration>();
   const balanceCapturedAt = new Date();
   let balanceSnapshotsCreated = 0;
   let cardsSkippedCrossTenant = 0;
@@ -74,6 +88,83 @@ export async function ensureAkahuCards(params: {
         requestedUserId: params.userId
       });
       continue;
+    }
+
+    // An account that replaced another one: Akahu issues a new provider
+    // account id for the same physical account when the user reconnects one
+    // that had gone INACTIVE, and points at the previous id in `_migrated`.
+    // The previous id's card row IS this card, so the row is re-pointed at
+    // the new id instead of a second card being created for the same
+    // account. Task 226ebe9e AC1.
+    const migratedFrom =
+      typeof acc._migrated === 'string' && acc._migrated.trim() !== '' ? acc._migrated.trim() : null;
+
+    if (migratedFrom && migratedFrom !== acc._id) {
+      const predecessor = await prisma.linkedCard.findUnique({
+        where: { provider_providerCardId: { provider: 'akahu', providerCardId: migratedFrom } },
+        select: { id: true, userId: true }
+      });
+
+      if (predecessor && predecessor.userId !== params.userId) {
+        cardsSkippedCrossTenant += 1;
+        console.warn('[akahu-ingest] skipped a migrated provider account linked to another user', {
+          providerCardId: acc._id,
+          previousProviderCardId: migratedFrom,
+          ownerUserId: predecessor.userId,
+          requestedUserId: params.userId
+        });
+        continue;
+      }
+
+      if (predecessor) {
+        // A row for the NEW id can already exist: a sync that ran before this
+        // fix created it, and it holds the re-served (duplicated) history.
+        // Fold it into the predecessor before the predecessor takes the new
+        // id, otherwise the unique (provider, providerCardId) key collides.
+        if (existing && existing.id !== predecessor.id) {
+          await mergeAkahuDuplicateCards({
+            survivorCardId: predecessor.id,
+            duplicateCardId: existing.id
+          });
+        }
+
+        const card = await prisma.linkedCard.update({
+          where: { id: predecessor.id },
+          data: {
+            providerCardId: acc._id,
+            displayName: acc.name ?? 'Akahu account',
+            currentBalanceCents,
+            availableBalanceCents,
+            balanceCurrency,
+            balanceOverdrawn,
+            balanceUpdatedAt: hasBalance ? balanceCapturedAt : null
+          },
+          select: { id: true }
+        });
+        cardsByProviderId.set(acc._id, card);
+        migrations.set(acc._id, {
+          cardId: card.id,
+          previousProviderCardId: migratedFrom,
+          providerCardId: acc._id,
+          migrationBoundary: balanceCapturedAt
+        });
+
+        if (hasBalance && params.captureBalanceSnapshots) {
+          await prisma.accountBalanceSnapshot.create({
+            data: {
+              userId: params.userId,
+              cardId: card.id,
+              currentBalanceCents,
+              availableBalanceCents,
+              currency: balanceCurrency,
+              overdrawn: balanceOverdrawn,
+              capturedAt: balanceCapturedAt
+            }
+          });
+          balanceSnapshotsCreated += 1;
+        }
+        continue;
+      }
     }
 
     const card = await prisma.linkedCard.upsert({
@@ -120,7 +211,7 @@ export async function ensureAkahuCards(params: {
     }
   }
 
-  return { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant };
+  return { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant, migrations };
 }
 
 /**
@@ -144,23 +235,34 @@ export async function ensureAkahuCards(params: {
  * that race gets a unique-constraint violation; it re-reads the row the
  * winner inserted and converges on it, so the run still ends with one row
  * per provider transaction instead of failing.
+ *
+ * `migrations` carries the cards that were re-pointed during this run
+ * (see `ensureAkahuCards`). For those cards the provider re-serves the
+ * pre-migration history under NEW provider transaction ids, so the
+ * idempotency key cannot see the duplicates. Those transactions are
+ * recognised by content instead and are not written twice. Task 226ebe9e
+ * (AC2).
  */
 export async function upsertAkahuSettledTransactions(params: {
   userId: string;
   transactions: AkahuTransaction[];
   cardsByProviderId: Map<string, { id: string }>;
+  migrations?: Map<string, AkahuCardMigration>;
 }): Promise<{
   created: number;
   updated: number;
   categorized: number;
   skipped: number;
   skippedCrossTenant: number;
+  deduplicated: number;
 }> {
   let created = 0;
   let updated = 0;
   let categorized = 0;
   let skipped = 0;
   let skippedCrossTenant = 0;
+  let deduplicated = 0;
+  const contentKeysByCard = new Map<string, Set<string>>();
 
   for (const t of params.transactions) {
     const card = params.cardsByProviderId.get(t._account);
@@ -200,6 +302,31 @@ export async function upsertAkahuSettledTransactions(params: {
       await prisma.transaction.update({ where: { id: existing.id }, data: settlement });
       updated += 1;
       continue;
+    }
+
+    // The provider re-serves the pre-migration history under NEW provider
+    // transaction ids, so the idempotency key above cannot see that these
+    // rows are already stored. Recognise them by content, scoped to the
+    // migration boundary: a transaction that occurred after the migration is
+    // new activity and is always written.
+    const migration = params.migrations?.get(t._account);
+    if (migration && settlement.occurredAt.getTime() <= migration.migrationBoundary.getTime()) {
+      let keys = contentKeysByCard.get(migration.cardId);
+      if (!keys) {
+        keys = await loadAkahuContentKeys(migration.cardId);
+        contentKeysByCard.set(migration.cardId, keys);
+      }
+      const key = akahuContentKey({
+        occurredAt: settlement.occurredAt,
+        merchant: settlement.merchant,
+        amountCents: settlement.amountCents,
+        direction: settlement.direction
+      });
+      if (keys.has(key)) {
+        deduplicated += 1;
+        continue;
+      }
+      keys.add(key);
     }
 
     const categoryInputMerchant = merchant ?? t.description ?? 'unknown';
@@ -252,5 +379,5 @@ export async function upsertAkahuSettledTransactions(params: {
     }
   }
 
-  return { created, updated, categorized, skipped, skippedCrossTenant };
+  return { created, updated, categorized, skipped, skippedCrossTenant, deduplicated };
 }
