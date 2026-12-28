@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import unittest
@@ -33,12 +34,17 @@ class StubTransport:
             comments = []
             if not self.drop_marker:
                 comments = [
-                    {"id": "comment-1", "author": "Rowan", "text": self.marker_text}
+                    {
+                        "id": "comment-1",
+                        "author": self.author,
+                        "text": self.marker_text,
+                    }
                 ]
             return {"id": self.next_id, "status": "open", "comments": comments}
         raise AssertionError(f"unexpected call {method} {path}")
 
     marker_text = ""
+    author = "Rowan"
 
 
 class BuildMarkerTests(unittest.TestCase):
@@ -108,9 +114,47 @@ class MarkerDetectionTests(unittest.TestCase):
         self.assertFalse(create_code_task.task_carries_marker({}))
 
 
+class CredentialTests(unittest.TestCase):
+    """The credential must be the agent's own, or nothing is written."""
+
+    def test_token_resolution_fails_closed_without_an_agent(self):
+        # The generic TASKS_API_APPROVAL_TOKEN is Quinn's service credential in
+        # this environment, so an unscoped fallback files every task and every
+        # marker comment under Quinn's name.
+        with mock.patch.dict(
+            os.environ, {"TASKS_API_APPROVAL_TOKEN": "generic"}, clear=True
+        ):
+            with self.assertRaises(SystemExit):
+                create_code_task.resolve_token()
+
+    def test_token_resolution_uses_the_agent_scoped_credential(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "ROWAN_TASKS_API_APPROVAL_TOKEN": "scoped",
+                "TASKS_API_APPROVAL_TOKEN": "generic",
+            },
+            clear=True,
+        ):
+            self.assertEqual(create_code_task.resolve_token("rowan"), "scoped")
+
+    def test_explicit_agent_wins_over_the_runtime_agent_id(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "OPENCLAW_AGENT_ID": "quinn",
+                "ROWAN_TASKS_API_APPROVAL_TOKEN": "scoped",
+                "QUINN_TASKS_API_APPROVAL_TOKEN": "quinn-token",
+            },
+            clear=True,
+        ):
+            self.assertEqual(create_code_task.resolve_agent("rowan"), "rowan")
+
+
 class CreateCodeTaskTests(unittest.TestCase):
     def _run(self, transport, **kwargs):
         transport.marker_text = "[tech-design-not-required] docs-only change"
+        kwargs.setdefault("agent", None)
         return create_code_task.create_code_task(
             title="t",
             description="d",
@@ -145,6 +189,15 @@ class CreateCodeTaskTests(unittest.TestCase):
             self._run(transport)
         self.assertIn("dead on arrival", str(ctx.exception))
 
+    def test_a_mis_attributed_marker_comment_fails_the_run(self):
+        # The API attributed the comment to another agent: the write is
+        # permanent and cannot be undone, so the run must fail loudly.
+        transport = StubTransport()
+        transport.author = "Quinn"
+        with self.assertRaises(RuntimeError) as ctx:
+            self._run(transport, agent="rowan")
+        self.assertIn("attributed to", str(ctx.exception))
+
     def test_main_refuses_to_write_anything_without_a_marker(self):
         transport = StubTransport()
         with mock.patch.object(create_code_task, "request", transport):
@@ -159,6 +212,23 @@ class CreateCodeTaskTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(transport.calls, [])
 
+    def test_main_refuses_to_write_anything_without_an_agent(self):
+        transport = StubTransport()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(create_code_task, "request", transport):
+                with self.assertRaises(SystemExit):
+                    create_code_task.main(
+                        [
+                            "--title",
+                            "t",
+                            "--description",
+                            "d",
+                            "--tech-design-not-required",
+                            "docs-only change",
+                        ]
+                    )
+        self.assertEqual(transport.calls, [])
+
     def test_dry_run_writes_nothing(self):
         transport = StubTransport()
         with mock.patch.object(create_code_task, "request", transport):
@@ -170,6 +240,8 @@ class CreateCodeTaskTests(unittest.TestCase):
                     "d",
                     "--tech-design-not-required",
                     "docs-only change",
+                    "--agent",
+                    "rowan",
                     "--dry-run",
                 ]
             )
