@@ -567,7 +567,29 @@ def _blocking_reviewers(agent: str, pr: dict[str, Any], latest: dict[str, str]) 
         for item in pr.get("requested_reviewers") or []
     }
     if agent == "rowan":
-        return ["quinnstoffer"]
+        # Quinn is Rowan's blocking reviewer: WORKFLOW.md lets Rowan merge only
+        # after Quinn's blocking approval and green CI. A reviewer who AUTHORED
+        # the PR can never satisfy that gate -- GitHub refuses author
+        # self-reviews and drops the author from `requested_reviewers` -- so a
+        # Quinn-authored PR (published under quinnstoffer, implemented by
+        # Rowan) could never be classified as waiting on review and its task
+        # stayed ACTIONABLE forever with the reason "implementer delivery is
+        # posted but no verified current external blocker remains" (task
+        # 5be4d094 / workspace#104, where Stoff81 is the independent reviewer).
+        # When Quinn authored the PR, the blocking reviewer is the independent
+        # reviewer instead.
+        author = str((pr.get("user") or {}).get("login") or "").lower()
+        if author != "quinnstoffer":
+            return ["quinnstoffer"]
+        own_login = str(GITHUB_IDENTITIES[agent][0]).lower()
+        independent = sorted(
+            {
+                login
+                for login in (requested | set(latest))
+                if login and login != "quinnstoffer" and login != own_login
+            }
+        )
+        return independent
     if agent == "ivy":
         if "tom-approval" in title:
             return ["stoff81"]
@@ -998,9 +1020,10 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
     bucket that touches it -- without the guard, a None detail would defeat
     the cache entirely.
 
-    A lane that opted into the compact workflow projection hydrates from the
-    projection route instead of the detail route; the payload shape the
-    classifier sees is the same either way.
+    By default the queue hydrates from the compact workflow projection
+    instead of the raw detail route; the payload shape the classifier sees is
+    the same either way. A lane that genuinely needs the full comment thread
+    opts out with ``TASKS_QUEUE_PROJECTION=0`` (see ``_projection_enabled``).
     """
     key = (base.rstrip("/"), str(task_id))
     detail = _TASK_DETAIL_CACHE.get(key)
@@ -1016,11 +1039,29 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
 def _projection_enabled() -> bool:
     """Whether this lane hydrates through the compact workflow projection.
 
-    Default OFF. A lane opts in by setting ``TASKS_QUEUE_PROJECTION=1`` in
-    its own lane definition, so one lane can flip without touching another
-    (task f597a4a3, rollout step 3).
+    Default ON. The compact workflow projection is the queue's normal
+    hydration path; the raw detail route (which loads and returns the full
+    comment thread) is the exception and needs an explicit opt-out:
+
+    * unset -> projection (the default);
+    * ``TASKS_QUEUE_PROJECTION=0`` -> raw detail route (lane-level rollback);
+    * ``TASKS_QUEUE_PROJECTION=1`` -> projection (still accepted).
+
+    WHY DEFAULT ON (task 0e7a467f): the projection shipped behind an opt-in
+    flag (task f597a4a3, rollout step 3) and NO real fleet lane ever set
+    it -- only a disabled measurement cron did. For 14 days every heartbeat
+    therefore still paid the full comment-thread cost (70,352 detail calls /
+    2.16M rows on production) while the cheap path looked "available".
+    Shipping a cost-saving path behind a default-off flag does not reduce
+    traffic when real callers never set the flag. New rollout flags that
+    gate a cost-saving path default to the cheap path, and the opt-out is
+    the rollback.
+
+    An explicit opt-out is deliberately narrow: only a lane that genuinely
+    needs the full comment thread should set it, and it must say why in the
+    lane definition.
     """
-    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() == "1"
+    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() != "0"
 
 
 def _projected_task(base: str, task_id: str) -> dict[str, Any]:
@@ -1050,27 +1091,68 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
         return {}
 
 
+# The completeness facts of every filtered read this run made (task
+# 1d2143a2 AC3). The queue envelope carries them, so a reader can tell a
+# complete population from a partial one instead of reading a truncated
+# list as the whole board.
+_READ_COMPLETENESS: list[dict[str, Any]] = []
+
+
+def _record_read_completeness(read_name: str, read) -> None:
+    """Record one filtered read's census (rows read / distinct / pages / ...)."""
+    census = read.census()
+    census["read"] = read_name
+    _READ_COMPLETENESS.append(census)
+
+
+def _fail_bounded_read(census_detail: str) -> None:
+    """Fail the queue LOUDLY and SPECIFICALLY when a task read was PARTIAL.
+
+    The queue is the highest-blast-radius consumer of the task read -- it is
+    what every agent's heartbeat runs -- so a bounded read must not:
+
+    * crash with a raw traceback (the client's ``TaskReadBudgetExceeded``
+      is an exception, not a report);
+    * print a board that reads as a complete population; or
+    * exit 0 and let a caller consume a partial population as the whole
+      board.
+
+    The contract is non-zero exit PLUS the census. The census goes to stderr
+    so it is visible even when stdout was never written, and the envelope
+    (when there is one) carries the same facts in ``readCompleteness`` and
+    ``taskReadDegraded``. See Quinn's review of 2026-12-23T23:51:05Z.
+    """
+    sys.stderr.write(
+        "[tasks-api] ERROR: the task queue is INCOMPLETE - a filtered task "
+        "read was PARTIAL and was not read to exhaustion, so this queue is "
+        f"NOT a complete board: {census_detail}\n"
+    )
+    raise SystemExit(2)
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=50,
         status=list(ACTIVE_STATUSES),
         assignee=assignee,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("assignee", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> list[dict[str, Any]]:
     """Fetch active tasks whose current outstanding gate is owned by ``name``."""
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         workflow_gate_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("workflowGateOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _current_outstanding_gate_for_owner(
@@ -1138,13 +1220,14 @@ def fetch_attention_owner_tasks(name: str, base_url: str | None = None) -> list[
     merging into the heartbeat queue (task ``d8fbe750``).
     """
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         attention_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("attentionOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _build_attention_page_items(
@@ -1154,10 +1237,16 @@ def _build_attention_page_items(
 ) -> list[dict[str, Any]]:
     """Normalise attention-owner-fetched tasks into queue items.
 
-    A task already surfaced via the assignee bucket is skipped; the assignee
-    surface is always the primary signal. New entries carry ``kind:
-    ``attentionPage```, are always ``actionable``, and carry a reason that
-    identifies the page owner.
+    A task whose TOP attention owner is this lane's owner is always carried,
+    even when the same agent is also the assignee. The old rule dropped every
+    task already surfaced via the assignee bucket, which made an
+    ``assignee == X AND attentionOwners == [X]`` task invisible in X's
+    ``attentionPages`` - and therefore invisible as a top candidate for any
+    lane whose only route into work is the attention-page surface.
+
+    The task is NOT removed from the assignee bucket: it is carried in BOTH
+    surfaces. ``seen_ids`` is kept for callers that track what the assignee
+    bucket already holds, but it no longer suppresses a page item.
     """
     items: list[dict[str, Any]] = []
     for task in tasks:
@@ -1165,7 +1254,6 @@ def _build_attention_page_items(
         top_owner = top_attention_owner(task)
         if (
             not task_id
-            or task_id in seen_ids
             or not top_owner
             or top_owner.casefold() != attention_owner.strip().casefold()
         ):
@@ -1798,7 +1886,19 @@ def build_unified_queue(
                 "assignee": item.get("assignee"),
             }
         )
+    # A task that is BOTH the assignee's and this lane's attention page is
+    # carried once, as the attention page: the page is the more specific
+    # routing signal and it must be able to become the lane's top candidate.
+    # The task stays in the assignee bucket itself (and in actionableTaskCount)
+    # - only the unified queue de-duplicates it.
+    attention_page_ids = {
+        str(item.get("id") or "")
+        for item in (routed_task_items or [])
+        if item.get("kind") == "attentionPage" and item.get("id")
+    }
     for item in task_items:
+        if str(item.get("id") or "") in attention_page_ids:
+            continue
         items.append(
             {
                 "kind": "task",
@@ -1941,6 +2041,7 @@ def main() -> None:
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
     reset_task_detail_cache()
+    _READ_COMPLETENESS.clear()
     global _PR_HYDRATION_DEGRADE_REASON, _REPO_COVERAGE, _CREDENTIAL_RESOLUTION
     _PR_HYDRATION_DEGRADE_REASON = None
     _REPO_COVERAGE = {}
@@ -1978,7 +2079,17 @@ def main() -> None:
         credentials = _resolve_github_credentials(
             config_dir, token_env, expected_login=expected_login
         )
-    tasks = fetch_agent_tasks(args.assignee)
+    try:
+        # One batch for the whole projection pass (task d141bdf5): each
+        # hydrated task refreshes one projection-cache entry, and unbatched
+        # each refresh re-serialises the WHOLE per-agent cache file. Batched,
+        # the pass writes that file once instead of once per task.
+        with tasks_api_client.cache_write_batch():
+            tasks = fetch_agent_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        # A strict read raises rather than returning a partial population.
+        # That must become a loud, specific queue failure - not a traceback.
+        _fail_bounded_read(str(exc))
     # The PROJECTION pass is complete at this point: every task's compact
     # workflow projection has been hydrated and every omission recorded. The
     # ledger's completion event attests that pass, so it is written HERE --
@@ -2013,8 +2124,11 @@ def main() -> None:
         )
     )
     attention_owner = args.attention_owner or args.assignee
-    attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
-    workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    try:
+        attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
+        workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        _fail_bounded_read(str(exc))
     queue = build_work_queue(
         tasks,
         args.assignee,
@@ -2033,6 +2147,23 @@ def main() -> None:
     # PRs" — see infra/runbooks/agent-github-identity-profile-unprovisioned.md.
     if _PR_HYDRATION_DEGRADE_REASON is not None:
         queue["prHydrationDegraded"] = _PR_HYDRATION_DEGRADE_REASON
+    # Every filtered read this run made, with its completeness facts (task
+    # 1d2143a2 AC3). A reader that gets a population without this cannot
+    # tell a complete read from a bounded one.
+    queue["readCompleteness"] = list(_READ_COMPLETENESS)
+    bounded_reads = [row for row in _READ_COMPLETENESS if row.get("bounded")]
+    if bounded_reads:
+        # A bounded read is PARTIAL. It is never dressed as complete: the
+        # envelope says so, and stderr says so too.
+        queue["taskReadDegraded"] = {
+            "reason": "filtered-task-read-bounded",
+            "reads": bounded_reads,
+        }
+        _log(
+            "a filtered task read hit the client page budget; the reported "
+            "population is PARTIAL",
+            verbose_only=False,
+        )
     queue["taskProjectionOmissionCount"] = len(_TASK_PROJECTION_OMITTED_IDS)
     if _TASK_PROJECTION_OMITTED_IDS:
         queue["taskProjectionDegraded"] = {
@@ -2087,6 +2218,12 @@ def main() -> None:
         )
         if args.verbose:
             print(f"_gh_api call count: {_GH_API_CALL_COUNT}")
+    if bounded_reads:
+        # The envelope says the population is PARTIAL and carries the census,
+        # but a caller that only checks the exit code would still have
+        # consumed a partial board. Fail loudly and specifically: non-zero
+        # exit plus the census (Quinn's review, 2026-12-23T23:51:05Z).
+        _fail_bounded_read(json.dumps(bounded_reads, indent=2))
 
 
 if __name__ == "__main__":

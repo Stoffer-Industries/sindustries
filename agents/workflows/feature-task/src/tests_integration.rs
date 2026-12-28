@@ -2074,3 +2074,317 @@ fn capacity_gate_reported_number_matches_an_independent_derivation() {
         "the reported number must equal the independent derivation, and the failure string stays byte-identical"
     );
 }
+
+// ---- delivered-task contract (task e3a3f373, AC2 + AC5) ----
+//
+// The deadlock this task fixes: a code task in `ready` whose implementation
+// has already landed (a delivery marker naming a merged PR) was blocked by
+// the implementer-doing-capacity gate. `code_task_verify_delivery` is gated
+// on the previous stage's `criteriaMet`, so a false there stranded the task
+// behind a gate that guards a transition it no longer needs.
+//
+// The contract has two halves and both are checked here:
+//   1. `code_task_ready_checks` must not block a delivered task, and must
+//      emit `criteriaMet: true` under the exact JSON key the lobster's
+//      `run_if_criteria_met.py` adapter reads.
+//   2. That adapter must therefore run the next stage
+//      (`code_task_verify_delivery`).
+//
+// The candidate set is the PRODUCTION RECORDING in
+// `fixtures/capacity_gate/doing-candidate-set.json`, so the test exercises
+// the same rule the gate uses on real rows.
+
+/// The deadlock's task shape: a code task sitting in `ready` whose
+/// implementation already landed — the delivery marker names a merged PR.
+fn delivered_task_in_ready(assignee: &str) -> Task {
+    Task {
+        id: "0d017d05-31ba-4409-b7a7-d1b09633ec9d".to_string(),
+        title: "Capacity gate over-counts an implementer's doing tasks".to_string(),
+        status: "ready".to_string(),
+        assignee: Some(assignee.to_string()),
+        task_type: Some("code".to_string()),
+        comments: vec![TaskComment {
+            author: Some("Rowan".to_string()),
+            text: Some(
+                "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303"
+                    .to_string(),
+            ),
+            created_at: Some("2026-12-23T01:04:29Z".to_string()),
+            ..TaskComment::default()
+        }],
+        ..Task::default()
+    }
+}
+
+/// `StageArgs` that point at an unreachable base URL on purpose: the
+/// delivered path must not make a single API call, and a test that proves it
+/// must not be able to pass by accident on a live server.
+fn hermetic_stage_args() -> StageArgs {
+    StageArgs {
+        base_url: "http://127.0.0.1:1".to_string(),
+        dry_run: true,
+        repo: Path::new(".").to_path_buf(),
+        workspace_root: None,
+    }
+}
+
+/// The recorded candidate set with every delivery-marker PR URL stripped, so
+/// both recorded `doing` candidates read as UNDELIVERED and the implementer
+/// sits exactly at the capacity limit. That is the state in which the gate
+/// genuinely refuses — without it, "not blocked" would prove nothing.
+fn recorded_candidate_set_at_the_limit() -> (String, Vec<Task>, Vec<Task>) {
+    let fixture = capacity_gate_fixture();
+    let list_rows = capacity_gate_rows(&fixture, "listRows");
+    let mut detail_rows = capacity_gate_rows(&fixture, "detailRows");
+    let implementers = capacity_gate_claim(&fixture, "implementers");
+
+    let implementer = implementers
+        .iter()
+        .find(|implementer| {
+            let candidates: Vec<&Task> = list_rows
+                .iter()
+                .filter(|row| row.assignee.as_deref() == Some(implementer.as_str()))
+                .collect();
+            !candidates.is_empty()
+                && candidates.iter().all(|row| row.status == "doing")
+        })
+        .expect("the recording has an implementer with doing candidates")
+        .clone();
+
+    for row in &mut detail_rows {
+        for comment in &mut row.comments {
+            let Some(text) = comment.text.as_mut() else {
+                continue;
+            };
+            if !text.lines().any(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]")
+            }) {
+                continue;
+            }
+            *text = text
+                .lines()
+                .map(|line| {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("[implementer-prs]") || trimmed.starts_with("[rowan-prs]") {
+                        format!("{} ", trimmed.split_whitespace().next().unwrap_or_default())
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
+
+    (implementer, list_rows, detail_rows)
+}
+
+#[test]
+fn delivered_task_contract_test() {
+    // AC5: a task in `ready` with a delivery marker for a merged PR is not
+    // blocked by the capacity gate.
+    let (implementer, list_rows, detail_rows) = recorded_candidate_set_at_the_limit();
+    let (counted, _) = capacity_gate_resolve(&implementer, &list_rows, &detail_rows);
+    let failures = lobster_state::implementer_doing_capacity_failures(
+        &counted,
+        "current-task",
+        &implementer,
+    );
+    assert!(
+        !failures.is_empty(),
+        "the recorded candidate set must put the implementer at the capacity limit, \
+         otherwise 'not blocked' would prove nothing: {failures:?}"
+    );
+
+    // The delivered task is the one the gate must not refuse.
+    let task = delivered_task_in_ready(&implementer);
+    assert!(
+        !crate::spec_check_ready::capacity_gate_applies(&task),
+        "a task whose implementation already landed is not starting new work, so the \
+         start-work gate does not apply to it"
+    );
+
+    // Drive the real stage body. It must not make an API call, so the
+    // unreachable base URL is safe. The recorded candidate set is handed to
+    // the stage through the seam, so the capacity gate is genuinely
+    // EVALUATED here: with the pre-fix gate this task would be refused,
+    // because the implementer is at the capacity limit in the recorded
+    // candidate set.
+    let envelope = Envelope {
+        task,
+        ..Envelope::default()
+    };
+    let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
+        hermetic_stage_args(),
+        envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
+    )
+    .expect("the ready-checks stage must not fail on a delivered task");
+
+    assert!(
+        env.failures.is_empty(),
+        "a delivered task must not be blocked by the capacity gate: {:?}",
+        env.failures
+    );
+    assert!(
+        env.criteria_met,
+        "the stage must report the gate as met so the pipeline can continue"
+    );
+
+    // The gate the lobster reads is the camelCase JSON key.
+    let json = serde_json::to_value(&env).expect("the envelope must serialise");
+    assert_eq!(
+        json.get("criteriaMet"),
+        Some(&Value::Bool(true)),
+        "the envelope must carry `criteriaMet: true` under the key the stage-gating adapter reads: {json}"
+    );
+}
+
+#[test]
+fn capacity_gate_seam_refuses_an_undelivered_task_at_the_limit() {
+    // The control for the two tests above. The SAME recorded candidate set,
+    // driven through the SAME seam, must refuse a task that has NOT
+    // delivered. If this test ever passes, the seam is a no-op and the
+    // delivered-task tests are vacuous again — the exact failure mode the
+    // seam exists to remove.
+    let (implementer, list_rows, detail_rows) = recorded_candidate_set_at_the_limit();
+
+    let mut task = delivered_task_in_ready(&implementer);
+    // Strip the delivery marker: this task has NOT delivered, so the
+    // start-work gate applies to it.
+    task.comments.clear();
+
+    let envelope = Envelope {
+        task,
+        ..Envelope::default()
+    };
+    let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
+        hermetic_stage_args(),
+        envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
+    )
+    .expect("the ready-checks stage must not fail on an undelivered task");
+
+    assert!(
+        !env.failures.is_empty(),
+        "the recorded candidate set puts the implementer at the capacity limit, so an \
+         undelivered task must be refused by the gate"
+    );
+    assert!(
+        env.failures
+            .iter()
+            .any(|failure| failure.contains("active task(s) in `doing`")),
+        "the refusal must name the capacity limit, not something else: {:?}",
+        env.failures
+    );
+    assert!(
+        !env.criteria_met,
+        "a refused task must not report its criteria as met: {:?}",
+        env.failures
+    );
+}
+
+#[test]
+fn delivered_task_reaches_verify_delivery_stage() {
+    // AC2: the stage gating must not strand a delivered task behind a
+    // start-work gate — the pipeline can reach `code-task-verify-delivery`.
+    let (implementer, list_rows, detail_rows) = recorded_candidate_set_at_the_limit();
+    let envelope = Envelope {
+        task: delivered_task_in_ready(&implementer),
+        ..Envelope::default()
+    };
+    let env = crate::spec_check_ready::code_task_ready_checks_with_envelope(
+        hermetic_stage_args(),
+        envelope,
+        crate::spec_check_ready::CapacityGateCandidates::Recorded {
+            tasks: list_rows,
+            detail: detail_rows,
+        },
+    )
+    .expect("the ready-checks stage must not fail on a delivered task");
+    let envelope_json = serde_json::to_string(&env).expect("the envelope must serialise");
+
+    // The adapter the lobster runs between `code_task_ready_checks` and
+    // `code_task_verify_delivery`. It runs the next stage only when the
+    // previous envelope says `criteriaMet`.
+    let output = run_stage_gate(&envelope_json);
+    assert!(
+        output.contains("VERIFY_DELIVERY_STAGE_RAN"),
+        "the verify-delivery stage must run for a delivered task: {output}"
+    );
+
+    // The guard is real, not vacuous: a stage that did NOT meet its criteria
+    // must not run the next one.
+    let blocked = json!({"criteriaMet": false, "failures": ["still blocked"]}).to_string();
+    let output = run_stage_gate(&blocked);
+    assert!(
+        !output.contains("VERIFY_DELIVERY_STAGE_RAN"),
+        "a stage that did not meet its criteria must not run the next stage: {output}"
+    );
+
+    // The lobster really does gate `code_task_verify_delivery` on that adapter.
+    let yaml = fs::read_to_string("code-task.lobster.yaml")
+        .or_else(|_| fs::read_to_string("agents/workflows/feature-task/code-task.lobster.yaml"))
+        .expect("the code-task lobster definition must be readable");
+    let step = yaml
+        .split("- id: ")
+        .find(|block| block.starts_with("code_task_verify_delivery"))
+        .expect("the code-task pipeline declares a `code_task_verify_delivery` step");
+    assert!(
+        step.contains("run_if_criteria_met.py"),
+        "the verify-delivery step must be gated on the previous stage's criteriaMet: {step}"
+    );
+}
+
+/// Path to the stage-gating adapter, resolved from either the crate directory
+/// (where `cargo test` runs) or the repository root.
+fn stage_gate_adapter() -> std::path::PathBuf {
+    for candidate in [
+        Path::new("../run_if_criteria_met.py"),
+        Path::new("agents/workflows/run_if_criteria_met.py"),
+    ] {
+        if candidate.exists() {
+            return candidate.to_path_buf();
+        }
+    }
+    panic!("the stage-gating adapter must sit next to the crate or at agents/workflows/run_if_criteria_met.py");
+}
+
+/// Pipe an envelope through the real stage-gating adapter and report whether
+/// the next stage ran.
+fn run_stage_gate(envelope: &str) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("python3")
+        .arg(stage_gate_adapter())
+        .arg("--")
+        .arg("sh")
+        .arg("-c")
+        .arg("echo VERIFY_DELIVERY_STAGE_RAN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 must be available to drive the stage-gating adapter");
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin
+            .write_all(envelope.as_bytes())
+            .expect("the envelope must reach the adapter");
+    }
+    let output = child.wait_with_output().expect("the adapter must finish");
+    assert!(
+        output.status.success(),
+        "the stage-gating adapter must exit zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).to_string()
+}

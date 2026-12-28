@@ -64,7 +64,7 @@ use serde_json::{json, Value};
 use crate::task_approvals;
 use crate::{
     api_client, brain_spec_lifecycle, brain_spec_reconcile, lobster_state, product_spec_parsing,
-    ActiveWorkflowHandoff, Envelope, StageArgs, Task,
+    ActiveWorkflowHandoff, Envelope, LobsterState, StageArgs, Task,
 };
 
 /// `open -> ready` stage handler for feature tasks.
@@ -220,7 +220,7 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         failures.push("Missing task comment `[tech-design] <url>`.".to_string());
     }
     if !product_spec_parsing::tech_design_approved_structured(&env.task) {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
     let implementer = lobster_state::task_implementer(&env.task);
     if implementer.is_none() {
@@ -247,17 +247,14 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
             implementer,
         ));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "doing",
         "ready_checks",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[feature-task-progress-checklist]",
         "Feature task workflow moved task to `doing`.",
     )
@@ -332,22 +329,78 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
                 .to_string(),
         );
     } else if has_tech_design && !has_tech_design_approved && !has_waiver {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "ready",
         "code_task_tech_design_check",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[code-task-tech-design-checklist]",
         "Code task workflow moved task to `ready`.",
     )
+}
+
+/// Whether the implementer-doing-capacity gate applies to the current task.
+///
+/// The gate governs STARTING implementation work (task `e3a3f373` D1): it
+/// exists to stop an implementer from opening a third concurrent
+/// implementation. A task whose implementation work has already landed — a
+/// delivery-marker line naming a PR — is not starting new work, so the
+/// gate's question does not apply to it.
+///
+/// "Delivered" is decided by the crate's EXISTING marker rule
+/// ([`lobster_state::is_delivered`]): one source of truth, no new GitHub
+/// dependency in the gate. Merged-ness stays with `code-task-verify-delivery`,
+/// the stage that already owns it — if the marker names an unmerged PR,
+/// verify-delivery blocks the task with an accurate fingerprint instead of
+/// the wrong capacity string (task `e3a3f373` D3).
+pub(crate) fn capacity_gate_applies(task: &Task) -> bool {
+    !lobster_state::is_delivered(task)
+}
+
+/// Where the implementer-doing-capacity gate reads its candidate set.
+///
+/// Production reads it from the Tasks API. [`CapacityGateCandidates::Recorded`]
+/// is the test seam (task `e3a3f373` AC5): it hands the stage a recorded
+/// candidate set — the list rows AND the per-candidate detail rows — so the
+/// gate is genuinely evaluated inside the contract test.
+///
+/// The seam exists because the previous contract test could not fail for the
+/// reason it existed to check: with an unreachable base URL the list read
+/// errored, the gate block never ran, and `criteria_met` was true whatever
+/// the fix did. Driving the stage with a recorded candidate set at the
+/// capacity limit makes the test able to fail against the pre-fix gate.
+// The `Recorded` variant is constructed only by the test target; the
+// production binary never builds it, so `dead_code` would fire on it there.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum CapacityGateCandidates {
+    /// Read the candidate set from the live Tasks API (production path).
+    Live,
+    /// A recorded candidate set (test seam).
+    Recorded {
+        /// The list rows the capacity gate would have read.
+        tasks: Vec<Task>,
+        /// The detail rows the per-candidate delivery read would have fetched.
+        detail: Vec<Task>,
+    },
+}
+
+/// Retire a stale `failureFingerprint` from a [`LobsterState`].
+///
+/// Returns `true` when a fingerprint was present and has been cleared.
+///
+/// `transition_or_block` clears the fingerprint only when it actually
+/// transitions, so the "no transition needed" path used to leave a stale
+/// blocker standing: the latest `[lobster-state]` comment kept advertising a
+/// failure the stage had already decided does not apply, and the Tasks API's
+/// `delivery_evidence_blocks_qa` read that fingerprint and suppressed the
+/// `qa_agent` row (task `e3a3f373` AC3).
+pub(crate) fn retire_stale_fingerprint(state: &mut LobsterState) -> bool {
+    state.failure_fingerprint.take().is_some()
 }
 
 /// `ready -> doing` stage handler for `taskType: code` tasks.
@@ -357,10 +410,35 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
 ///   2. Pin `LobsterState.workflow` to `code-task-workflow`.
 ///   3. Manual-block guard.
 ///   4. Implementer-required gate.
-///   5. Implementer-doing-capacity gate.
+///   5. Implementer-doing-capacity gate — skipped when the current task's
+///      implementation has already been delivered (task `e3a3f373` D1).
 ///   6. Transition to `doing` when satisfied.
 pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
-    let mut env = api_client::read_envelope()?;
+    let env = api_client::read_envelope()?;
+    code_task_ready_checks_with_envelope(args, env, CapacityGateCandidates::Live)
+}
+
+/// The `code_task_ready_checks` body, with the envelope supplied by the
+/// caller instead of read from stdin.
+///
+/// The CLI wrapper (`code_task_ready_checks`) reads the previous stage's
+/// envelope from stdin; this seam lets the contract test drive the very same
+/// body with a hand-built envelope, so the stage can be exercised end to end
+/// without a live Tasks API (task `e3a3f373` AC5). The behaviour of the
+/// stage is identical either way — the seam only moves where the envelope
+/// comes from.
+///
+/// `candidates` is the second seam: it says where the capacity gate reads
+/// its candidate set. [`CapacityGateCandidates::Live`] is the production
+/// path; the recorded variant lets the contract test drive the gate with a
+/// candidate set that is genuinely at the capacity limit, so the test can
+/// fail against the pre-fix gate instead of passing because the gate never
+/// ran.
+pub(crate) fn code_task_ready_checks_with_envelope(
+    args: StageArgs,
+    mut env: Envelope,
+    candidates: CapacityGateCandidates,
+) -> Result<Envelope> {
     reconcile_workflow_attention(&args, &mut env)?;
     env.lobster_state.workflow = lobster_state::workflow_for_task(&env.task);
     let manual_failures = brain_spec_lifecycle::manual_block_failures(&env.task);
@@ -377,6 +455,33 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         env.already_past = true;
         env.criteria_met = true;
         env.action_taken = "already_past_ready".to_string();
+        // M2 (AC3, task `e3a3f373`): the "no transition needed" path must
+        // still retire a stale failure fingerprint. `transition_or_block`
+        // clears it only when it actually transitions, so a task that is
+        // already past `ready` keeps advertising a blocker the stage has
+        // just decided does not apply — and the Tasks API's
+        // `delivery_evidence_blocks_qa` reads that fingerprint off the
+        // latest `[lobster-state]` comment and suppresses the `qa_agent`
+        // row. Write only when a fingerprint is actually being retired, so
+        // the steady state stays silent.
+        if retire_stale_fingerprint(&mut env.lobster_state) && !args.dry_run {
+            if let Err(err) = lobster_state::write_state(
+                &args.base_url,
+                &env.task.id,
+                &env.lobster_state,
+                Some(
+                    "Retired a stale failure fingerprint: this stage concluded that no transition was needed.",
+                ),
+            ) {
+                if let Some(message) = api_client::spec_checksum_mismatch_message(&err) {
+                    env.criteria_met = false;
+                    env.action_taken = "code_task_ready_checks_blocked_spec_drift".to_string();
+                    env.failures = vec![message];
+                    return Ok(env);
+                }
+                return Err(err);
+            }
+        }
         return Ok(env);
     }
     let mut failures = Vec::new();
@@ -387,25 +492,58 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         failures
             .push("Task must have an assignee/implementer before moving to `doing`.".to_string());
     }
-    if let (Some(implementer), Ok(tasks)) = (
-        implementer.as_deref(),
-        lobster_state::list_all_active_tasks(&args.base_url),
-    ) {
-        let current_id = &env.task.id;
-        let (counted, warnings) = lobster_state::resolve_delivery_state(
-            |task_id| api_client::api_get_task(&args.base_url, task_id),
-            &tasks,
-            implementer,
-            current_id,
-        );
-        for warning in warnings {
-            eprintln!("warning: {warning}");
+    // M1 (AC1 + AC2, task `e3a3f373`): the capacity gate is a START-work
+    // gate. A task whose implementation work has already landed — a
+    // delivery marker naming a PR — is not starting new implementation
+    // work, so the gate's question does not apply to it. Evaluating it
+    // anyway strands the task behind a gate that guards a transition it no
+    // longer needs: `code-task-verify-delivery` is gated on this stage's
+    // `criteriaMet`, so a delivered task can never be verified or closed
+    // while the gate fails. The counted set for OTHER tasks is untouched.
+    if capacity_gate_applies(&env.task) {
+        if let Some(implementer) = implementer.as_deref() {
+            let current_id = &env.task.id;
+            let (counted, warnings) = match &candidates {
+                CapacityGateCandidates::Live => {
+                    // A failing list read leaves the gate silent, exactly as
+                    // before the seam was introduced: the gate fails open on
+                    // a transport error. The seam must not change that.
+                    match lobster_state::list_all_active_tasks(&args.base_url) {
+                        Ok(tasks) => lobster_state::resolve_delivery_state(
+                            |task_id| api_client::api_get_task(&args.base_url, task_id),
+                            &tasks,
+                            implementer,
+                            current_id,
+                        ),
+                        Err(_) => (Vec::new(), Vec::new()),
+                    }
+                }
+                CapacityGateCandidates::Recorded { tasks, detail } => {
+                    lobster_state::resolve_delivery_state(
+                        |task_id| {
+                            detail
+                                .iter()
+                                .find(|row| row.id == task_id)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("no recorded detail row for {task_id}")
+                                })
+                        },
+                        tasks,
+                        implementer,
+                        current_id,
+                    )
+                }
+            };
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+            failures.extend(lobster_state::implementer_doing_capacity_failures(
+                &counted,
+                current_id,
+                implementer,
+            ));
         }
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
-            &counted,
-            current_id,
-            implementer,
-        ));
     }
     transition_or_block(
         &args,
@@ -1068,6 +1206,43 @@ pub(crate) fn workflow_handoff(role_id: &str, gate: &str, reason: &str) -> Activ
     }
 }
 
+/// The `tech_design` gate failure text for a task whose structured approval
+/// row is not `approved`.
+///
+/// A revoked approval is a design the reviewer CANNOT grant: the implementer
+/// owes a FRESH design. The gate must therefore not collapse `revoked` into
+/// "missing or not approved" — that text reads as "Quinn has an approval to
+/// give" and points the next actor at a review that cannot happen
+/// (task `14d96fa1`).
+pub(crate) fn tech_design_gate_failure(task: &Task) -> String {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        let owner = lobster_state::task_implementer(task)
+            .unwrap_or_else(|| "the delivery owner".to_string());
+        return format!(
+            "Structured `tech_design` approval was revoked; a fresh tech design is owed by the delivery owner ({owner})."
+        );
+    }
+    "Structured `tech_design` approval is missing or not approved.".to_string()
+}
+
+/// The `tech_design_approver` handoff for the tech-design gate, or `None`
+/// when the design was revoked.
+///
+/// On a revoked design there is nothing for the reviewer to approve, so the
+/// gate must NOT hand the transition to the `tech_design_approver` role
+/// (Quinn). `None` also clears any previously persisted handoff through the
+/// existing `{"workflowHandoff": null}` patch path (task `14d96fa1`).
+pub(crate) fn tech_design_gate_handoff(task: &Task) -> Option<ActiveWorkflowHandoff> {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        return None;
+    }
+    Some(workflow_handoff(
+        "tech_design_approver",
+        "tech_design",
+        "Tech design approval is required",
+    ))
+}
+
 /// `comment_tag` is the bracket tag written on the progress-checklist
 /// comment when failures are present (e.g. `[feature-task-progress-checklist]`
 /// or `[code-task-progress-checklist]`). `move_message` is the human prose
@@ -1198,6 +1373,57 @@ mod tests {
             status: status.to_string(),
             ..Default::default()
         }
+    }
+
+    // ---- capacity gate on an already-delivered task (task e3a3f373) ----
+
+    fn task_with_delivery_marker() -> Task {
+        Task {
+            comments: vec![crate::TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303"
+                        .to_string(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delivered_task_is_not_blocked_by_capacity_gate() {
+        // AC1: the capacity gate is a start-work gate. A task whose
+        // implementation already landed is not starting new work, so the
+        // gate must not apply to it.
+        assert!(!capacity_gate_applies(&task_with_delivery_marker()));
+        // An undelivered task keeps the gate.
+        assert!(capacity_gate_applies(&Task::default()));
+        // A marker with no PR URL is an intent, not a delivery.
+        let marker_only = Task {
+            comments: vec![crate::TaskComment {
+                text: Some("[implementer-prs] implementation started".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(capacity_gate_applies(&marker_only));
+    }
+
+    #[test]
+    fn stale_fingerprint_is_retired_when_no_transition_is_needed() {
+        // AC3: the no-transition path must clear the fingerprint so the
+        // latest `[lobster-state]` no longer suppresses the `qa_agent` row.
+        let mut state = LobsterState {
+            failure_fingerprint: Some(
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string(),
+            ),
+            ..LobsterState::default()
+        };
+        assert!(retire_stale_fingerprint(&mut state));
+        assert!(state.failure_fingerprint.is_none());
+        // Nothing to retire -> no state write is due (the steady state stays
+        // silent).
+        assert!(!retire_stale_fingerprint(&mut state));
     }
 
     #[test]
@@ -1450,6 +1676,50 @@ mod tests {
         assert_eq!(
             workflow_attention_reason(&pending, "Quinn"),
             "Tech design approval is required before delivery can proceed."
+        );
+    }
+
+    // --- AC1-AC2: the tech-design gate must not blame the reviewer for a
+    // revoked design (task 14d96fa1) ---
+
+    #[test]
+    fn revoked_tech_design_gate_failure_names_the_delivery_owner() {
+        // AC1: the failure text distinguishes `revoked` from missing/pending
+        // and names the implementer (a fresh design is owed), not the
+        // reviewer.
+        let task = revoked_tech_design_task();
+        let failure = tech_design_gate_failure(&task);
+        assert!(failure.contains("revoked"), "{failure}");
+        assert!(failure.contains("fresh tech design"), "{failure}");
+        assert!(failure.contains("Rowan"), "{failure}");
+        assert!(!failure.contains("missing or not approved"), "{failure}");
+    }
+
+    #[test]
+    fn revoked_tech_design_gate_handoff_is_none_while_pending_keeps_quinn() {
+        // AC1: a revoked design hands the gate to NOBODY — the reviewer has
+        // no approval left to give.
+        let revoked = revoked_tech_design_task();
+        assert!(tech_design_gate_handoff(&revoked).is_none());
+
+        // Negative control: the pending gate keeps today's text and today's
+        // `tech_design_approver` handoff.
+        let mut pending = routing_task("ready", &[]);
+        pending.approvals = vec![approval_row("tech_design", "pending")];
+        let handoff = tech_design_gate_handoff(&pending).expect("pending keeps the handoff");
+        assert_eq!(handoff.role_id, "tech_design_approver");
+        assert_eq!(handoff.gate.as_deref(), Some("tech_design"));
+        assert_eq!(
+            tech_design_gate_failure(&pending),
+            "Structured `tech_design` approval is missing or not approved."
+        );
+
+        // A task with no approval row at all is unchanged too.
+        let missing = routing_task("ready", &[]);
+        assert!(tech_design_gate_handoff(&missing).is_some());
+        assert_eq!(
+            tech_design_gate_failure(&missing),
+            "Structured `tech_design` approval is missing or not approved."
         );
     }
 

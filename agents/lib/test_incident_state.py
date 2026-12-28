@@ -570,6 +570,96 @@ class NeedsTomTests(unittest.TestCase):
         self.assertEqual([entry["_slug"] for entry in out], ["fresh"])
 
 
+class StalePartitionTests(unittest.TestCase):
+    """The 72 h window must not drop an entry in silence.
+
+    The window itself is sound policy — a stale observation is not current
+    work. The drop used to be *silent*: nothing downstream could see the
+    dropped set, so a needs-Tom finding could age out of the queue with
+    nothing published about it. The stale set is retained and marked instead.
+    """
+
+    NOW = datetime(2026, 10, 21, 4, 50, tzinfo=timezone.utc)
+
+    def _record(self, slug: str, **overrides) -> dict:
+        base = {
+            "_slug": slug,
+            "owner": "quinn",
+            "status": "watching",
+            "severity": "medium",
+            "needsTom": False,
+            "lastCheckedAt": self.NOW.isoformat(),
+        }
+        base.update(overrides)
+        return base
+
+    def test_partition_splits_fresh_from_stale(self):
+        partition = ist.partition_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in partition["fresh"]], ["fresh"])
+        self.assertEqual([e["_slug"] for e in partition["stale"]], ["stale"])
+
+    def test_buckets_are_disjoint_and_exhaustive(self):
+        partition = ist.partition_incidents([
+            self._record("fresh"),
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("resolved-stale", status="resolved", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("archived", status="archived"),
+            self._record("task", scope="task"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in partition["fresh"]], ["fresh"])
+        self.assertEqual([e["_slug"] for e in partition["stale"]], ["stale"])
+        # A resolved entry is not resurrected by ageing, and a task-scoped
+        # record never enters the operator queue.
+        self.assertEqual(len(partition["fresh"]) + len(partition["stale"]), 2)
+
+    def test_stale_marker_and_stale_since(self):
+        partition = ist.partition_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        stale_out = partition["stale"][0]
+        fresh_out = partition["fresh"][0]
+        self.assertIs(stale_out["stale"], True)
+        # staleSince is the instant the record crossed the window, not the
+        # observation time and not "now" — it is stable across renders.
+        self.assertEqual(stale_out["staleSince"], "2026-10-20T04:49:00+00:00")
+        self.assertIs(fresh_out["stale"], False)
+        self.assertIsNone(fresh_out["staleSince"])
+
+    def test_reportable_incidents_still_excludes_stale(self):
+        # The change is additive, not a behaviour flip: every existing
+        # caller's numbers must not move.
+        out = ist.reportable_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in out], ["fresh"])
+
+    def test_stale_incidents_returns_the_dropped_set(self):
+        out = ist.stale_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in out], ["stale"])
+        self.assertIs(out[0]["stale"], True)
+
+    def test_needs_tom_can_surface_an_aged_finding(self):
+        records = [self._record("aged", needsTom=True, severity="critical",
+                                 lastCheckedAt="2026-10-17T04:49:00Z")]
+        self.assertEqual(len(ist.needs_tom(records, now=self.NOW)), 0)
+        self.assertEqual(len(ist.needs_tom(records, now=self.NOW, include_stale=True)), 1)
+
+    def test_missing_timestamp_is_fresh(self):
+        record = self._record("legacy")
+        record.pop("lastCheckedAt")
+        partition = ist.partition_incidents([record], now=self.NOW)
+        self.assertEqual(len(partition["fresh"]), 1)
+        self.assertEqual(len(partition["stale"]), 0)
+
+
 class ValidateWithSchemaTests(unittest.TestCase):
     def test_validate_unified_state_passes(self):
         # May skip if jsonschema not installed.

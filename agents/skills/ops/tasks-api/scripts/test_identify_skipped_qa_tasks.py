@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import unittest
+from unittest import mock
 
 MODULE_PATH = pathlib.Path(__file__).with_name("identify_skipped_qa_tasks.py")
 SPEC = importlib.util.spec_from_file_location("identify_skipped_qa_tasks", MODULE_PATH)
@@ -141,6 +142,147 @@ class ClassifyTaskTest(unittest.TestCase):
             ),
             "an accepted task's approvals are still mutable",
         )
+
+
+class ProjectionHydrationTest(unittest.TestCase):
+    def identify_with(self, summaries, projections, required=None):
+        required = required or (lambda _task_type, _base_url, _cache: ["qa_agent"])
+        with (
+            mock.patch.object(
+                identify_skipped_qa_tasks, "list_audited_tasks", return_value=summaries
+            ),
+            mock.patch.object(
+                identify_skipped_qa_tasks,
+                "required_approvals_for",
+                side_effect=required,
+            ),
+            mock.patch.object(
+                identify_skipped_qa_tasks.tasks_api_client,
+                "get_workflow_projection",
+                side_effect=lambda task_id, **_: projections[task_id],
+            ) as projection_read,
+        ):
+            report = identify_skipped_qa_tasks.identify(
+                "https://tasks.example/api/v1"
+            )
+        return report, projection_read
+
+    def test_approved_projection_row_is_not_reported(self):
+        summary = task()
+        projection = {
+            "id": summary["id"],
+            "status": "acceptance",
+            "taskType": "code",
+            "approvals": [
+                {"type": "qa_agent", "state": "approved", "owner": "Ash"}
+            ],
+        }
+        report, projection_read = self.identify_with(
+            [summary], {summary["id"]: projection}
+        )
+
+        self.assertEqual(report["affected"], [])
+        self.assertEqual(report["preGateLive"], [])
+        projection_read.assert_called_once_with(
+            summary["id"], base_url="https://tasks.example/api/v1"
+        )
+
+    def test_pending_and_revoked_projection_rows_are_skipped_gate(self):
+        summaries = [
+            task(id="pending", title="Pending"),
+            task(id="revoked", title="Revoked"),
+        ]
+        projections = {
+            "pending": {
+                "id": "pending",
+                "status": "acceptance",
+                "taskType": "code",
+                "approvals": [
+                    {"type": "qa_agent", "state": "pending", "owner": "Ash"}
+                ],
+            },
+            "revoked": {
+                "id": "revoked",
+                "status": "acceptance",
+                "taskType": "code",
+                "approvals": [
+                    {
+                        "type": "qa_agent",
+                        "state": "approved",
+                        "revokedAt": "2026-12-08T00:00:00.000Z",
+                        "owner": "Ash",
+                    }
+                ],
+            },
+        }
+        report, _ = self.identify_with(summaries, projections)
+
+        self.assertEqual(
+            [(row["id"], row["kind"]) for row in report["affected"]],
+            [("pending", "skipped_gate"), ("revoked", "skipped_gate")],
+        )
+
+    def test_absent_projection_row_is_no_gate_row_and_keeps_summary_identity(self):
+        summary = task(title="Summary title", assignee="Rowan")
+        projection = {
+            "id": summary["id"],
+            "status": "acceptance",
+            "taskType": "code",
+            "approvals": [],
+        }
+        report, _ = self.identify_with([summary], {summary["id"]: projection})
+
+        self.assertEqual(len(report["preGateLive"]), 1)
+        finding = report["preGateLive"][0]
+        self.assertEqual(finding["kind"], "no_gate_row")
+        self.assertEqual(finding["title"], "Summary title")
+        self.assertEqual(finding["assignee"], "Rowan")
+
+    def test_only_qa_required_candidates_are_hydrated(self):
+        summaries = [
+            task(id="code", taskType="code"),
+            task(id="research", taskType="research"),
+        ]
+
+        def required(task_type, _base_url, _cache):
+            return ["qa_agent"] if task_type == "code" else []
+
+        report, projection_read = self.identify_with(
+            summaries,
+            {
+                "code": {
+                    "id": "code",
+                    "status": "acceptance",
+                    "taskType": "code",
+                    "approvals": [],
+                }
+            },
+            required=required,
+        )
+
+        self.assertEqual(len(report["preGateLive"]), 1)
+        projection_read.assert_called_once_with(
+            "code", base_url="https://tasks.example/api/v1"
+        )
+
+    def test_malformed_projection_fails_closed(self):
+        summary = task()
+        malformed = (
+            None,
+            [],
+            {"id": "wrong", "approvals": []},
+            {"id": summary["id"]},
+        )
+        for projection in malformed:
+            with self.subTest(projection=projection), mock.patch.object(
+                identify_skipped_qa_tasks.tasks_api_client,
+                "get_workflow_projection",
+                return_value=projection,
+            ):
+                with self.assertRaises(ValueError):
+                    identify_skipped_qa_tasks.hydrate_candidate(
+                        summary, "https://tasks.example/api/v1"
+                    )
 
 
 class RenderTextTest(unittest.TestCase):

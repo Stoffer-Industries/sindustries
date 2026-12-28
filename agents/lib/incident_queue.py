@@ -47,12 +47,22 @@ from typing import Any
 if __package__ in (None, ""):  # pragma: no cover - direct `python3 incident_queue.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
     from agents.lib.incident_state import (  # type: ignore[no-redef]
+        REPORTABLE_MAX_AGE_HOURS,
         needs_tom,
+        partition_incidents,
         read_registry,
         reportable_incidents,
+        select_needs_tom,
     )
 else:
-    from .incident_state import needs_tom, read_registry, reportable_incidents
+    from .incident_state import (
+        REPORTABLE_MAX_AGE_HOURS,
+        needs_tom,
+        partition_incidents,
+        read_registry,
+        reportable_incidents,
+        select_needs_tom,
+    )
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 SEVERITY_EMOJI = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}
@@ -142,11 +152,16 @@ def build_queue(
 ) -> dict[str, Any]:
     """Build the reportable queue split into actionable vs monitored findings.
 
-    ``actionable`` is ``needs_tom()`` over the reportable set (needsTom true OR
-    severity high/critical); everything else reportable is ``monitored``.
-    ``reportable_incidents()`` already drops resolved, false-positive, archived,
-    task-scoped, and stale (>72h since lastCheckedAt) records, so both counts
-    read straight from the registry instead of a hand-maintained tally.
+    ``actionable`` is the needs-Tom rule over the fresh set (``needsTom`` true
+    OR severity high/critical); everything else fresh is ``monitored``.
+    ``reportable`` stays "fresh only", so every existing count keeps its
+    current meaning.
+
+    The stale set — entries past the 72 h freshness window — is published
+    separately rather than folded in: ``counts.stale`` / ``counts.staleByOwner``
+    / ``counts.needsTomStale`` and the ``stale`` / ``staleNeedsTom`` lists.
+    They are not counted as reportable, but they are never invisible: a stale
+    finding that still needs Tom is rendered with its slug and severity.
 
     ``readFailures`` lists the state files that exist but could not be read or
     parsed, and ``verified`` is False whenever that list is non-empty. A file
@@ -172,23 +187,34 @@ def build_queue(
         registry = read_registry(Path(workspace) if workspace else None)
         failures = _merge_failures(registry.failures, read_failures)
         records = registry.records
-    records = reportable_incidents(records, now=now)
-    actionable = sorted(needs_tom(records, now=now), key=_sort_key)
+    partition = partition_incidents(records, now=now)
+    fresh = partition["fresh"]
+    stale = partition["stale"]
+    actionable = sorted(select_needs_tom(fresh), key=_sort_key)
     actionable_ids = {id(inc) for inc in actionable}
-    monitored = [inc for inc in records if id(inc) not in actionable_ids]
+    monitored = [inc for inc in fresh if id(inc) not in actionable_ids]
     owners: dict[str, int] = {}
-    for inc in records:
+    for inc in fresh:
         owner = inc.get("owner") or "unknown"
         owners[owner] = owners.get(owner, 0) + 1
+    stale_owners: dict[str, int] = {}
+    for inc in stale:
+        owner = inc.get("owner") or "unknown"
+        stale_owners[owner] = stale_owners.get(owner, 0) + 1
+    stale_needs_tom = sorted(select_needs_tom(stale), key=_sort_key)
     return {
         "generatedAt": (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
         "verified": not failures,
         "readFailures": failures,
         "counts": {
-            "reportable": len(records),
+            "reportable": len(fresh),
             "actionable": len(actionable),
             "monitored": len(monitored),
             "byOwner": dict(sorted(owners.items())),
+            # The set the 72 h freshness window used to drop in silence.
+            "stale": len(stale),
+            "staleByOwner": dict(sorted(stale_owners.items())),
+            "needsTomStale": len(stale_needs_tom),
         },
         "actionable": [
             {
@@ -213,6 +239,32 @@ def build_queue(
             }
             for inc in sorted(monitored, key=_sort_key)
         ],
+        "stale": [
+            {
+                "identity": _identity(inc),
+                "severity": inc.get("severity"),
+                "owner": inc.get("owner"),
+                "needsTom": bool(inc.get("needsTom")),
+                "lastCheckedAt": inc.get("lastCheckedAt"),
+                "staleSince": inc.get("staleSince"),
+                "summary": _describe(inc),
+            }
+            for inc in sorted(stale, key=_sort_key)
+        ],
+        "staleNeedsTom": [
+            {
+                "identity": _identity(inc),
+                "severity": inc.get("severity"),
+                "owner": inc.get("owner"),
+                "needsTom": bool(inc.get("needsTom")),
+                "escalatedAt": inc.get("escalatedAt"),
+                "firstSeen": inc.get("firstSeen"),
+                "lastCheckedAt": inc.get("lastCheckedAt"),
+                "staleSince": inc.get("staleSince"),
+                "summary": _describe(inc),
+            }
+            for inc in stale_needs_tom
+        ],
     }
 
 
@@ -231,15 +283,27 @@ def render_text(queue: dict[str, Any], *, verbose: bool = False) -> str:
     failures = queue.get("readFailures") or []
     unverified = bool(failures)
 
-    if not unverified and counts["reportable"] == 0:
+    if not unverified and counts["reportable"] == 0 and not counts.get("stale", 0):
         return "No active incident findings."
+
+    stale_count = counts.get("stale", 0)
+    needs_tom_stale = counts.get("needsTomStale", 0)
+    # A queue with nothing fresh can still hold a stale finding that needs
+    # Tom. "No active incident findings." would be a false zero there, so the
+    # early return is only safe when there is nothing stale either.
+    stale_suffix = ""
+    if stale_count:
+        stale_suffix = f", {stale_count} stale ({needs_tom_stale} need Tom)"
 
     if unverified:
         lines = [
-            f"Incident queue: {actionable} actionable, {monitored} monitored — UNVERIFIED."
+            f"Incident queue: {actionable} actionable, {monitored} monitored"
+            f"{stale_suffix} — UNVERIFIED."
         ]
     else:
-        lines = [f"Incident queue: {actionable} actionable, {monitored} monitored."]
+        lines = [
+            f"Incident queue: {actionable} actionable, {monitored} monitored{stale_suffix}."
+        ]
 
     tom_actionable = [entry for entry in queue["actionable"] if entry.get("needsTom")]
     agent_actionable = [entry for entry in queue["actionable"] if not entry.get("needsTom")]
@@ -254,6 +318,21 @@ def render_text(queue: dict[str, Any], *, verbose: bool = False) -> str:
             top = agent_actionable[0]
             emoji = SEVERITY_EMOJI.get(top.get("severity"), "🔵")
             lines.append(f"{emoji} Top agent unblock: {top['summary']}")
+    if stale_count:
+        lines.append(
+            f"⚠ {stale_count} stale incident(s) past the "
+            f"{REPORTABLE_MAX_AGE_HOURS}h freshness window."
+        )
+    if needs_tom_stale:
+        lines.append(
+            f"⚠ {needs_tom_stale} stale incident(s) still need Tom action "
+            f"(not checked in >{REPORTABLE_MAX_AGE_HOURS}h):"
+        )
+        for entry in queue.get("staleNeedsTom", []):
+            lines.append(
+                f"  - {entry['identity']} [{entry.get('severity')}] "
+                f"last checked {entry.get('lastCheckedAt')}"
+            )
     if verbose:
         for entry in queue["actionable"]:
             lines.append(

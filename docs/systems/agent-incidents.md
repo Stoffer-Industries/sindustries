@@ -37,7 +37,7 @@ Related systems: `docs/systems/agent-orchestration.md` (agent map), `docs/system
 
 1. When an agent detects an operational incident (failed cron, lobster/runtime failure, host problem, or pipeline execution fault), it upserts a stable slug-keyed entry in its `incidents` map. Task-level gate state is written to the Tasks API instead. Repeated operational observations increment `attempts` and refresh `lastCheckedAt` rather than creating a new dated key.
 2. Each entry carries enough context (`lastAction`, `details`, `linkedPr`, `linkedRunbook`) for Tom to triage without opening the agent's logs.
-3. On every heartbeat tick, Quinn runs `python3 -m agents.lib.incident_queue` (see `agents/lib/incident_queue.py`), which calls `agents.lib.incident_state.read_registry()` and then `reportable_incidents()`. The reportable queue contains only fresh system records: resolved, false-positive, archived, task-scoped, and stale entries are excluded. Quinn reports separate actionable and monitored counts and surfaces anything matching `needs_tom()` (entries where `needsTom` is True OR `severity` is `high`/`critical`). Counts come from the CLI, never from hand-tallying a state file: a hand-count over Quinn's file alone hid every Lox-owned incident, including a CRITICAL, for 12+ beats.
+3. On every heartbeat tick, Quinn runs `python3 -m agents.lib.incident_queue` (see `agents/lib/incident_queue.py`), which calls `agents.lib.incident_state.read_registry()` and then `partition_incidents()`. The reportable queue contains only fresh system records: resolved, false-positive, archived, and task-scoped entries are excluded, and stale entries (past the 72 h freshness window) are excluded from `reportable` but **published in their own bucket** — see [Stale entries](#stale-entries-the-72-h-window). Quinn reports separate actionable, monitored and stale counts and surfaces anything matching `needs_tom()` (entries where `needsTom` is True OR `severity` is `high`/`critical`), stale entries included. Counts come from the CLI, never from hand-tallying a state file: a hand-count over Quinn's file alone hid every Lox-owned incident, including a CRITICAL, for 12+ beats.
 4. Lox's daily-review script is the source of most Lox entries; Lox's heartbeat updates existing entries (increments `attempts`, refreshes `lastCheckedAt`, sets `nextRetryAt`, marks resolved) but does not create new entries outside of the daily review.
 5. Quinn's heartbeat updates existing Quinn entries in place and never mutates Lox entries (read-only on Lox's file).
 6. Quinn escalates to Tom via Telegram the first time a `needsTom` entry has `escalatedAt == null`, then sets `escalatedAt`. Quinn does not re-escalate already-escalated items unless they are updated.
@@ -75,6 +75,35 @@ The top-level object **must** have an `incidents` key (object). An optional `_me
 - Lox's pre-migration files lacked `firstSeen`, `attempts`, `needsTom`, `severity`. The parser applies `_normalize_lox_entry`. If a Lox entry has `dailyReviewDate` but no `firstSeen`, `firstSeen` is derived from the daily review date at midnight UTC.
 - These normalizers exist so agents can roll forward without breaking each other; they are not an excuse to leave files in legacy shape forever. The migration script (see below) brings both files to the canonical shape in one shot.
 
+## Stale entries (the 72 h window)
+
+A system incident whose `lastCheckedAt` is older than `REPORTABLE_MAX_AGE_HOURS` (72 h) is **stale**: the observation behind it is too old to be treated as current work. The window is sound policy — keeping a stale entry out of the *actionable* set is correct. What used to be wrong is that the drop was **silent**: nothing downstream could see the dropped set, so Tom's queue reported a smaller, cleaner world while live needs-Tom findings aged out of it. Measured over the union of both registries at one clock: **69 active / 25 reportable / 44 dropped**, and 13 of the dropped carried `needsTom: true` — including the CRITICAL `production-platform-deploy-frozen-secret-argv-2026-12-05`.
+
+**Stale is not resolved.** A stale entry is still open work that nobody has re-checked. A resolved / false-positive / archived / decided entry is out of both buckets and is never resurrected by ageing.
+
+**Stale is computed at read time, never persisted.** The state files belong to Quinn and Lox; this repo only reads them. The marker is attached to the in-memory normalised record:
+
+| Field | Type | Description |
+|---|---|---|
+| `stale` | bool | `True` when the record is past the freshness window. Present on every normalised record, so a caller can tell a stale entry from a fresh one without re-deriving the window. |
+| `staleSince` | ISO-8601 UTC \| null | The instant the record crossed the window (`lastCheckedAt + max_age_hours`). `null` on a fresh record. It is derived, not observed, so the same entry yields the same value across renders. |
+
+**A refreshed `lastCheckedAt` reopens an entry.** When the owning lane re-checks the incident, the record becomes fresh again automatically and the marker disappears on the next evaluation. That is the reopen path — there is no separate stale field for an owner to clear, and no second age-out rule: the published stale set is never silently trimmed either.
+
+### Published keys
+
+`build_queue()` keeps `reportable` / `actionable` / `monitored` / `byOwner` **exactly as they were** — `reportable` excludes stale entries, so no existing number changes meaning. The stale set is published separately:
+
+| Key | Shape | Description |
+|---|---|---|
+| `counts.stale` | int | Number of stale entries. |
+| `counts.staleByOwner` | object | Per-owner split of the stale entries (same shape as `byOwner`). The values sum to `counts.stale`. |
+| `counts.needsTomStale` | int | Stale entries that still need Tom (`needsTom` true, or `high`/`critical` severity). This is the size of the set that used to be invisible to Tom. |
+| `stale` | list | Every stale entry: `identity`, `severity`, `owner`, `needsTom`, `lastCheckedAt`, `staleSince`, `summary`. |
+| `staleNeedsTom` | list | The stale entries that need Tom, in the actionable entry shape plus `staleSince`. |
+
+`render_text()` prints the stale count on the summary line (`Incident queue: N actionable, M monitored, K stale (P need Tom).`) and lists every stale needs-Tom entry with its **slug and severity** plus the last check time. A queue with **no** fresh records but at least one stale entry does not render `No active incident findings.` — that would be a false zero in exactly the case this bucket exists for.
+
 ## API surface
 
 `agents/lib/incident_state.py` exposes:
@@ -85,9 +114,12 @@ The top-level object **must** have an `incidents` key (object). An optional `_me
 - `read_registry(workspace: Path | None = None) -> RegistryRead` — read both state files exactly once and return every record plus every read failure. This is the single source of truth for the operator queue: reading each file twice (once for the failure check, once for the records) opens a window where iCloud materialises the file between the two reads and the counts disagree with the queue's own failure list.
 - `state_file_read_failures(workspace: Path | None = None) -> list[dict]` — return the state files that exist but could not be read or parsed. A file that could not be read is not a file with no incidents: `parse_file` returns `[]` for both, so without this signal a read failure renders as a clean zero. `brain/` is an iCloud-backed symlink and a state file that is only read (never written) can be evicted to a dataless placeholder that fails with `OSError [Errno 11] Resource deadlock avoided`.
 - `active_incidents(incidents: list[dict]) -> list[dict]` — exclude resolved, false-positive, archived, and decided records.
-- `reportable_incidents(incidents: list[dict]) -> list[dict]` — retain fresh system records only; the default freshness window is 72 hours. A `decided` record never reaches this point: `active_incidents()` excludes it first, so it is neither reportable nor surfacing.
+- `partition_incidents(incidents: list[dict], *, now=None, max_age_hours=REPORTABLE_MAX_AGE_HOURS) -> dict` — the single place the freshness cut-off is applied. Returns `{"fresh": [...], "stale": [...]}`: two disjoint, exhaustive buckets over the active, non-task-scoped records. Every record in either bucket carries the `stale` marker and `staleSince`.
+- `reportable_incidents(incidents: list[dict]) -> list[dict]` — retain fresh system records only; the default freshness window is 72 hours. A thin wrapper over `partition_incidents()["fresh"]`, so every existing caller's numbers are unchanged. A `decided` record never reaches this point: `active_incidents()` excludes it first, so it is neither reportable nor surfacing.
+- `stale_incidents(incidents: list[dict]) -> list[dict]` — the stale bucket: the entries the 72 h window used to drop in silence. Each carries `stale: True` and `staleSince` (the instant it crossed the window).
 - `agents.lib.incident_queue.build_queue(...)` / `render_text(...)` — the operator-queue roll-up used by heartbeat: splits the reportable set into actionable (`needs_tom()`) vs monitored, orders actionable by severity then age, and renders the exact heartbeat summary lines. CLI: `python3 -m agents.lib.incident_queue [--json] [--verbose]`. The queue carries `verified` and `readFailures`: when a state file could not be read or parsed, the summary is rendered as `UNVERIFIED` with the offending path instead of a clean zero, and the CLI exits `3`. Materialise the file and re-run (`brctl download <path>` on macOS/iCloud) before trusting the counts. **UNVERIFIED is an addition to the summary, not a replacement for it** — the counts, any `N incident(s) require Tom action.` line, and the relevant `Top Tom unblock:` or `Top agent unblock:` line for the records that *did* load are still rendered, because a partially-readable registry must never hide the top unblock behind a banner. Every agent definition that runs this CLI must document the exit-`3` path (`agents/definitions/quinn/HEARTBEAT.md`, `agents/definitions/lox/HEARTBEAT.md`). A `read_failures` list supplied by the caller is **always merged into** the result (de-duplicated on path + error), never discarded — a caller that already knows a file could not be read must not be able to produce a verified clean zero by omitting `incidents`. High/critical entries with `needsTom: false` remain agent-owned actionable work and must not be described as requiring Tom action.
-- `needs_tom(incidents: list[dict]) -> list[dict]` — filter reportable entries where `needsTom is True` or `severity in {"high", "critical"}`.
+- `needs_tom(incidents: list[dict], *, now=None, include_stale=False) -> list[dict]` — filter entries where `needsTom is True` or `severity in {"high", "critical"}`. With `include_stale=True` the freshness cut-off is not applied, so a needs-Tom finding cannot become invisible by ageing.
+- `select_needs_tom(incidents: list[dict]) -> list[dict]` — the same rule applied to an already-partitioned list, with no re-filtering and no copy (object identity survives, so a caller that partitions first can still split actionable from monitored).
 - `validate_with_schema(state, schema_path: Path | None = None) -> None` — validate a state dict against the JSON Schema. Raises `jsonschema.ValidationError`. The `jsonschema` package is imported lazily so the hot `parse_file()` path does not need it installed.
 
 The live state was migrated separately before this PR was opened. State files

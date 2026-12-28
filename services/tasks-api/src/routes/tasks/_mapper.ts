@@ -157,6 +157,15 @@ export function mapTask(task, options) {
       .filter((a) => a?.state === 'approved' && !a.revokedAt)
       .map((a) => a.type)
   );
+  // A revoked `tech_design` approval is a design the reviewer CANNOT grant:
+  // the implementer owes a FRESH design. The derived gate must therefore be
+  // owned by the delivery owner — or absent entirely when there is no
+  // assignee — and never by the reviewer (task 14d96fa1).
+  const revokedApprovalTypes = new Set(
+    (task.approvals ?? [])
+      .filter((a) => a?.state === 'revoked')
+      .map((a) => a.type)
+  );
   const derivedGates = requiredApprovalTypes
     .filter((approvalType) => ACTIONABLE_STATUS_BY_APPROVAL_TYPE[approvalType] === task.status)
     .filter((approvalType) => !approvedTypes.has(approvalType))
@@ -165,9 +174,19 @@ export function mapTask(task, options) {
     // only consumes the boolean it is given (task 7a24c653).
     .filter((approvalType) => approvalType !== 'tech_design' || options?.hasTechDesignWaiver !== true)
     .filter((approvalType) => approvalType !== 'qa_agent' || task?.deliveryEvidenceBlocksQa !== true)
+    // A revoked tech design owes the delivery owner a fresh design, so the
+    // gate is rendered only when there IS a delivery owner to render it for.
+    .filter((approvalType) => {
+      if (approvalType !== 'tech_design') return true;
+      if (!revokedApprovalTypes.has(approvalType)) return true;
+      return Boolean(task.assignee);
+    })
     .map((approvalType) => ({
       roleId: `${approvalType}_gate`,
-      owner: gateOwnersByType[approvalType] ?? null,
+      owner:
+        approvalType === 'tech_design' && revokedApprovalTypes.has(approvalType)
+          ? task.assignee ?? null
+          : gateOwnersByType[approvalType] ?? null,
       gate: approvalType,
       reason: null,
       state: 'outstanding' as const

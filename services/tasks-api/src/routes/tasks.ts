@@ -3,6 +3,7 @@ import type { Prisma, TaskPriority } from '../../generated/prisma/index.js';
 import { prisma } from '../lib/prisma.ts';
 import { recordTaskChange } from '../lib/changeCursor.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
+import { findAcFormatViolation } from '../lib/taskAcFormat.ts';
 
 import {
   dependencyInclude,
@@ -755,6 +756,17 @@ tasksRouter.post('/tasks', async (req, res, next) => {
       return badRequest(res, 'INVALID_ASSIGNEE', 'Assignee must be one of: Tom, Quinn, Rowan, Lox, Ivy');
     }
 
+    // Creation-time acceptance-criteria format gate (task 6bf6e9a4). The
+    // AC-coverage gate grades a task against the criteria it can PARSE, so a
+    // description whose criteria are in another shape is graded against ZERO
+    // criteria and passes vacuously. Reject rather than normalise: the
+    // caller's specChecksum is computed over the description text, so a
+    // server-side rewrite would silently invalidate it.
+    const acFormatViolation = findAcFormatViolation(description);
+    if (acFormatViolation) {
+      return badRequest(res, acFormatViolation.code, acFormatViolation.message);
+    }
+
     const tagRecords = await connectTags(tags);
     const now = new Date();
     const title = formatTaskTitle(rawTitle, taskType);
@@ -903,6 +915,15 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     // `TaskApproval` rows; the lobster revokes those rows on drift and Tom re-issues
     // approval via the structured endpoint. See task `e2aba106`.
     const nextDescription = description === undefined ? undefined : description || null;
+    // Same acceptance-criteria format gate as POST /tasks (task 6bf6e9a4):
+    // a task must not be able to be re-described into a shape the AC-coverage
+    // gate cannot grade.
+    if (description !== undefined) {
+      const acFormatViolation = findAcFormatViolation(description);
+      if (acFormatViolation) {
+        return badRequest(res, acFormatViolation.code, acFormatViolation.message);
+      }
+    }
     if (req.body?.resyncSpecChecksum !== undefined && req.body.resyncSpecChecksum !== true) {
       return badRequest(res, 'INVALID_SPEC_CHECKSUM_RESYNC', 'resyncSpecChecksum must be true when supplied');
     }

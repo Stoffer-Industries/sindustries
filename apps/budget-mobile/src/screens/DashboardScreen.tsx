@@ -496,10 +496,26 @@ function ActionButton({
 async function linkAkahu(userId: string, session: Session, setAkahuStatus: (status: string) => void) {
   try {
     setAkahuStatus('Opening Akahu...');
-    const res = await apiFetch<{ authorizeUrl: string }>(
+    const res = await apiFetch<{ authorizeUrl?: string; mode?: 'oauth' | 'personal' }>(
       `/akahu/authorize-url?userId=${encodeURIComponent(userId)}`,
       { session }
     );
+    if (res.mode === 'personal') {
+      setAkahuStatus('Syncing personal Akahu...');
+      const now = Date.now();
+      const syncResult = await apiFetch<AkahuSyncResult>('/akahu/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          startMs: now - 90 * 24 * 60 * 60 * 1000,
+          endMs: now,
+          force: true
+        }),
+        session
+      });
+      setAkahuStatus(syncOutcomeLabel(syncResult, 'Personal Akahu synced'));
+      return;
+    }
+    if (!res.authorizeUrl) throw new Error('Akahu authorization is not configured');
     await Linking.openURL(res.authorizeUrl);
   } catch (e: any) {
     setAkahuStatus('');

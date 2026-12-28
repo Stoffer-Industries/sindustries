@@ -486,9 +486,18 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
     sourceNames.akahuRedirectUri,
   ];
   const akahuValues = akahuSources.map((name) => env[name]);
-  const akahuConfiguredCount = akahuValues.filter(Boolean).length;
-  if (akahuConfiguredCount > 0 && akahuConfiguredCount < akahuSources.length) {
-    missing.push(...akahuSources.filter((name, index) => !akahuValues[index]));
+  const [akahuClientId, akahuClientSecret, akahuRedirectUri] = akahuValues;
+  const oauthExtraCount = [akahuClientSecret, akahuRedirectUri].filter(Boolean).length;
+  const oauthConfigured = Boolean(akahuClientId && oauthExtraCount === 2);
+
+  if (oauthExtraCount > 0 && oauthExtraCount < 2) {
+    missing.push(...akahuSources.slice(1).filter((name, index) => !akahuValues[index + 1]));
+  }
+  if (oauthExtraCount === 2 && !akahuClientId) {
+    missing.push(sourceNames.akahuClientId);
+  }
+  if (akahuClientId && oauthExtraCount === 0) {
+    missing.push(sourceNames.akahuClientSecret, sourceNames.akahuRedirectUri);
   }
 
   // Requiredness belongs to the manifest. Enforce the list generically so
@@ -619,16 +628,13 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
   // --- Akahu --------------------------------------------------------
   // Akahu is optional for the platform, but partial configuration is an
   // error: the mobile OAuth flow needs all three values.
-  if (akahuConfiguredCount === akahuSources.length) {
+  if (oauthConfigured) {
     for (const [name, value, source] of [
-      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_ID', akahuValues[0], sourceNames.akahuClientId],
-      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET', akahuValues[1], sourceNames.akahuClientSecret],
-      ['PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI', akahuValues[2], sourceNames.akahuRedirectUri],
-    ]) {
-      secrets.push({ name, value, source });
-    }
+      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_ID', akahuClientId, sourceNames.akahuClientId],
+      ['PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET', akahuClientSecret, sourceNames.akahuClientSecret],
+      ['PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI', akahuRedirectUri, sourceNames.akahuRedirectUri],
+    ]) secrets.push({ name, value, source });
   }
-
   // --- public base URL ----------------------------------------------
   if (contentSchedulerApiBaseUrl) {
     secrets.push({
@@ -708,18 +714,13 @@ export function buildPlatformSecretPayload(env = {}, options = {}) {
       if (environment.id !== 'production' && name === 'PLATFORM_BUDGET_API_CLERK_SECRET_KEY') {
         return false;
       }
-      // Akahu is an optional integration. Once either credential is supplied,
-      // partial configuration is rejected above and a complete configuration
-      // must emit all three names. With no credentials, the platform should
-      // remain bootable without inventing empty Fly secrets.
-      if (
-        akahuConfiguredCount === 0 &&
-        [
-          'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID',
-          'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
-          'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
-        ].includes(name)
-      ) {
+      // Akahu is optional. Partial configuration is rejected above, and
+      // each complete mode emits only the names that mode needs.
+      if (!oauthConfigured && [
+        'PLATFORM_BUDGET_API_AKAHU_CLIENT_SECRET',
+        'PLATFORM_BUDGET_API_AKAHU_REDIRECT_URI',
+      ].includes(name)) return false;
+      if (!oauthConfigured && name === 'PLATFORM_BUDGET_API_AKAHU_CLIENT_ID') {
         return false;
       }
       return true;

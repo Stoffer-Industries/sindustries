@@ -155,6 +155,10 @@ def _normalize_quinn_entry(raw: dict) -> dict:
     out["attempts"] = int(out.get("attempts", 0) or 0)
     out["recurrenceCount"] = int(out.get("recurrenceCount", 0) or 0)
     out["needsTom"] = bool(out.get("needsTom", False))
+    # Staleness markers are computed at read time and never persisted: the
+    # state files belong to their owning lane and this repo only reads them.
+    out["stale"] = False
+    out["staleSince"] = None
     if "firstSeen" not in out:
         out["firstSeen"] = _now_iso()
     if "nextRetryAt" not in out:
@@ -180,6 +184,10 @@ def _normalize_lox_entry(raw: dict) -> dict:
     out["attempts"] = int(out.get("attempts", 0) or 0)
     out["recurrenceCount"] = int(out.get("recurrenceCount", 0) or 0)
     out["needsTom"] = bool(out.get("needsTom", False))
+    # Staleness markers are computed at read time and never persisted: the
+    # state files belong to their owning lane and this repo only reads them.
+    out["stale"] = False
+    out["staleSince"] = None
     if "firstSeen" not in out:
         # Fall back to dailyReviewDate if Lox recorded one.
         drd = out.get("dailyReviewDate")
@@ -542,6 +550,58 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def partition_incidents(
+    incidents: list[dict],
+    *,
+    now: datetime | None = None,
+    max_age_hours: int = REPORTABLE_MAX_AGE_HOURS,
+) -> dict[str, list[dict]]:
+    """Split the active system incidents into a fresh bucket and a stale one.
+
+    The 72 h freshness window used to DROP every entry past it, and nothing
+    downstream could see the dropped set: the queue reported a smaller,
+    cleaner world while live needs-Tom findings aged out of it. The window
+    itself is sound policy; the silence was not.
+
+    This is the single place the cut-off is applied. It returns both buckets,
+    disjoint and exhaustive over the active, non-task-scoped records, so
+    ``len(fresh) + len(stale)`` is the number of active system incidents.
+
+    - Resolved / false-positive / archived / decided entries are in NEITHER
+      bucket: a stale entry that was resolved is not resurrected.
+    - ``scope == "task"`` records are in NEITHER bucket: task gates and
+      handoffs belong to the Tasks API.
+    - A record with no ``lastCheckedAt`` is FRESH (legacy retention).
+    - A stale record carries ``stale: True`` and ``staleSince`` — the instant
+      it crossed the window (``lastCheckedAt + max_age_hours``), so the value
+      is stable across renders. A fresh record carries ``stale: False`` and
+      ``staleSince: None``.
+
+    The markers are in-memory only: the state files are owned by their lanes
+    and are never written back.
+    """
+    reference = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = reference - timedelta(hours=max_age_hours)
+    fresh: list[dict] = []
+    stale: list[dict] = []
+    for inc in active_incidents(incidents):
+        if inc.get("scope") == "task":
+            continue
+        checked_at = _parse_timestamp(inc.get("lastCheckedAt"))
+        marked = dict(inc)
+        if checked_at is None or checked_at >= cutoff:
+            marked["stale"] = False
+            marked["staleSince"] = None
+            fresh.append(marked)
+            continue
+        marked["stale"] = True
+        marked["staleSince"] = (
+            checked_at + timedelta(hours=max_age_hours)
+        ).isoformat()
+        stale.append(marked)
+    return {"fresh": fresh, "stale": stale}
+
+
 def reportable_incidents(
     incidents: list[dict],
     *,
@@ -553,39 +613,79 @@ def reportable_incidents(
     Task gates and handoffs belong to the Tasks API, so records explicitly
     marked ``scope: task`` never appear here. Records without a scope retain
     legacy behaviour and are treated as system records. A record with a
-    ``lastCheckedAt`` older than the freshness window is also omitted; a new
-    observation can reopen it with fresh evidence. Missing timestamps are
-    retained for backwards compatibility with legacy state.
+    ``lastCheckedAt`` older than the freshness window is also omitted from
+    this list; a new observation can reopen it with fresh evidence. Missing
+    timestamps are retained for backwards compatibility with legacy state.
+
+    Nothing is lost by that omission: the dropped set is retained and
+    published by :func:`stale_incidents` (and by the queue's ``stale``
+    bucket), so the window never hides an entry in silence. Callers that need
+    both buckets in one pass should use :func:`partition_incidents`.
     """
-    reference = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    cutoff = reference - timedelta(hours=max_age_hours)
-    out: list[dict] = []
-    for inc in active_incidents(incidents):
-        if inc.get("scope") == "task":
-            continue
-        checked_at = _parse_timestamp(inc.get("lastCheckedAt"))
-        if checked_at is not None and checked_at < cutoff:
-            continue
-        out.append(inc)
-    return out
+    return partition_incidents(
+        incidents, now=now, max_age_hours=max_age_hours
+    )["fresh"]
 
 
-def needs_tom(incidents: list[dict], *, now: datetime | None = None) -> list[dict]:
-    """Filter fresh system incidents that should be surfaced to Tom.
+def stale_incidents(
+    incidents: list[dict],
+    *,
+    now: datetime | None = None,
+    max_age_hours: int = REPORTABLE_MAX_AGE_HOURS,
+) -> list[dict]:
+    """Return the stale system incidents — the ones the window used to drop.
+
+    Every record is retained and normalised with an explicit ``stale`` marker
+    and the instant it crossed the window in ``staleSince``.
+    """
+    return partition_incidents(
+        incidents, now=now, max_age_hours=max_age_hours
+    )["stale"]
+
+
+def _is_needs_tom(inc: dict) -> bool:
+    """The needs-Tom rule: flagged for Tom, or a Tom-facing severity."""
+    if inc.get("needsTom"):
+        return True
+    sev = inc.get("severity")
+    return isinstance(sev, str) and sev in TOM_SURFACING_SEVERITIES
+
+
+def select_needs_tom(incidents: list[dict]) -> list[dict]:
+    """The needs-Tom rule applied to an ALREADY-partitioned list.
+
+    ``needs_tom()`` re-derives the freshness cut-off, which copies the
+    records it keeps; a caller that has already partitioned (the queue) needs
+    the rule without the copy, so object identity survives.
+    """
+    return [inc for inc in incidents if _is_needs_tom(inc)]
+
+
+def needs_tom(
+    incidents: list[dict],
+    *,
+    now: datetime | None = None,
+    include_stale: bool = False,
+) -> list[dict]:
+    """Filter system incidents that should be surfaced to Tom.
 
     ``now`` is threaded through to ``reportable_incidents`` so callers that
     already evaluated the reportable set at a fixed reference time (tests,
     queue rendering) get the same cut-off instead of "now".
+
+    ``include_stale=True`` keeps entries that have aged past the freshness
+    window, so a needs-Tom finding cannot become invisible by ageing. The
+    default (``False``) preserves today's behaviour for every existing caller.
     """
-    out = []
-    for inc in reportable_incidents(incidents, now=now):
-        if inc.get("needsTom"):
-            out.append(inc)
-            continue
-        sev = inc.get("severity")
-        if isinstance(sev, str) and sev in TOM_SURFACING_SEVERITIES:
-            out.append(inc)
-    return out
+    if include_stale:
+        pool = [
+            inc
+            for inc in active_incidents(incidents)
+            if inc.get("scope") != "task"
+        ]
+    else:
+        pool = reportable_incidents(incidents, now=now)
+    return [inc for inc in pool if _is_needs_tom(inc)]
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +742,10 @@ __all__ = [
     "load_all_incidents",
     "state_file_read_failures",
     "active_incidents",
+    "partition_incidents",
     "reportable_incidents",
+    "stale_incidents",
+    "select_needs_tom",
     "needs_tom",
     "validate_with_schema",
 ]

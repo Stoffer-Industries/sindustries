@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Card,
@@ -17,6 +17,7 @@ import { useTasks } from './useTasks.js';
 import { useTaskDrafts } from './useTaskDrafts.js';
 import { fetchTask } from './tasksApi';
 import { useDebounce } from './hooks/useDebounce.js';
+import { captureScrollAnchor, restoreScrollAnchor } from './utils/scrollAnchor.js';
 import { useCurrentUser } from './hooks/useCurrentUser.js';
 import { usePulseCelebration } from './hooks/usePulseCelebration.js';
 import { useToast } from './hooks/useToast.js';
@@ -38,6 +39,21 @@ function cardState(task, isSelected) {
   if (task.blocked || task.dependencyBlocked) return 'blocked';
   if (isReadyTask(task)) return 'ready';
   return undefined;
+}
+
+/**
+ * The geometry of every card currently on the board, in viewport
+ * coordinates. This is the input the scroll anchor works on (task
+ * 19690ed8): the anchor is the topmost card that is still on screen.
+ */
+function cardAnchorEntries(taskCardRefs) {
+  const entries = [];
+  for (const [id, element] of Object.entries(taskCardRefs.current)) {
+    if (!element || !element.isConnected) continue;
+    const rect = element.getBoundingClientRect();
+    entries.push({ id, top: rect.top, bottom: rect.bottom });
+  }
+  return entries;
 }
 
 export function App() {
@@ -142,6 +158,22 @@ export function App() {
     });
   }
 
+  // Copy the board's reload trace. Every reload the board performs is
+  // labelled with a cause and a timestamp, so this is the evidence a report
+  // like "the board refreshes randomly" needs (task 19690ed8).
+  async function copyDiagnostics() {
+    if (!diagnosticsText) {
+      showToast('No board activity recorded yet', 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(diagnosticsText);
+      showToast('Board diagnostics copied', 'success');
+    } catch {
+      showToast('Could not copy diagnostics', 'error');
+    }
+  }
+
   // Compute filters with debounced search for API calls
   const apiFilters = useMemo(() => ({
     ...filters,
@@ -161,7 +193,9 @@ export function App() {
     archiveTask: archiveTaskRequest,
     createTaskComment: createTaskCommentRequest,
     refreshTask,
-    hydratedTaskIds
+    hydratedTaskIds,
+    diagnosticsText,
+    lastReload
   } = useTasks(apiFilters, {
     pauseAutoRefresh: selectedId !== null,
     // The visible board polls at 30s. Every poll is a conditional read, so
@@ -181,6 +215,67 @@ export function App() {
     dirtyTaskIds,
     hasUnsavedDrafts
   } = useTaskDrafts(normalizeTaskForEditor, tasks);
+
+  // ---------------------------------------------------------------------
+  // Scroll anchor (task 19690ed8).
+  //
+  // A background catch-up reconciles BY ID, so the rows keep their order -
+  // but the content ABOVE the card the viewer is reading can still change
+  // height (a card above was archived, or a card above changed its own
+  // fields and moved column). The card the viewer was reading then slides
+  // out from under them, and a silent catch-up reads as the board
+  // "jumping". The anchor is the topmost visible card plus where it sits in
+  // the viewport; after a background catch-up the board puts that card back
+  // where it was.
+  // ---------------------------------------------------------------------
+  const scrollAnchorRef = useRef(null);
+
+  // The reading position is captured on every scroll (one frame at a time),
+  // so the anchor always describes where the viewer actually is.
+  useEffect(() => {
+    let frame = null;
+    const capture = () => {
+      scrollAnchorRef.current = captureScrollAnchor({
+        entries: cardAnchorEntries(taskCardRefs),
+        viewportHeight: window.innerHeight,
+        scrollY: window.scrollY
+      });
+    };
+    const onScroll = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        capture();
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, []);
+
+  // After every commit: if it came from a BACKGROUND catch-up, put the
+  // anchored card back where it was, then re-capture - the anchor is always
+  // relative to the layout that is on screen now. A user-initiated reload
+  // keeps its current behaviour (the deliberate scroll after a save is the
+  // board's, not the catch-up's).
+  useLayoutEffect(() => {
+    if (lastReload?.background) {
+      restoreScrollAnchor(scrollAnchorRef.current, {
+        entries: cardAnchorEntries(taskCardRefs),
+        scrollY: window.scrollY,
+        scrollBy: (delta) => {
+          if (typeof window.scrollBy === 'function') window.scrollBy(0, delta);
+        }
+      });
+    }
+    scrollAnchorRef.current = captureScrollAnchor({
+      entries: cardAnchorEntries(taskCardRefs),
+      viewportHeight: window.innerHeight,
+      scrollY: window.scrollY
+    });
+  });
 
   useEffect(() => {
     dirtyTaskIdsRef.current = dirtyTaskIds;
@@ -344,6 +439,7 @@ export function App() {
             <Button variant="nav" active={view === 'backlog'} onClick={() => setView('backlog')}>Backlog</Button>
             <Button variant="nav" active={view === 'board'} onClick={() => { setView('board'); setFilters((current) => ({ ...current, status: '' })); }}>Kanban</Button>
             <Button type="button" variant="primary" tone="display" onClick={() => setNewTask((current) => ({ ...current, expanded: true }))}>+ New Task</Button>
+            <Button type="button" variant="nav" onClick={copyDiagnostics}>Copy diagnostics</Button>
           </div>
         </div>
       </header>
