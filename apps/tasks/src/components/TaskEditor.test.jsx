@@ -416,6 +416,42 @@ describe('TaskEditor', () => {
     expect(commentBody.innerHTML).toContain('<strong>bold</strong>');
   });
 
+  it('renders a bounded recent comment page and reveals older comments on demand', () => {
+    const comments = Array.from({ length: 228 }, (_, index) => ({
+      id: `comment-${index}`,
+      author: 'Rowan',
+      text: `Comment body ${index}`,
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, index)).toISOString()
+    }));
+    const { rerender } = render(
+      <TaskEditor
+        {...defaultProps}
+        task={{ ...defaultProps.task, id: 'oversized-task', comments }}
+      />
+    );
+
+    const commentList = screen.getByRole('list', { name: 'Task comments' });
+    expect(within(commentList).getAllByRole('listitem')).toHaveLength(20);
+    expect(screen.getByText('Comment body 227')).toBeInTheDocument();
+    expect(screen.queryByText('Comment body 207')).not.toBeInTheDocument();
+    expect(screen.getByText('228 comments')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 20 older comments' }));
+
+    expect(within(commentList).getAllByRole('listitem')).toHaveLength(40);
+    expect(screen.getByText('Comment body 207')).toBeInTheDocument();
+    expect(screen.queryByText('Comment body 187')).not.toBeInTheDocument();
+
+    rerender(
+      <TaskEditor
+        {...defaultProps}
+        task={{ ...defaultProps.task, id: 'another-oversized-task', comments }}
+      />
+    );
+
+    expect(within(screen.getByRole('list', { name: 'Task comments' })).getAllByRole('listitem')).toHaveLength(20);
+  });
+
   it('can toggle comment composer', () => {
     render(<TaskEditor {...defaultProps} />);
 
