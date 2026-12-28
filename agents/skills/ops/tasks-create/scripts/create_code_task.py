@@ -107,6 +107,14 @@ def comment_is_marker(text: str | None) -> bool:
     return stripped.startswith(MARKER_DESIGN) or stripped.startswith(MARKER_WAIVER)
 
 
+def marker_comment_author(task: dict) -> str | None:
+    """The author the API recorded on the marker comment, if any."""
+    for comment in task.get("comments") or []:
+        if comment_is_marker(comment.get("text")):
+            return comment.get("author")
+    return None
+
+
 def task_carries_marker(task: dict) -> bool:
     """True when a task read back from the API carries a marker comment."""
     comments = task.get("comments") or []
@@ -127,24 +135,45 @@ def resolve_base_url() -> str:
     return os.environ.get("TASKS_API_BASE_URL", "").strip() or DEFAULT_BASE_URL
 
 
-def resolve_token() -> str:
-    """Agent-scoped credential first, generic fallback second."""
-    agent = (
-        os.environ.get("OPENCLAW_AGENT_ID")
-        or os.environ.get("AGENT_ID")
-        or ""
-    ).strip().lower()
-    names = []
-    if agent:
-        names.append(f"{agent.upper()}_TASKS_API_APPROVAL_TOKEN")
-    names.append("TASKS_API_APPROVAL_TOKEN")
-    for name in names:
-        token = os.environ.get(name, "").strip()
-        if token:
-            return token
+def resolve_agent(explicit: str | None = None) -> str:
+    """The agent whose credential this write is attributed to.
+
+    Explicit argument first, then the runtime's own agent id. There is NO
+    fallback to a default agent: a write attributed to the wrong agent is
+    permanent (the Tasks API has no delete for comments and no audit array
+    for a description edit), so an unknown agent must fail closed.
+    """
+    agent = (explicit or "").strip()
+    if not agent:
+        agent = (
+            os.environ.get("OPENCLAW_AGENT_ID") or os.environ.get("AGENT_ID") or ""
+        ).strip()
+    if not agent:
+        raise SystemExit(
+            "cannot tell which agent this write is for: pass --agent <name> "
+            "(the Tasks API attributes a comment to its token, and a "
+            "mis-attributed write cannot be undone)"
+        )
+    return agent.lower()
+
+
+def resolve_token(agent: str | None = None) -> str:
+    """The agent-SCOPED credential for `agent`.
+
+    Never falls back to the generic TASKS_API_APPROVAL_TOKEN: in this
+    environment the generic token IS Quinn's service credential, so an
+    unscoped fallback files every task and every marker comment under
+    Quinn's name. See the credential-identity family in
+    brain/ops/retro-notes for the two earlier occurrences of exactly this.
+    """
+    agent = resolve_agent(agent)
+    name = f"{agent.upper()}_TASKS_API_APPROVAL_TOKEN"
+    token = os.environ.get(name, "").strip()
+    if token:
+        return token
     raise SystemExit(
-        "no Tasks API credential found "
-        f"(looked for {', '.join(names)}); export one before filing a task"
+        f"no agent-scoped Tasks API credential found ({name}); export it "
+        "before filing a task"
     )
 
 
@@ -201,6 +230,7 @@ def create_code_task(
     tags: list[str] | None = None,
     status: str = "open",
     marker: str,
+    agent: str | None = None,
     transport=None,
 ) -> dict:
     """Create the task, post the marker, read the task back, verify.
@@ -236,6 +266,15 @@ def create_code_task(
             f"({DEAD_ON_ARRIVAL_FINGERPRINT}). Re-post the marker before "
             "handing the task on."
         )
+    if agent:
+        marker_author = marker_comment_author(read_back)
+        if marker_author and marker_author.lower() != agent.lower():
+            raise RuntimeError(
+                f"the marker comment on task {task_id} was attributed to "
+                f"'{marker_author}', not '{agent}' - the credential was not "
+                "the agent-scoped one, and a mis-attributed comment cannot be "
+                "undone. Re-file with the agent-scoped credential."
+            )
 
     return {
         "id": task_id,
@@ -259,6 +298,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tech-design-url", default=None)
     p.add_argument("--tech-design-not-required", default=None)
     p.add_argument(
+        "--agent",
+        default=None,
+        help="the agent this write is attributed to; defaults to the runtime's "
+        "own agent id. Never falls back to another agent's credential.",
+    )
+    p.add_argument(
         "--dry-run",
         action="store_true",
         help="print the marker and the plan; write nothing",
@@ -275,9 +320,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.dry_run:
-        print(json.dumps({"marker": marker, "taskType": "code", "dryRun": True}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "marker": marker,
+                    "taskType": "code",
+                    "agent": resolve_agent(args.agent),
+                    "dryRun": True,
+                },
+                indent=2,
+            )
+        )
         return 0
 
+    agent = resolve_agent(args.agent)
     summary = create_code_task(
         title=args.title,
         description=args.description,
@@ -286,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         tags=[t.strip() for t in args.tags.split(",")] if args.tags else None,
         status=args.status,
         marker=marker,
+        agent=agent,
     )
     print(json.dumps(summary, indent=2))
     return 0
