@@ -20,6 +20,7 @@ for extraction.
 | Headline weekly numbers (terminal count, gate-failure rate, quality/capacity split, PR cycle time, evidence mix) | `scripts/weekly_summary.py` | `GET /feature-task-analytics/weekly?weeks=N` |
 | List of tasks that reached `done`/`accepted` in the last N days (titles, for reports) | `scripts/get_terminal_tasks.py` | `GET /tasks?status=done`, `GET /tasks?status=accepted` |
 | Per-gate / per-cause / per-message breakdown of `gate_failure` events, for "top N suggestions" style reports | `scripts/tally_events.py` | `GET /feature-task-analytics/tasks/:taskId/events` (cursor-paged loop) |
+| Count the dead-on-arrival class (code tasks the lobster will not orchestrate because the filing path never posted a `[tech-design]` marker) over the WHOLE live population, with task ids | `scripts/dead_on_arrival_class.py` | `GET /tasks?limit=2000` + `GET /tasks/:id` |
 
 ## Usage
 
@@ -92,6 +93,47 @@ reporting a partial tally. Prints:
   "byMessage": [["Missing task comment `[tech-design] <url>`.", 9], ...]
 }
 ```
+
+### `scripts/dead_on_arrival_class.py`
+
+```
+python3 dead_on_arrival_class.py [--baseline ids.json] [--out report.json]
+```
+
+Counts the class of `code` tasks the code-task lobster refuses to orchestrate
+because no `[tech-design]` / `[tech-design-not-required]` marker comment was
+posted when the task was filed. The class is measured over the WHOLE live
+population (never over a reader-chosen window) and reported with task ids, so
+the count can be read without opening each task.
+
+Two detector traps are guarded against explicitly, because both have already
+produced a published wrong number for this class:
+
+- **Only the LATEST `[lobster-state]` blob counts.** A task that was born dead
+  and later released keeps its original failure comment forever, so a
+  history-scanning detector reports released tasks as instances (once measured:
+  40 instead of 15).
+- **The marker test is anchored to a comment PREFIX.** The lobster's failure
+  message quotes both marker tokens verbatim ("Missing task comment
+  `[tech-design] <url>` or `[tech-design-not-required] <reason>`."), so a
+  substring search over a task's comment text finds the marker inside the
+  comment that reports the marker's absence (once measured: class size 0 for a
+  class that was still 15). A marker comment BEGINS with the token.
+
+The report carries the class size, one record per instance (id, title,
+assignee, priority, age in days, fingerprint, lobster-state timestamp), the
+population size it was read over, the board's filing traffic per day, and any
+read errors. A non-zero `readErrors` means the population is incomplete and
+the figure must not be published — the script exits 1 in that case.
+
+The report also carries `neverOrchestratedWithAnyFingerprint`, AC4's broader
+literal predicate (ANY `failureFingerprint` + `lastOrchestratedAt: null` + empty
+`prUrls`). It is a different figure from the marker class and the two must not
+be conflated.
+
+`--baseline` diffs the current id list against the previous pass's list
+(`new` / `fixed` / `unchanged`), so a class size that moved is visible as a
+movement rather than as a new number.
 
 ### `scripts/_common.py`
 
