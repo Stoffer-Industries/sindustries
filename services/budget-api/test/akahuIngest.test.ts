@@ -310,12 +310,15 @@ describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
     txFindUnique.mockResolvedValueOnce(null);
     txFindMany.mockResolvedValueOnce([
       {
+        id: 'txn-stored',
+        providerTransactionId: 'akahu:txn-old',
         occurredAt: new Date('2026-12-01T00:00:00.000Z'),
         merchant: 'Kobo',
         amountCents: 450,
         direction: 'debit'
       }
     ]);
+    txUpdate.mockResolvedValueOnce({ id: 'txn-stored' });
 
     const result = await ingest.upsertAkahuSettledTransactions({
       userId: 'user-1',
@@ -327,6 +330,15 @@ describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
     expect(result.deduplicated).toBe(1);
     expect(result.created).toBe(0);
     expect(txCreate).not.toHaveBeenCalled();
+    // The stored row is RE-KEYED onto the provider's new id, not left holding
+    // the old one. Dropping the incoming copy left the provider's new id
+    // nowhere in the database, so the next sync missed on the id lookup and
+    // wrote the whole re-served window again.
+    expect(txUpdate).toHaveBeenCalledTimes(1);
+    expect(txUpdate.mock.calls[0][0]).toEqual({
+      where: { id: 'txn-stored' },
+      data: { providerTransactionId: 'akahu:txn-new-id' }
+    });
   });
 
   it('still writes a transaction that was not stored before the migration', async () => {
@@ -354,6 +366,137 @@ describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
 
     expect(result.deduplicated).toBe(0);
     expect(result.created).toBe(1);
+    expect(txCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the card row so the card stays migration-scoped on the next sync', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' });
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // The marker has to live on the row: the re-point overwrites the id the
+    // predecessor was found by, so without it the next sync cannot tell that
+    // this card was migrated and the content rule stops applying.
+    const data = linkedCardUpdate.mock.calls[0][0].data;
+    expect(data.providerCardMigratedFrom).toBe('acc-old');
+    expect(data.providerCardMigratedAt).toBeInstanceOf(Date);
+  });
+
+  it('keeps the card migration-scoped on a later sync, after the re-point moved the predecessor row', async () => {
+    // The re-point rewrote the predecessor row's provider id, so the lookup
+    // by the predecessor id finds nothing on the next sync. The marker on the
+    // card row is what keeps the content rule alive.
+    const migratedAt = new Date('2026-12-20T00:00:00.000Z');
+    linkedCardFindUnique
+      .mockResolvedValueOnce({
+        id: 'card-old',
+        userId: 'user-1',
+        providerCardMigratedFrom: 'acc-old',
+        providerCardMigratedAt: migratedAt
+      })
+      .mockResolvedValueOnce(null); // the predecessor row is gone
+    linkedCardUpsert.mockResolvedValueOnce({ id: 'card-old' });
+
+    const cards = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // No second re-point, and the card is still migration-scoped — with the
+    // PERSISTED boundary, so it does not drift forward with every sync.
+    expect(linkedCardUpdate).not.toHaveBeenCalled();
+    expect(cards.migrations.get('acc-new')).toMatchObject({
+      cardId: 'card-old',
+      previousProviderCardId: 'acc-old',
+      providerCardId: 'acc-new',
+      migrationBoundary: migratedAt
+    });
+
+    // And the content rule still applies on that later sync.
+    txFindUnique.mockResolvedValueOnce(null);
+    txFindMany.mockResolvedValueOnce([
+      {
+        id: 'txn-stored',
+        providerTransactionId: 'akahu:txn-old',
+        occurredAt: new Date('2026-12-01T00:00:00.000Z'),
+        merchant: 'Kobo',
+        amountCents: 450,
+        direction: 'debit'
+      }
+    ]);
+    txUpdate.mockResolvedValueOnce({ id: 'txn-stored' });
+
+    const result = await ingest.upsertAkahuSettledTransactions({
+      userId: 'user-1',
+      transactions: [transaction({ _id: 'txn-new-id', _account: 'acc-new' })],
+      cardsByProviderId: cards.cardsByProviderId,
+      migrations: cards.migrations
+    });
+
+    expect(result.deduplicated).toBe(1);
+    expect(result.created).toBe(0);
+    expect(txUpdate.mock.calls[0][0].data.providerTransactionId).toBe('akahu:txn-new-id');
+  });
+
+  it('matches stored transactions one-for-one, so a second identical transaction is not swallowed', async () => {
+    linkedCardFindUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'card-old', userId: 'user-1' });
+    linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
+
+    const cards = await ingest.ensureAkahuCards({
+      userId: 'user-1',
+      accounts: [migratedAccount()],
+      captureBalanceSnapshots: false
+    });
+
+    // Two stored rows share a content key (same minute, merchant, amount and
+    // direction) — two genuinely distinct transactions.
+    txFindUnique.mockResolvedValue(null);
+    txFindMany.mockResolvedValueOnce([
+      {
+        id: 'txn-a',
+        providerTransactionId: 'akahu:old-a',
+        occurredAt: new Date('2026-12-01T00:00:00.000Z'),
+        merchant: 'Kobo',
+        amountCents: 450,
+        direction: 'debit'
+      },
+      {
+        id: 'txn-b',
+        providerTransactionId: 'akahu:old-b',
+        occurredAt: new Date('2026-12-01T00:00:00.000Z'),
+        merchant: 'Kobo',
+        amountCents: 450,
+        direction: 'debit'
+      }
+    ]);
+    txUpdate.mockResolvedValue({ id: 'txn' });
+    txCreate.mockResolvedValueOnce({ id: 'txn-new' });
+
+    const result = await ingest.upsertAkahuSettledTransactions({
+      userId: 'user-1',
+      transactions: [
+        transaction({ _id: 'txn-new-1', _account: 'acc-new' }),
+        transaction({ _id: 'txn-new-2', _account: 'acc-new' }),
+        transaction({ _id: 'txn-new-3', _account: 'acc-new' })
+      ],
+      cardsByProviderId: cards.cardsByProviderId,
+      migrations: cards.migrations
+    });
+
+    // Two stored rows match two incoming rows; the third is new and written.
+    expect(result.deduplicated).toBe(2);
+    expect(result.created).toBe(1);
+    expect(txUpdate).toHaveBeenCalledTimes(2);
     expect(txCreate).toHaveBeenCalledTimes(1);
   });
 });

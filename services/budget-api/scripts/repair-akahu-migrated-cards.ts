@@ -154,10 +154,20 @@ async function main() {
             select: { occurredAt: true, merchant: true, amountCents: true, direction: true }
           })
         ]);
-        const keys = new Set(survivorRows.map(akahuContentKey));
+        // Counted, not a set: N stored rows match N incoming rows and the
+        // N+1st is recognised as new, which is the rule the merge applies.
+        const keyCounts = new Map<string, number>();
+        for (const row of survivorRows) {
+          const key = akahuContentKey(row);
+          keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+        }
         for (const row of duplicateRows) {
-          if (keys.has(akahuContentKey(row))) contentDuplicates += 1;
-          else keys.add(akahuContentKey(row));
+          const key = akahuContentKey(row);
+          const remaining = keyCounts.get(key) ?? 0;
+          if (remaining > 0) {
+            keyCounts.set(key, remaining - 1);
+            contentDuplicates += 1;
+          }
         }
       }
 
@@ -191,7 +201,14 @@ async function main() {
       }
       await prisma.linkedCard.update({
         where: { id: survivor.id },
-        data: { providerCardId: acc._id }
+        data: {
+          providerCardId: acc._id,
+          // The repaired card has to stay migration-scoped: the provider
+          // keeps re-serving the pre-migration history under new transaction
+          // ids, so without the marker the next sync writes it all again.
+          providerCardMigratedFrom: previousProviderCardId,
+          providerCardMigratedAt: new Date()
+        }
       });
 
       const after = await transactionCount(survivor.id);
