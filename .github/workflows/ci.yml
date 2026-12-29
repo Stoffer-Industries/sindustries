@@ -2066,6 +2066,13 @@ jobs:
         # Needs Node 22.18 or newer for TypeScript type stripping; CI pins node 22.
         run: node --test scripts/test/budget-mobile-fatal-log-entries.test.mjs
 
+      - name: Run Budget Mobile Akahu reconnect evidence unit tests
+        # The decision logic behind the persistent "Reconnect <account>" prompt
+        # (apps/budget-mobile/src/state/akahuReconnect.ts). Task c92b31a0 AC2
+        # needs a deterministic UI evidence path: the live Akahu account is
+        # ACTIVE, so the prompt cannot be produced on the real account.
+        run: node --test scripts/test/budget-mobile-akahu-reconnect.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]
