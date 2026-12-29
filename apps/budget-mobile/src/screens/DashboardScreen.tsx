@@ -17,49 +17,24 @@ import { tokens } from '@sindustries/design-tokens/tokens';
 
 import { apiFetch } from '../api/http';
 import type { RootStackParamList } from '../navigation/types';
+import {
+  reauthAccountsFromSyncResult,
+  reauthBannerLine,
+  RECONNECT_BANNER_TITLE,
+  syncOutcomeLabel,
+  type AkahuAccountNeedingReauth,
+  type AkahuSyncResult
+} from '../state/akahuReconnect';
 import { useSession, type Session } from '../state/SessionContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
 
 /**
- * The sync route's completeness contract.
- *
- * `complete: false` means the window was only partially traversed, so some
- * history may be missing and the app must not claim a complete sync.
+ * The reconnect-prompt decision logic lives in `../state/akahuReconnect` so
+ * that it can be driven deterministically by a unit test. Task `c92b31a0` AC2
+ * needs a UI evidence path that does not depend on a device: the live Akahu
+ * account is ACTIVE, so the prompt cannot be produced on the real account.
  */
-type AkahuAccountNeedingReauth = {
-  id: string;
-  name: string;
-  status: string;
-};
-
-type AkahuSyncResult = {
-  ok?: boolean;
-  complete?: boolean;
-  checkpointAdvanced?: boolean;
-  pagesFetched?: number;
-  transactionsFetched?: number;
-  reauthRequired?: boolean;
-  accountsNeedingReauth?: AkahuAccountNeedingReauth[];
-};
-
-function syncOutcomeLabel(result: AkahuSyncResult | undefined, complete: string): string {
-  // A connection that needs a reconnect is reported before the incomplete
-  // -sync case: the history is not missing because the window was cut
-  // short, it is missing because the bank stopped sending data.
-  if (result && result.reauthRequired) {
-    const names = (result.accountsNeedingReauth ?? [])
-      .map((account) => account.name)
-      .filter((name) => !!name);
-    return names.length > 0
-      ? `Reconnect ${names.join(', ')} - the bank connection is inactive`
-      : 'Reconnect your bank account - the connection is inactive';
-  }
-  if (result && result.complete === false) {
-    return 'Sync incomplete — some history may be missing';
-  }
-  return complete;
-}
 
 type BalanceAccount = {
   id: string;
@@ -235,7 +210,7 @@ export function DashboardScreen({ navigation }: Props) {
 
         if (alive) {
           setAkahuStatus(syncOutcomeLabel(syncResult, 'Akahu linked and synced'));
-          setReauthAccounts(syncResult?.reauthRequired ? (syncResult.accountsNeedingReauth ?? []) : []);
+          setReauthAccounts(reauthAccountsFromSyncResult(syncResult));
           setSyncVersion((value) => value + 1);
         }
       } catch (e: any) {
@@ -490,10 +465,10 @@ export function DashboardScreen({ navigation }: Props) {
           <View style={styles.actions}>
             {reauthAccounts.length > 0 ? (
               <View style={styles.reauthBanner}>
-                <Text style={styles.reauthTitle}>Bank connection needs attention</Text>
+                <Text style={styles.reauthTitle}>{RECONNECT_BANNER_TITLE}</Text>
                 {reauthAccounts.map((account) => (
                   <Text key={account.id} style={styles.reauthText}>
-                    {account.name} is {account.status.toLowerCase()} - reconnect to resume syncing.
+                    {reauthBannerLine(account)}
                   </Text>
                 ))}
                 <ActionButton
@@ -516,7 +491,7 @@ export function DashboardScreen({ navigation }: Props) {
                     session
                   });
                   setAkahuStatus(syncOutcomeLabel(syncResult, 'Sync complete'));
-                  setReauthAccounts(syncResult?.reauthRequired ? (syncResult.accountsNeedingReauth ?? []) : []);
+                  setReauthAccounts(reauthAccountsFromSyncResult(syncResult));
                   setSyncVersion((value) => value + 1);
                 } catch (e: any) {
                   setAkahuStatus('');
@@ -581,7 +556,7 @@ async function linkAkahu(
         session
       });
       setAkahuStatus(syncOutcomeLabel(syncResult, 'Personal Akahu synced'));
-      setReauthAccounts?.(syncResult?.reauthRequired ? (syncResult.accountsNeedingReauth ?? []) : []);
+      setReauthAccounts?.(reauthAccountsFromSyncResult(syncResult));
       return;
     }
     if (!res.authorizeUrl) throw new Error('Akahu authorization is not configured');
