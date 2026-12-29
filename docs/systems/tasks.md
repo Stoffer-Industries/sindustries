@@ -1861,3 +1861,135 @@ route's comment-loading query: 70,352 calls / 2,160,711 rows over 14 days
 same query identity after a normal 24-hour heartbeat window and compares calls
 and rows; a measurement window shorter than a full heartbeat cycle, or one
 that includes a projection outage, is not evidence.
+
+### The Rust engine's per-task detail reads (task `ea61dc67` AC1)
+
+The Lobster's Rust engine (`agents/workflows/feature-task`) reads a task's
+**full detail** — including its whole comment thread — through
+`api_client::api_get_task` (`agents/workflows/feature-task/src/api_client.rs:176`),
+which is `GET /tasks/:id`. Every workflow-stage check that re-reads a task
+therefore pulls the comment thread back over the wire.
+
+**Scope (measured, not inherited).** The task description says "14+ sites
+across the workflow modules"; the real population is **19 live call sites
+across 6 modules**. The count is reproduced by:
+
+```bash
+git grep -n "api_get_task(" <ref> -- agents/workflows/feature-task/src \
+  | grep -v "pub(crate) fn api_get_task"
+```
+
+The filter matters: a bare `git grep api_get_task` returns **27** hits — 3
+doc comments in `api_client.rs`, 1 doc comment in `main.rs`, 3 `use`
+re-exports, and the definition itself. A count that includes the definition
+reports 20 call sites; one that includes only the doc comments reports 16.
+Either way the audit scope is wrong. `main.rs:619` names `api_get_task` in a
+doc comment and is **not** a caller.
+
+**Classification rule.** The class records what the refreshed resource is
+needed for **at that site** — the facts the site itself reads from the value
+before the value is replaced by the next read or leaves the function:
+
+- **(a)** genuinely redundant — the caller already holds the fresh resource
+  from a prior response and re-fetches only to refresh it;
+- **(b)** needs only status / gate / approval / description / assignee facts —
+  comment prose is irrelevant to the decision;
+- **(c)** genuinely reads comment bodies or markers — the full resource is
+  required.
+
+Where the audit is unsure, **(c) is the default**, because a site wrongly
+called (b) silently loses a marker.
+
+#### The audit table
+
+| # | site | enclosing fn | preceding op | what the refreshed value is needed for at this site | class |
+|---|---|---|---|---|---|
+| 1 | `spec_check_ready.rs:125` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
+| 2 | `spec_check_ready.rs:236` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
+| 3 | `spec_check_ready.rs:513` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
+| 4 | `spec_check_ready.rs:1181` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
+| 5 | `spec_check_ready.rs:1290` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
+| 6 | `spec_check_ready.rs:1320` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
+| 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
+| 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
+| 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
+| 10 | `verify_delivery.rs:648` | `invalidate_qa_approval_for_live_contradiction` | none (standalone CLI read) | the `qa_agent` grant, the assignee, the status (for `attention_stack_after_qa_revocation`) | (b) |
+| 11 | `verify_delivery.rs:1016` | `verify_delivery` | transition to `acceptance` that failed criteria | the delivery checklist, then `reconcile_workflow_attention` → the same two comment readers as #5 | **(c)** |
+| 12 | `brain_spec_lifecycle.rs:136` | `rewrite_description_and_refresh` | `PATCH` description | the rewritten description | (b) |
+| 13 | `brain_spec_lifecycle.rs:858` | `block_on_spec_drift_fluid` | `DELETE /tasks/:id/approvals/spec` | the revoked spec-approval row; the next read (#14) supersedes it | (b) |
+| 14 | `brain_spec_lifecycle.rs:915` | `publish_spec_approval_handoff` | `PATCH` `workflowHandoff`=product_spec_approver | the handoff | (b) |
+| 15 | `brain_spec_reconcile.rs:462` | `move_approved_chat_spec_if_needed` | `PATCH` description | the repaired description | (b) |
+| 16 | `brain_spec_reconcile.rs:510` | `move_approved_chat_spec_if_needed` | `PATCH` description | the moved spec's description | (b) |
+| 17 | `post_merge.rs:231` | `post_merge` | `PATCH` status=`doing` | the reverted task's status | (b) |
+| 18 | `post_merge.rs:261` | `post_merge` | `PATCH` status=`acceptance` | the moved task's status | (b) |
+| 19 | `feedback_aggregate.rs:95` | `feedback_aggregate` | spec-drift un-check | the un-checked spec | (b) |
+
+**Totals: (a) 0 — (b) 14 — (c) 5.**
+
+#### Finding 1 — there is no class (a) cut to make
+
+The design's step 2 is "class (a) call sites: reuse the held resource … the
+call sites simply stop re-fetching." **The audit finds no class (a) site**, so
+that cut has an empty set. Two measured facts explain why:
+
+1. **The preceding write's response cannot replace the read.**
+   `PATCH /tasks/:id` re-reads the row with
+   `include: { tags, attentionOwners, approvals, dependencyInclude }`
+   (`services/tasks-api/src/routes/tasks.ts:874-884`) — **no `comments`** — and
+   answers `mapTask(task, …)` (`:1239`). The PATCH response therefore holds
+   every fact except the comment thread. Substituting it for the detail read
+   drops the thread.
+2. **The comment thread is load-bearing across the stage boundary.** The
+   stage envelope is the JSON the stage writes on stdout; the next stage
+   reads it back with `api_client::read_envelope()`
+   (`agents/workflows/feature-task/src/api_client.rs:109-113`, stdin) and
+   starts with `reconcile_workflow_attention(&args, &mut env)`. That call
+   reaches `reconciled_attention_owners` → `workflow_attention_owner`
+   (`spec_check_ready.rs:608-655`), which reads `implementer_pr_urls(task)`
+   (`product_spec_parsing.rs:500` — the `[implementer-prs]` / `[rowan-prs]`
+   markers) and `latest_lobster_delivery_failure(task)`
+   (`spec_check_ready.rs:707-780` — the `[lobster-state]`,
+   `[qa-agent-blocked]` and `[implementer-prs]` markers). **A stage envelope
+   whose `task` has no comment thread breaks the next stage's attention
+   reconciliation.**
+
+So a "redundant refresh" read cannot simply be deleted: it is the only place
+the envelope's thread is refreshed. The lever is not *fewer reads* but
+*cheaper reads* — which is what conditional reads on the **same route** do.
+
+#### Finding 2 — a route swap to the compact projection is not available either
+
+`GET /tasks/:id/workflow-projection` (`services/tasks-api/src/routes/tasks.ts:673`)
+already answers `304` against the per-task `task_projection_revision` row, and
+its payload is derived by the same helpers as the detail payload
+(`_workflowProjection.ts:536-577` carries `description`, `status`,
+`specChecksum`, `assignee`, `approvals`, `attentionOwners`). But it carries
+**no comment thread**, so by Finding 1's second fact a projection-shaped task
+cannot be the stage envelope's `task`. The projection can serve a **read-only
+side query** (as the queue does), not a stage's own task. The only shape that
+preserves the envelope contract is a conditional read on `GET /tasks/:id`
+itself: same route, same shape, `304` when the task is unchanged, and the
+client keeps the thread it already holds.
+
+`GET /tasks/:id` has **no** `ETag` and **no** `304` branch today — the only
+two conditional-read paths in the service are the list route
+(`tasks.ts:320-327`) and the projection route (`tasks.ts:703-716`). That is
+the server-side precondition AC3 depends on, and it is the open question to
+the design owner.
+
+#### Finding 3 — the projection's field set is documented wrong
+
+`docs/systems/tasks.md` says the projection excludes "`description`, comment
+threads, approval rows, attention-owner audit details, dependency references
+and `specChecksum`". The code says otherwise: `_workflowProjection.ts:536-577`
+includes `description`, `specChecksum`, `approvals` and `attentionOwners`, and
+the route's own comment (`tasks.ts:670-672`) states that the projection's
+`workflowGates`, `approvals` and `attentionOwners` "are identical to the detail
+route's". The doc paragraph is stale. The projection's real exclusions are the
+comment thread and the attention-owner audit details.
+
+#### Remaining AC1 work
+
+The AC1 verification also asks for "a test or lint [that] greps the call
+sites and fails if the table and the code disagree". The table above is
+delivered; that guard test is still outstanding.
