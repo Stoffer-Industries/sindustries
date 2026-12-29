@@ -2018,3 +2018,49 @@ The guard earned its keep on its first run: the totals line in the first draft
 of this section said **(a) 0 — (b) 14 — (c) 5** while the rows said 15 (b) and
 4 (c). The rows are right (see the note on #13 above); the totals line was
 wrong and is corrected above.
+
+#### The Rust client's conditional-read transport (task `ea61dc67` AC3)
+
+The server half of a conditional read is a precondition (Finding 2 above); the
+**client half** is the Lobster's Rust transport module
+`agents/workflows/feature-task/src/api_conditional.rs` (PR #1343). `api_get`
+and `api_get_task` (`agents/workflows/feature-task/src/api_client.rs`) read
+through it, so every per-task read the engine makes can be conditional as
+soon as the route it reads emits a validator.
+
+**The contract**, deliberately identical to the Python client's
+`conditional_get_json` (`agents/skills/ops/tasks-api/tasks_api_client.py`):
+
+- a `200` that carries an `ETag` stores the validator and the body;
+- a `200` with **no** validator **drops** any older entry for that path — a
+  live body with no validator is not reusable, and keeping the older entry
+  would present a validator the server no longer recognises;
+- a `304` is the **only** thing that authorises reuse of a stored body — the
+  cache is never an offline fallback;
+- a `304` with no stored entry is a **protocol error**, not a fresh body;
+- every other failure propagates, and the last-good body is left untouched.
+
+**Storage.** One durable file, written atomically (temp file then rename) with
+owner-only `0600` permissions:
+`~/.openclaw/cache/tasks-api/feature-task-lobster/task-responses-v1.json`
+(override: `FEATURE_TASK_CACHE_PATH`). Entries are keyed by
+`(origin, credential scope, path)`. The credential scope is a SHA-256 digest
+of the `Authorization` header — the credential itself is never written to
+disk, so one caller's body can never be replayed for a caller holding a
+different credential. The path is part of the key, so a detail-route entry
+(`/tasks/:id`) and a projection-route entry
+(`/tasks/:id/workflow-projection`) can never be confused for one another even
+though they share one file.
+
+**What the transport buys today: nothing on the detail route.** `GET /tasks/:id`
+has no `ETag` and no `304` branch — the service's only conditional paths are
+the list route (`tasks.ts:320-327`) and the projection route
+(`tasks.ts:703-716`). On the detail route the transport therefore stores
+nothing and every read stays a full `200`: it is **inert** until the server
+emits a validator. On the projection route the server's `ETag` already exists,
+so a read of that route is conditional from the first request.
+
+**The transport picks no route.** It is route-agnostic and keyed by path, so
+the same module serves whichever route a call site ends up on. The per-site
+route selection — and the server change that goes with it — is the open design
+question on task `ea61dc67`, and is recorded there, not here.
