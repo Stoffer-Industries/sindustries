@@ -37,7 +37,10 @@
 //!
 //! - `api_get` — internal generic JSON wrapper for `api_get_task`.
 //! - `authenticated_api_get_request` - a GET request that carries the bearer
-//!   header. Every read of the Tasks API goes through it.
+//!   header. Used by the list and analytics reads.
+//! - `lobster_authorization_header` - the `Authorization` header value for
+//!   the Lobster's own per-task reads. Every conditional read goes through
+//!   it.
 //! - `authenticated_api_patch_request` — sets the bearer header.
 //! - `handle_api_result` — flattens `ureq::Error::Status` into
 //!   `ApiStatusError`.
@@ -113,7 +116,6 @@ pub(crate) fn read_envelope() -> Result<Envelope> {
 }
 
 pub(crate) fn api_get<T: for<'de> Deserialize<'de>>(base_url: &str, path: &str) -> Result<T> {
-    let url = format!("{}{}", base_url.trim_end_matches('/'), path);
     // The Tasks API is Clerk-gated: every endpoint, including GET /tasks/:id,
     // answers an unauthenticated request with 401 AUTH_REQUIRED. This helper
     // sent no Authorization header at all, so every per-task read in the
@@ -124,9 +126,22 @@ pub(crate) fn api_get<T: for<'de> Deserialize<'de>>(base_url: &str, path: &str) 
     // Lobster service credential is the right one, and it is the narrower of
     // the two. It is also what the Python half of this stage now uses
     // (agents/lib/tasks_api_auth.py), so both halves act as the same actor.
-    let value: Value = authenticated_api_get_request(&url)?.call()?.into_json()?;
-    serde_json::from_value(value.get("data").cloned().unwrap_or(value))
-        .context("decode API response")
+    // The read is CONDITIONAL (task `ea61dc67` AC3): the transport keeps the
+    // server's validator and the last-good body, and a server-confirmed `304`
+    // replays that body instead of paying for the full payload again. The
+    // cache is never an offline fallback - only a confirmed `304` authorises
+    // reuse of a stored body - and every other failure propagates.
+    let read = crate::api_conditional::conditional_get_json(
+        base_url,
+        path,
+        &lobster_authorization_header()?,
+    )?;
+    let status = read.status;
+    let served_from_cache = read.served_from_cache;
+    let value: Value = read.body;
+    serde_json::from_value(value.get("data").cloned().unwrap_or(value)).with_context(|| {
+        format!("decode API response (status {status}, served_from_cache {served_from_cache})")
+    })
 }
 
 /// Build a GET request against the Tasks API that carries the bearer token.
@@ -140,13 +155,36 @@ pub(crate) fn api_get<T: for<'de> Deserialize<'de>>(base_url: &str, path: &str) 
 /// credential is the right one and the narrower of the two. It is also
 /// what the Python half of this stage uses, so both halves act as the same
 /// actor.
+/// Build a GET request against the Tasks API that carries the bearer token.
+///
+/// Used by the LIST and analytics reads, which are not per-task reads and
+/// are not part of the conditional-read contract (task `ea61dc67` AC3).
 pub(crate) fn authenticated_api_get_request(url: &str) -> Result<ureq::Request> {
+    Ok(ureq::get(url).set("Authorization", &lobster_authorization_header()?))
+}
+
+/// Build the `Authorization` header value for the Lobster's own reads.
+///
+/// The Tasks API is Clerk-gated: every endpoint, including the list and
+/// analytics reads, answers an unauthenticated request with 401
+/// AUTH_REQUIRED. A GET built with a bare `ureq::get` sends no credential
+/// at all, so the read fails with a 401 that looks like an outage.
+///
+/// These reads are the Lobster's OWN operations, so the Lobster service
+/// credential is the right one and the narrower of the two. It is also
+/// what the Python half of this stage uses, so both halves act as the same
+/// actor.
+///
+/// The header VALUE (rather than a built request) is what the conditional
+/// transport needs: it has to add `If-None-Match` to the same request and it
+/// has to know which credential scope a cached body belongs to.
+pub(crate) fn lobster_authorization_header() -> Result<String> {
     let token = lobster_service_token().ok_or_else(|| {
         anyhow!(
             "FEATURE_TASK_LOBSTER_TOKEN (or TASKS_API_APPROVAL_TOKEN) is required to read the Tasks API"
         )
     })?;
-    Ok(ureq::get(url).set("Authorization", &format!("Bearer {token}")))
+    Ok(format!("Bearer {token}"))
 }
 
 /// Test-only helper: run `body` with a Tasks API credential present.
@@ -657,6 +695,9 @@ mod tests {
             authenticated_api_get_request("http://127.0.0.1:1/api/v1/tasks")
                 .expect("the request must build when a credential is present");
         assert_eq!(request.header("Authorization"), Some("Bearer lobster-token"));
+        let header = lobster_authorization_header()
+            .expect("the header must build when a credential is present");
+        assert_eq!(header, "Bearer lobster-token");
 
         match previous_lobster {
             Some(value) => std::env::set_var("FEATURE_TASK_LOBSTER_TOKEN", value),

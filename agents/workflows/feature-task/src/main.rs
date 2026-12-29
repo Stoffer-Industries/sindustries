@@ -9,6 +9,7 @@ mod ac_parsing;
 mod analytics;
 mod analytics_replay;
 mod api_client;
+mod api_conditional;
 mod brain_spec_lifecycle;
 mod brain_spec_reconcile;
 mod cli_utils;
