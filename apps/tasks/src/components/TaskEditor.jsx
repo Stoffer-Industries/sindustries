@@ -8,6 +8,9 @@ import { TaskCardSummary } from './TaskCardSummary.jsx';
 import { ApprovalsSection } from './ApprovalsSection.jsx';
 import { AttentionOwnersPanel } from './AttentionOwnersPanel.jsx';
 
+const INITIAL_VISIBLE_COMMENTS = 20;
+const COMMENTS_PAGE_SIZE = 20;
+
 /**
  * TaskEditor - Inline editor for task details
  * @param {Object} props
@@ -59,6 +62,13 @@ export function TaskEditor({
   const [dependencyError, setDependencyError] = useState('');
   const [isCheckingDependency, setIsCheckingDependency] = useState(false);
   const [isSavingDependency, setIsSavingDependency] = useState(false);
+  const [commentWindow, setCommentWindow] = useState(() => ({
+    taskId: String(task.id),
+    count: INITIAL_VISIBLE_COMMENTS
+  }));
+  const visibleCommentCount = commentWindow.taskId === String(task.id)
+    ? commentWindow.count
+    : INITIAL_VISIBLE_COMMENTS;
 
   useEffect(() => {
     const textarea = descriptionRef.current;
@@ -269,6 +279,12 @@ export function TaskEditor({
     if (timeDiff !== 0) return timeDiff;
     return String(b.id ?? '').localeCompare(String(a.id ?? ''));
   });
+  // Long-running tasks can accumulate hundreds of Markdown comments. Parsing,
+  // sanitizing and mounting the entire history at once has enough render cost
+  // to terminate Mobile Safari's WebContent process. Keep the recent context
+  // immediately available and let the viewer reveal older pages on demand.
+  const visibleComments = comments.slice(0, visibleCommentCount);
+  const hiddenCommentCount = Math.max(0, comments.length - visibleComments.length);
   const dependencies = Array.isArray(task.dependsOn) ? task.dependsOn : [];
 
   return (
@@ -607,7 +623,7 @@ export function TaskEditor({
 
           {comments.length > 0 ? (
             <ol className="comments-list" aria-label="Task comments">
-              {comments.map((comment) => (
+              {visibleComments.map((comment) => (
                 <li key={comment.id}>
                   <Card variant="pulse" className="comment-card">
                     <div className="comment-meta">
@@ -619,6 +635,21 @@ export function TaskEditor({
                 </li>
               ))}
             </ol>
+          ) : null}
+          {hiddenCommentCount > 0 ? (
+            <Button
+              variant="outline"
+              tone="display"
+              type="button"
+              className="comments-load-older"
+              onClick={() => setCommentWindow((current) => ({
+                taskId: String(task.id),
+                count: (current.taskId === String(task.id) ? current.count : INITIAL_VISIBLE_COMMENTS)
+                  + COMMENTS_PAGE_SIZE
+              }))}
+            >
+              Show {Math.min(COMMENTS_PAGE_SIZE, hiddenCommentCount)} older comments
+            </Button>
           ) : null}
         </div>
       </div>

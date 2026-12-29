@@ -19,6 +19,7 @@ Budget Mobile gives Tom an on-device view of Sindustries budget accounts, balanc
 4. **Sync Akahu transactions**
    - User taps **Sync now**, or links Akahu for the first time.
    - The app calls `POST /api/v1/akahu/sync` and reads the response's completeness fields.
+   - When the response names accounts that need a reconnect, the app shows a persistent **Bank connection needs attention** panel naming each account and a **Reconnect Akahu** action, instead of only showing a status line. The panel stays until a later sync reports no account that needs a reconnect.
 5. **Link Akahu**
    - User taps **Link Akahu** on Accounts.
    - The app calls `GET /api/v1/akahu/authorize-url` and follows the mode it gets back: the OAuth browser flow, or the personal-mode path below.
@@ -58,6 +59,9 @@ The sync route reports whether the requested window was covered in full. The app
 - Header subtitle shows either signed-in email or demo-state copy.
 - Header `more` button opens Settings.
 - A compact build/update banner appears above the navigator and remains visible while moving between screens.
+- Selecting an account opens an inline editor for that account's balance alert.
+- A signed-in account's inline editor carries a **Remove account** action (alongside **Remove balance alert**). It asks for confirmation, then calls `DELETE /cards/:cardId` for the selected card and reloads the account list. The removal is permanent and takes the account's transactions with it; it does not close the account at the bank.
+- Demo accounts (the unsigned-in placeholder balances) carry no **Remove account** action.
 
 ### Settings
 

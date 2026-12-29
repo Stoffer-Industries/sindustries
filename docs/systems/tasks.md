@@ -922,6 +922,103 @@ stale value still blocks nothing. The value of this endpoint is that the record 
 at the moment the PR event happens — the correctness of the field comes from the write being
 in the same action as the PR, not from a sweep that repairs it afterwards.
 
+### Workstream freshness at PR-action time (`sync-task-workstream`)
+
+The endpoint above is the safe *write*; this is the *event* that makes it happen without an
+agent having to remember it. `.github/workflows/sync-task-workstream.yml` (task `0626a7b6`)
+runs on `pull_request` `opened` / `ready_for_review` / `closed` and refreshes the task's
+`Branch:`/`PR:` lines at PR-action time. It is the design's mechanism (A); the agent-side
+command sequence (mechanism B) writes the same values through the same endpoint, so whichever
+lands first the record is correct and the second is a no-op.
+
+**How a PR is matched to a task.** The branch name is the only existing link from a PR back
+to a task: `task-{first 8 chars of the task UUID}-{slug}`. A head ref that does not match
+that shape is skipped with a logged reason. The 8-char prefix is then resolved to the full
+task id in two steps: a `?q=`-narrowed list read filtered by id prefix (the cheap path), and
+if that misses — which happens exactly when the task's own `Branch:` line still reads
+`(pending)`, i.e. the case the whole mechanism exists for — one board read
+(`?limit=10000`) filtered the same way. There is no dedicated id-prefix endpoint: `q` only
+accepts a full UUID (`services/tasks-api/src/routes/tasks.ts`), so the fallback is the only
+way to resolve a task whose description does not yet name its branch.
+
+**Cost coupling.** The fallback is a full board read, and the board read is the same route
+whose delivery-evidence comment join task `61a4a22b` is moving into Postgres. The workflow
+therefore prefers the narrowed `?q=` read and only falls back to the board read when the
+narrowed read cannot resolve the task.
+
+**The write.** One `PATCH /api/v1/tasks/:id/workstreams` with `branch`, `pr` and `prState`
+(`opened` / `ready_for_review` / `merged` / `closed`; a `closed` event that carries a merge
+timestamp is recorded as `merged`). No `owner` is sent, so the endpoint's own rule applies: a
+single workstream bullet is unambiguous and is written, while an ambiguous task is refused
+with `409` — the job logs that as a skip rather than guessing which bullet was meant.
+
+**The read-back.** The job re-reads the task in the same run and fails when the branch or
+the PR URL is not in the description. That is the point of the mechanism: there must be no
+window in which a PR exists and the record still reads `(pending)`, and a stale field has to
+be a loud failure rather than a silent pass.
+
+**Every read is status-aware.** `curl` without `--fail` exits 0 on an HTTP error, and an
+error body carries no `data` — so an expired credential or a 5xx that survives the retries
+looks exactly like "no task carries that prefix". The job would then skip the write and go
+green while the record still reads `(pending)`, which is the exact failure this mechanism
+exists to remove. So both resolution reads (`?q=` and the board fallback) and the read-back
+capture the HTTP status, require `200`, and require the expected body shape (`.data` an array
+for the list reads, an object for the single-task read). A network failure, a non-`200`, or an
+unexpected shape fails the job with the offending body printed. "Skip with a logged reason" is
+reserved for a genuine `200` that carries no matching id.
+
+**Skips, not failures.** A fork PR (no repository secrets), a head ref that is not a task
+branch, an unsupported event, a task prefix that no `200` read resolves, and a `409
+WORKSTREAM_OWNER_AMBIGUOUS` write are skipped with a logged reason. Every other write
+refusal fails the job — including `409 AC_TEXT_CHANGED`, which means the record was **not**
+updated. A refusal reported as a skip is the same lie as a stale record.
+
+**Credential.** The workflow uses the repository's existing Tasks API service credential
+(`PRODUCTION_TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN`, falling back to
+`TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN`) as a Bearer token against
+`https://tasks-api.sindustries.co.nz/api/v1`, overridable with a repository variable. The
+credential is a general service credential, not a dedicated one scoped to this route; the
+tech design's open question about a narrower `workstream_sync` actor is still open and is
+recorded against the task, not silently decided here.
+
+**Replay.** `workflow_dispatch` with `pr_number` and `event_kind` re-delivers a historical
+PR event through the same path. That is how the AC4 regression cases are exercised against
+`feb028e2` and `a40542a6`: the write is idempotent, so a replay is safe to run repeatedly.
+
+#### The agent-side path (`set-task-workstream.sh`)
+
+The workflow above is mechanism (A). The agent's own PR command sequence is mechanism (B), and
+it is the same write through the same endpoint: `agents/skills/dev/pr-open/scripts/set-task-workstream.sh`.
+
+The script resolves the task from the branch name (`task-{first 8 chars of the task UUID}-{slug}`
+— the only link from a PR back to a task), using the same two-step resolution the workflow uses
+(a `?q=`-narrowed list read filtered by id prefix, then one board read as the fallback), then
+issues one `PATCH /api/v1/tasks/:id/workstreams` and reads the task back in the same run. It
+derives the PR state from GitHub when `--pr-state` is not given (`OPEN` + draft -> `opened`,
+`OPEN` + not draft -> `ready_for_review`, `MERGED` -> `merged`, `CLOSED` -> `closed`), and
+`--dry-run` resolves and prints without writing.
+
+**It exits non-zero when the write does not land, and that failure is meant to fail the PR
+command sequence.** It classifies on the machine-readable `error.code`, never on the status
+alone, because one status carries more than one meaning. A `404` is a deployment gap only when
+the code is absent; `404 TASK_NOT_FOUND` is a missing or archived task and `404
+WORKSTREAM_OWNER_NOT_FOUND` is a `--owner` that matches no bullet, and neither is fixed by a
+deploy. A `409` is benign only when the code is `WORKSTREAM_OWNER_AMBIGUOUS` (name the owner
+with `--owner`); `409 AC_TEXT_CHANGED` is a refusal — the record was not updated and no
+`--owner` value can make the write permitted. Its reads are status-aware for the same reason
+as the workflow's: a read that fails is reported as "the API could not be read", never as "no
+task matches that prefix".
+
+The script replaced a prose step in `pr-open/SKILL.md` §5 that told the agent to PATCH the task
+description by hand. That step was the defect: it sat after `gh pr create` / `gh pr ready`, it
+was the step most likely to be dropped when the command sequence failed, and it sent the whole
+description back (so a botched write could trip spec drift and revoke an approval). The skill
+now carries the script as part of the same sequence, and `pr-process/SKILL.md` carries the
+matching calls for the ready-for-review and merge moments.
+
+Because both mechanisms write the same values, whichever lands first the record is correct and
+the second is a no-op.
+
 ---
 
 ## Consumers and runbook

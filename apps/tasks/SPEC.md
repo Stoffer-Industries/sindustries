@@ -388,6 +388,12 @@ conditional read* (task `f597a4a3`).
    stream-fallback path polls at 30 seconds too (was 10 seconds).
 8. A list refresh never strips the fields the open editor needs: the detail
    of every opened task is cached and merged over the summary row.
+9. A hydrated detail may contain hundreds of Markdown comments, but opening it
+   must not eagerly parse and mount the entire history. The editor renders the
+   20 newest comments first, keeps the total comment count visible, and reveals
+   older comments in pages of 20 on request. Switching tasks resets the window
+   before the new task renders, so a previously expanded history cannot make the
+   next task pay an unbounded one-frame render cost.
 
 ### 14. Phone board layout: one status column per screen (3ce7d26e)
 At phone widths the Kanban board is a horizontal strip of status columns,

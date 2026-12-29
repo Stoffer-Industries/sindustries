@@ -108,12 +108,39 @@ The access token is read from the encrypted `AkahuConnection` row. It is never a
 
 **Run record.** `AkahuBackfillRun` records the user, the window, the mode, the status (`completed` | `partial` | `failed`), the pages fetched, the rows seen and the rows upserted (`created + updated`). The CLI result uses the same `rowsUpserted` definition and also reports `rowsUpdated` separately. It is written by the same code path that performs the backfill, so there is no second source of truth.
 
+## Akahu account migrations
+
+Reconnecting an Akahu account that had gone INACTIVE makes Akahu issue a **new provider account id** for the same physical account. The live account carries `_migrated`, naming the id it replaced, and the provider re-serves the whole transaction history under the new id with **new** provider transaction ids. Two rules follow, and both are enforced in `src/services/akahuIngest.ts` and `src/services/akahuMigration.ts`.
+
+- **One card per physical account.** `LinkedCard` is unique on `(provider, providerCardId)`, and the new id is a different id, so treating the account as new would create a second card row for the same account — two cards, two balances, and a user-visible duplicate. `ensureAkahuCards` reads `_migrated` and **re-points** the pre-migration row at the new id instead. The row keeps its identity: its `id` is what the transactions, balance snapshots, monthly budget and balance alert config already point at, so re-pointing preserves the history instead of orphaning it.
+- **Content dedup at the migration boundary.** The re-served history carries new provider transaction ids, so the idempotency key (`providerTransactionId`) cannot see that those rows are already stored. For a migration-scoped card, a transaction at or before the migration boundary that matches a stored transaction by `(occurredAt, merchant, amountCents, direction)` is recognised as the same transaction. The stored row is then **re-keyed** onto the provider's new transaction id rather than written a second time, so every later sync finds it by the idempotency key alone. Transactions after the boundary are new activity and are always written.
+
+  The match is counted, not a set: N stored rows match N incoming rows, and the N+1st is recognised as new. Two genuinely distinct transactions can share a content key (same minute, merchant, amount and direction), and folding the second into the first would lose it.
+
+  The boundary is the instant the migration was **detected**, and it is persisted on the card row (`LinkedCard.providerCardMigratedAt`) rather than recomputed per sync, so it does not drift forward. The marker lives on the row because the re-point overwrites the id the predecessor was found by: without `LinkedCard.providerCardMigratedFrom` / `providerCardMigratedAt` the next sync cannot tell that the card was migrated, the content rule stops applying, and the re-served history comes back a sync later. The re-pointed card therefore stays migration-scoped for every later sync.
+
+  What the boundary does **not** cover: the provider migrated at some point *before* the sync that noticed it, so genuine activity that occurred between the provider's migration and the detection is also content-checked. It is only dropped if a stored transaction matches its content exactly and the one-for-one count above is already exhausted.
+
+**Duplicate rows created before the fix.** A sync that ran before the re-pointing rule existed left two card rows and a doubled transaction window. The next sync folds that duplicate row into the pre-migration row: the duplicate's transactions are moved across, the ones that are content-duplicates of the survivor are dropped, and the duplicate card row is deleted — its `onDelete: Cascade` relations take its remaining rows with it.
+
+**One-off repair.** `services/budget-api/scripts/repair-akahu-migrated-cards.ts` repairs the rows that already exist, for the incident and any others like it. It finds the pairs from the provider (`_migrated` on the live account), not from a guess about display names. It writes nothing without `--apply`, and prints the before/after row counts it read from the database, so the run can be verified by querying the same rows afterwards. The repair sets the same migration marker as the ingest path, so a repaired card stays migration-scoped on the next sync.
+
+```bash
+# 1. Always start with a dry run. It writes nothing at all.
+npx tsx scripts/repair-akahu-migrated-cards.ts --user tom@example.co.nz
+
+# 2. Apply once the dry run's plan looks right.
+npx tsx scripts/repair-akahu-migrated-cards.ts --user tom@example.co.nz --apply
+```
+
+**Removing an account.** `DELETE /api/v1/cards/:cardId` lets a user remove a card row themselves. The route is ownership-checked like the other card routes (an unknown card and someone else's card both answer `404`), and it relies on the existing cascade relations — `Transaction`, `AccountBalanceSnapshot`, `CardMonthlyBudget` and `BalanceAlertConfig` all cascade from `LinkedCard` — so no extra cascade logic is needed.
+
 ## Data ownership
 
 | Entity | Owner | Notes |
 |---|---|---|
 | `AkahuConnection` | `services/budget-api` | Access token encrypted at rest (AES-256-GCM, `src/lib/secretBox.ts`). |
-| `LinkedCard` | `services/budget-api` | Provider accounts, upserted as `provider='akahu'`. |
+| `LinkedCard` | `services/budget-api` | Provider accounts, upserted as `provider='akahu'`. `providerCardMigratedFrom` / `providerCardMigratedAt` mark a row that was re-pointed across a provider account migration, and keep it migration-scoped for every later sync. |
 | `Transaction` | `services/budget-api` | Keyed by the unique `providerTransactionId` (`akahu:<provider _id>`), which is what makes the sync and the backfill idempotent. |
 | `AccountBalanceSnapshot` | `services/budget-api` | Written by a sync, never by a backfill. |
 | `AkahuBackfillRun` | `services/budget-api` | The backfill's audit trail. |
@@ -126,6 +153,8 @@ The access token is read from the encrypted `AkahuConnection` row. It is never a
 - **Link**: `POST /api/v1/akahu/exchange` — exchanges the authorization code. The code is single-use and is never retried.
 - **Link mode**: `GET /api/v1/akahu/authorize-url` — returns `{ authorizeUrl, mode: 'oauth' }`, or `{ mode: 'personal' }` with no `authorizeUrl` when the session user is the configured personal-mode user (see *Personal App mode*).
 - **Backfill**: `services/budget-api/scripts/akahu-backfill.ts` — operator-only, script-only, no route.
+- **Migration repair**: `services/budget-api/scripts/repair-akahu-migrated-cards.ts` — operator-only, script-only, no route. Dry run unless `--apply`.
+- **Remove account**: `DELETE /api/v1/cards/:cardId` — ownership-checked; cascades to the card's transactions, balance snapshots, monthly budget and balance alert config.
 
 ### Failure modes
 
@@ -138,6 +167,15 @@ The access token is read from the encrypted `AkahuConnection` row. It is never a
 | `400 BAD_REQUEST` from a sync | A provider HTTP failure that is not retryable (`400`, `401`, `403`) or a non-`AKAHU_*` error. | `401` usually means the connection needs re-linking via OAuth. |
 | `401 UNAUTHORIZED` from a sync with personal mode configured | The session user's email does not match `AKAHU_PERSONAL_USER_EMAIL`. | Expected for every user but the configured one. The personal token is never a fallback: link that user through OAuth, or change the configured email. |
 | Backfill refuses a window | The window is outside the provider's historical allowance. | Narrow the window, or supply an explicit `--max-lookback-days` if the provider does not report `access_granted_at`. |
+
+## Inactive bank connections
+
+Akahu reports a per-account connection `status` on `/v1/accounts`. A connection that is not `ACTIVE` keeps answering with its last known snapshot: the provider returns no new transactions, but the request succeeds. The sync therefore used to report `complete: true` while the account silently stopped updating, and the app showed "Sync complete" for ever. Two rules follow, both enforced in `src/services/akahuAccountStatus.ts` and `src/routes/akahu.ts`.
+
+- **A sync names the accounts that need a reconnect.** `POST /api/v1/akahu/sync` answers with `reauthRequired: boolean` and `accountsNeedingReauth: [{ id, name, status }]`. An account needs a reconnect when its status is present and is neither `ACTIVE` nor `PENDING` (`PENDING` is a consent still in flight, not a broken connection). An account with no status is left alone: an absent status is unknown, not evidence of a broken connection.
+- **A sync that needs a reconnect is not a clean sync.** `complete` becomes `false` when `reauthRequired` is set, so a caller cannot read "Sync complete" off a connection that cannot deliver data. `complete: false` then means one of two things — the window was not traversed to the end, or an account has to be reconnected — and the two are told apart by `reauthRequired`.
+- **The checkpoint does not advance while a connection is inactive.** `AkahuConnection.lastSyncedAt` stays where it was, so the next sync re-requests the same window and the transactions accrued during the outage are picked up once the user reconnects. Advancing it would permanently skip the gap the user is about to care about.
+- **The mobile app owns the user-facing half.** It shows a persistent panel naming the accounts that need a reconnect and a **Reconnect Akahu** action, rather than a transient status string. The provider contract stays in the service: the app never sees an Akahu access token.
 
 ## Related documents
 

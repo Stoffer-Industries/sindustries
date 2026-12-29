@@ -27,6 +27,7 @@ import {
   ensureAkahuCards,
   upsertAkahuSettledTransactions
 } from '../services/akahuIngest';
+import { accountsNeedingReauth } from '../services/akahuAccountStatus';
 
 export const akahuRouter = Router();
 
@@ -195,6 +196,15 @@ akahuRouter.post(
         })
       ]);
 
+      // An account whose provider connection is no longer ACTIVE cannot
+      // deliver fresh data: Akahu keeps answering with the last known
+      // snapshot, so a sync against it fetches no new rows and still
+      // "completes". The caller is told which accounts need a reconnect
+      // instead of being handed a misleadingly clean result
+      // (task c92b31a0, AC1 + AC3).
+      const reauthAccounts = accountsNeedingReauth(accounts);
+      const reauthRequired = reauthAccounts.length > 0;
+
       // Traverse the settled-transaction window to exhaustion. A partial
       // traversal is reported as `complete: false` and never advances the
       // checkpoint (invariant I1).
@@ -236,7 +246,7 @@ akahuRouter.post(
       }
 
       // Upsert accounts into LinkedCard so the rest of the app can treat them "card-like".
-      const { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant } =
+      const { cardsByProviderId, balanceSnapshotsCreated, cardsSkippedCrossTenant, migrations } =
         await ensureAkahuCards({
           userId,
           accounts,
@@ -244,12 +254,19 @@ akahuRouter.post(
         });
 
       // Upsert transactions (idempotent by providerTransactionId).
-      const { created, updated, categorized: settledCategorized, skipped, skippedCrossTenant } =
-        await upsertAkahuSettledTransactions({
-          userId,
-          transactions: txns,
-          cardsByProviderId
-        });
+      const {
+        created,
+        updated,
+        categorized: settledCategorized,
+        skipped,
+        skippedCrossTenant,
+        deduplicated
+      } = await upsertAkahuSettledTransactions({
+        userId,
+        transactions: txns,
+        cardsByProviderId,
+        migrations
+      });
       // Pending rows are categorised too, so the reported total covers both.
       let categorized = settledCategorized;
 
@@ -305,7 +322,11 @@ akahuRouter.post(
       // idempotent by providerTransactionId).
       // Missing-card rows are not persisted. Keep the provider window open so
       // the next sync can retry them after the card mapping is repaired.
-      const checkpointAdvanced = traversalComplete && skipped === 0;
+      // The checkpoint does not advance while a connection is inactive: the
+      // next sync has to re-request the same window, so the transactions
+      // accrued during the outage are picked up once the user reconnects
+      // instead of being skipped for ever.
+      const checkpointAdvanced = traversalComplete && skipped === 0 && !reauthRequired;
       if (checkpointAdvanced) {
         await markAkahuSyncComplete({ userId, lastSyncedAt: new Date(syncEndMs) });
       }
@@ -314,17 +335,24 @@ akahuRouter.post(
       const alerts = await evaluateAlertsForUser({ userId, month });
       res.status(200).json({
         ok: true,
-        complete: traversalComplete,
+        // `complete` means "this sync reached a clean state". A traversal
+        // that did not finish, or a connection that needs a reconnect, is
+        // not a clean sync even when the provider answered every request.
+        complete: traversalComplete && !reauthRequired,
         checkpointAdvanced,
         pagesFetched,
         transactionsFetched: txns.length,
         accounts: accounts.length,
+        reauthRequired,
+        accountsNeedingReauth: reauthAccounts,
         created,
         updated,
         pendingCreated,
         balanceSnapshotsCreated,
         categorized,
         cardsSkippedCrossTenant,
+        cardsRepointed: migrations.size,
+        transactionsDeduplicated: deduplicated,
         transactionsSkippedNoCard: skipped,
         transactionsSkippedCrossTenant: skippedCrossTenant,
         refresh,
