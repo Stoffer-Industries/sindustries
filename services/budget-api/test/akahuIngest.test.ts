@@ -8,6 +8,8 @@ const linkedCardUpsert = vi.fn();
 const linkedCardUpdate = vi.fn();
 const linkedCardDelete = vi.fn();
 const snapshotCreate = vi.fn();
+const snapshotFindMany = vi.fn();
+const snapshotUpdateMany = vi.fn();
 const txFindUnique = vi.fn();
 const txFindMany = vi.fn();
 const txCreate = vi.fn();
@@ -22,7 +24,11 @@ vi.mock('../src/lib/prisma', () => ({
       update: linkedCardUpdate,
       delete: linkedCardDelete
     },
-    accountBalanceSnapshot: { create: snapshotCreate },
+    accountBalanceSnapshot: {
+      create: snapshotCreate,
+      findMany: snapshotFindMany,
+      updateMany: snapshotUpdateMany
+    },
     transaction: {
       findUnique: txFindUnique,
       findMany: txFindMany,
@@ -69,6 +75,8 @@ beforeEach(() => {
   linkedCardUpdate.mockReset();
   linkedCardDelete.mockReset();
   snapshotCreate.mockReset();
+  snapshotFindMany.mockReset();
+  snapshotUpdateMany.mockReset();
   txFindUnique.mockReset();
   txFindMany.mockReset();
   txCreate.mockReset();
@@ -278,6 +286,8 @@ describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
         }
       ]);
     txUpdateMany.mockResolvedValueOnce({ count: 0 });
+    snapshotFindMany.mockResolvedValueOnce([{ id: 'snap-dup' }]);
+    snapshotUpdateMany.mockResolvedValueOnce({ count: 1 });
     linkedCardDelete.mockResolvedValueOnce({ id: 'card-dup' });
     linkedCardUpdate.mockResolvedValueOnce({ id: 'card-old' });
 
@@ -292,6 +302,15 @@ describe('Akahu account migration (task 226ebe9e — AC1, AC2, AC4)', () => {
     expect(linkedCardDelete.mock.calls[0][0].where).toEqual({ id: 'card-dup' });
     expect(linkedCardUpdate.mock.calls[0][0].data.providerCardId).toBe('acc-new');
     expect(result.cardsByProviderId.get('acc-new')).toEqual({ id: 'card-old' });
+    // The duplicate card's balance snapshots are moved onto the survivor
+    // BEFORE the row is deleted, so they do not cascade away with it.
+    expect(snapshotUpdateMany.mock.calls[0][0]).toEqual({
+      where: { id: { in: ['snap-dup'] } },
+      data: { cardId: 'card-old' }
+    });
+    expect(snapshotUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      linkedCardDelete.mock.invocationCallOrder[0]
+    );
   });
 
   it('does not write a transaction that was already stored under the pre-migration id', async () => {

@@ -35,14 +35,19 @@
  *     transaction it had, the duplicate card's transactions are moved
  *     across, and only rows that are content-duplicates of the survivor are
  *     dropped — the same rule the ingest path applies (AC2). The duplicate
- *     card row is then deleted and the existing `onDelete: Cascade`
- *     relations take its remaining rows with it.
+ *     card's BALANCE SNAPSHOTS are moved onto the survivor too (they are the
+ *     same physical account's balance history, not duplicates), and the
+ *     survivor's balance is refreshed from the provider's live account, so
+ *     the repaired card does not keep the stale pre-migration balance. The
+ *     duplicate card row is then deleted and the existing `onDelete:
+ *     Cascade` relations take its remaining rows with it.
  *   - The script prints the before/after counts it read from the database,
  *     so the run can be verified by querying the same rows afterwards.
  */
 
 import { prisma } from '../src/lib/prisma';
 import { getAkahuConnectionForUser } from '../src/repos/akahuRepo';
+import { akahuAmountToCents } from '../src/services/akahuIngest';
 import { akahuGetAccounts } from '../src/services/akahuClient';
 import { akahuContentKey, mergeAkahuDuplicateCards } from '../src/services/akahuMigration';
 
@@ -139,6 +144,9 @@ async function main() {
 
       const survivorTxns = await transactionCount(survivor.id);
       const duplicateTxns = duplicate ? await transactionCount(duplicate.id) : 0;
+      const duplicateSnapshots = duplicate
+        ? await prisma.accountBalanceSnapshot.count({ where: { cardId: duplicate.id } })
+        : 0;
 
       // The content-duplicate count is read from the rows themselves, so the
       // plan states exactly how many transactions the merge would drop.
@@ -186,6 +194,16 @@ async function main() {
       } else {
         console.log('        no duplicate card row yet — only the re-point is needed');
       }
+      if (duplicate) {
+        console.log(
+          `        ${duplicateSnapshots} balance snapshot(s) move onto the survivor ` +
+            `(they would otherwise cascade away with the duplicate card row)`
+        );
+      }
+      console.log(
+        `        survivor balance is refreshed from the provider's live account ` +
+          `(${acc.balance?.current ?? 'unknown'}${acc.balance?.currency ? ` ${acc.balance.currency}` : ''})`
+      );
 
       if (!apply) continue;
 
@@ -196,9 +214,21 @@ async function main() {
         });
         console.log(
           `        moved ${merged.transactionsMoved} transactions across, ` +
-            `dropped ${merged.duplicateTransactionsDropped} content-duplicates`
+            `dropped ${merged.duplicateTransactionsDropped} content-duplicates, ` +
+            `moved ${merged.balanceSnapshotsMoved} balance snapshots across`
         );
       }
+      const capturedAt = new Date();
+      const currentBalanceCents = akahuAmountToCents(acc.balance?.current);
+      const availableBalanceCents = akahuAmountToCents(acc.balance?.available);
+      const balanceCurrency = acc.balance?.currency ?? null;
+      const balanceOverdrawn =
+        typeof acc.balance?.overdrawn === 'boolean' ? acc.balance.overdrawn : null;
+      const hasBalance =
+        currentBalanceCents !== null ||
+        availableBalanceCents !== null ||
+        balanceCurrency !== null ||
+        balanceOverdrawn !== null;
       await prisma.linkedCard.update({
         where: { id: survivor.id },
         data: {
@@ -207,7 +237,21 @@ async function main() {
           // keeps re-serving the pre-migration history under new transaction
           // ids, so without the marker the next sync writes it all again.
           providerCardMigratedFrom: previousProviderCardId,
-          providerCardMigratedAt: new Date()
+          providerCardMigratedAt: capturedAt,
+          // The survivor row IS the live account after the re-point, so it
+          // has to carry the provider's live balance. The pre-migration row
+          // was frozen at its last sync (Tom's card stopped on Dec 15), and
+          // the repair does not run a sync, so without this the repaired
+          // card would show a stale balance until the next Akahu sync.
+          ...(hasBalance
+            ? {
+                currentBalanceCents,
+                availableBalanceCents,
+                balanceCurrency,
+                balanceOverdrawn,
+                balanceUpdatedAt: capturedAt
+              }
+            : {})
         }
       });
 
