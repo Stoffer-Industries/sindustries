@@ -1924,7 +1924,15 @@ called (b) silently loses a marker.
 | 18 | `post_merge.rs:261` | `post_merge` | `PATCH` status=`acceptance` | the moved task's status | (b) |
 | 19 | `feedback_aggregate.rs:95` | `feedback_aggregate` | spec-drift un-check | the un-checked spec | (b) |
 
-**Totals: (a) 0 — (b) 14 — (c) 5.**
+**Totals: (a) 0 — (b) 15 — (c) 4.** The class-(c) sites are #2, #3, #5 and #11:
+the two capacity-gate closures (which read the `[implementer-prs]` marker
+through `is_delivered`) and the two sites whose refreshed value feeds
+`reconcile_workflow_attention`'s comment readers. **#13
+(`brain_spec_lifecycle.rs:858`) is (b), not (c):** the comment-reading
+consumer `structured_spec_reapproval_after_auto_revoke`
+(`brain_spec_lifecycle.rs:927`, called at `:773`) reads the **stage envelope's**
+task, which predates #13's refresh, and #13's refreshed value is superseded by
+#14 before any comment read.
 
 #### Finding 1 — there is no class (a) cut to make
 
@@ -1988,8 +1996,25 @@ the route's own comment (`tasks.ts:670-672`) states that the projection's
 route's". The doc paragraph is stale. The projection's real exclusions are the
 comment thread and the attention-owner audit details.
 
-#### Remaining AC1 work
+#### AC1 guard
 
-The AC1 verification also asks for "a test or lint [that] greps the call
-sites and fails if the table and the code disagree". The table above is
-delivered; that guard test is still outstanding.
+AC1's verification also asks for "a test or lint [that] greps the call sites
+and fails if the table and the code disagree". That guard is
+`tests/test_lobster_refetch_audit_table.py` — a Python unittest that re-derives
+the live `api_get_task(` call sites from `agents/workflows/feature-task/src`
+and compares them with the table above, site by site:
+
+```bash
+python -m unittest discover -s tests -p 'test_lobster_refetch_audit_table.py'
+```
+
+It fails when a call site has no row, a row has no call site, a row's recorded
+`file:line` has drifted, a row's enclosing function no longer matches the
+code, a class is not one of (a)/(b)/(c), or the totals line disagrees with the
+rows. CI runs it unconditionally in the `python workflow tests` job, so a
+future call site cannot land without a row in this table.
+
+The guard earned its keep on its first run: the totals line in the first draft
+of this section said **(a) 0 — (b) 14 — (c) 5** while the rows said 15 (b) and
+4 (c). The rows are right (see the note on #13 above); the totals line was
+wrong and is corrected above.
