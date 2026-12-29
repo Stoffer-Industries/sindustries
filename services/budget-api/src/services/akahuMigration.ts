@@ -75,9 +75,12 @@ export function akahuContentKey(t: ContentKeyInput): string {
  * The survivor keeps the full transaction history; the duplicate's rows are
  * moved across, EXCEPT the ones that are content-duplicates of a survivor
  * row — those are dropped, which is the whole point of the merge. The
- * duplicate card row is then deleted, and the existing `onDelete: Cascade`
- * relations take its remaining rows (dropped duplicate transactions, balance
- * snapshots, monthly budgets, balance alert config) with it.
+ * duplicate's BALANCE SNAPSHOTS are moved across as well: they belong to the
+ * same physical account, so they are re-pointed at the survivor rather than
+ * cascading away with the duplicate row. The duplicate card row is then
+ * deleted, and the existing `onDelete: Cascade` relations take its remaining
+ * rows (dropped duplicate transactions, monthly budgets, balance alert
+ * config) with it.
  *
  * The content match is COUNTED, not a set: two genuinely distinct
  * transactions can share a content key (same minute, same merchant, same
@@ -90,7 +93,11 @@ export function akahuContentKey(t: ContentKeyInput): string {
 export async function mergeAkahuDuplicateCards(params: {
   survivorCardId: string;
   duplicateCardId: string;
-}): Promise<{ transactionsMoved: number; duplicateTransactionsDropped: number }> {
+}): Promise<{
+  transactionsMoved: number;
+  duplicateTransactionsDropped: number;
+  balanceSnapshotsMoved: number;
+}> {
   const select = {
     id: true,
     occurredAt: true,
@@ -131,11 +138,29 @@ export async function mergeAkahuDuplicateCards(params: {
     });
   }
 
+  // The duplicate card row is about to be deleted, and its balance snapshots
+  // cascade with it. They are the same physical account's balance history,
+  // so they are re-pointed at the survivor FIRST — the survivor is the row
+  // that keeps the account, and a balance capture is not a duplicate of
+  // anything, it is data the account has.
+  const duplicateSnapshots = await prisma.accountBalanceSnapshot.findMany({
+    where: { cardId: params.duplicateCardId },
+    select: { id: true }
+  });
+  let balanceSnapshotsMoved = 0;
+  if (duplicateSnapshots.length > 0) {
+    const moved = await prisma.accountBalanceSnapshot.updateMany({
+      where: { id: { in: duplicateSnapshots.map((s) => s.id) } },
+      data: { cardId: params.survivorCardId }
+    });
+    balanceSnapshotsMoved = moved.count;
+  }
+
   // Deleting the duplicate card row cascades to everything still attached to
   // it — the dropped duplicate transactions included.
   await prisma.linkedCard.delete({ where: { id: params.duplicateCardId } });
 
-  return { transactionsMoved: moveIds.length, duplicateTransactionsDropped };
+  return { transactionsMoved: moveIds.length, duplicateTransactionsDropped, balanceSnapshotsMoved };
 }
 
 /**
