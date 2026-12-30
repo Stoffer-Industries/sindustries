@@ -46,6 +46,20 @@ export const LIST_REVISION_KEY = 'summary';
 export const PROJECTION_ETAG_CONTRACT_VERSION = 'tasks-projection-v1';
 
 /**
+ * The detail-route contract version (task `ea61dc67`, AC3).
+ *
+ * The detail payload is a SUPERSET of the compact projection payload — it
+ * carries the whole comment thread — so the two routes must never share a
+ * validator. Both routes read the SAME per-task revision, so without a
+ * distinct contract version a projection validator sent to the detail route
+ * would match and be answered `304` for a body the client never fetched: the
+ * client would then replay the projection as the task detail, silently
+ * dropping every comment. A separate contract version makes that cross-match
+ * impossible.
+ */
+export const DETAIL_ETAG_CONTRACT_VERSION = 'tasks-detail-v1';
+
+/**
  * The query parameters that can change a list response. Every one of them
  * has to be part of the query key: two requests that differ in any of these
  * produce different representations and therefore different validators.
@@ -163,6 +177,37 @@ export function buildProjectionEtag(
   scopeKey = ''
 ): string {
   return `W/"${PROJECTION_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(representationHash)}-${listQueryKeyHash(scopeKey)}"`;
+}
+
+/**
+ * Build the weak entity tag for ONE task's FULL detail representation
+ * (task `ea61dc67`, AC3).
+ *
+ * The three parts and the reasoning behind them are the projection
+ * validator's:
+ *
+ *  - `revision` is the durable PER-TASK revision row, the same row the
+ *    compact projection route reads. The triggers that advance it cover
+ *    every write that can change the detail payload: the task row, its
+ *    tags, its comments, its approvals, its attention owners and its
+ *    dependencies. The detail payload is a superset of the projection
+ *    payload, so one revision covers both routes.
+ *  - `representationHash` covers the non-database inputs that shape the
+ *    response — the resolved required-approvals policy, which decides the
+ *    gate verdicts the payload carries.
+ *  - `scopeKey` covers the authorization scope of the caller, so a cache
+ *    that ignores `Vary: Authorization` cannot replay one scope's body to
+ *    another scope.
+ *
+ * The validator carries no task data: a contract version and a counter,
+ * never a title, a body, a user id or a credential.
+ */
+export function buildDetailEtag(
+  revision: bigint | number | string,
+  representationHash = '',
+  scopeKey = ''
+): string {
+  return `W/"${DETAIL_ETAG_CONTRACT_VERSION}-${String(revision)}-${listQueryKeyHash(representationHash)}-${listQueryKeyHash(scopeKey)}"`;
 }
 
 /**

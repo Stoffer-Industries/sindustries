@@ -2191,15 +2191,60 @@ different credential. The path is part of the key, so a detail-route entry
 (`/tasks/:id/workflow-projection`) can never be confused for one another even
 though they share one file.
 
-**What the transport buys today: nothing on the detail route.** `GET /tasks/:id`
-has no `ETag` and no `304` branch — the service's only conditional paths are
-the list route (`tasks.ts:320-327`) and the projection route
-(`tasks.ts:703-716`). On the detail route the transport therefore stores
-nothing and every read stays a full `200`: it is **inert** until the server
-emits a validator. On the projection route the server's `ETag` already exists,
-so a read of that route is conditional from the first request.
+**What the transport buys today: a conditional read on the detail route.**
+`GET /tasks/:id` now emits a validator and has a `304` branch — the server
+half of AC3, shipped in the same PR as the client half. Before that change
+the service's only conditional paths were the list route
+(`tasks.ts:320-327`) and the projection route (`tasks.ts:703-716`), and on
+the detail route the transport therefore stored nothing: every read stayed a
+full `200`. The detail route's validator is described in the next section.
 
 **The transport picks no route.** It is route-agnostic and keyed by path, so
 the same module serves whichever route a call site ends up on. The per-site
-route selection — and the server change that goes with it — is the open design
-question on task `ea61dc67`, and is recorded there, not here.
+route selection — whether a call site should move to the compact projection
+route instead — is still open on task `ea61dc67`, and is recorded there, not
+here.
+
+#### The detail route's validator (task `ea61dc67` AC3 — the server half)
+
+`GET /tasks/:id` is the route the Lobster's Rust engine actually reads
+(`api_get_task`). It is the heaviest read in the fleet: it loads the task
+row, its tags, its **whole comment thread**, its approvals, its attention
+owners and its dependencies. The board sweep measured on task `ea61dc67`
+costs roughly **565** such reads per sweep, and the sweep is repeated by the
+engine's capacity gate once per stage-checked task.
+
+The route now answers a conditional request the same way the projection route
+already did:
+
+- the **durable per-task revision** (`TaskProjectionRevision`) is read
+  **before** the heavy query, so an unchanged task costs one small row read;
+- a matching `If-None-Match` is answered `304` **without** the comment
+  thread ever being loaded;
+- the validator is a weak `ETag` carrying a contract version, the per-task
+  revision, a hash of the resolved required-approvals policy and a hash of
+  the caller's authorization scope;
+- `Cache-Control: private, no-cache` and `Vary: Authorization` are set, so a
+  shared cache can never replay one scope's body to another scope.
+
+**The revision covers the whole payload.** The triggers that advance
+`TaskProjectionRevision` fire on writes to the task row, its tags, its
+comments, its approvals, its attention owners and its dependencies — exactly
+the set the detail route loads. The detail payload is a **superset** of the
+compact projection payload, so one per-task revision serves both routes and a
+write that changes the projection also changes the detail.
+
+**The detail and projection validators never cross-match.** Both routes read
+the same revision, so they would otherwise produce validators that differ
+only in the contract version — and a projection validator sent to the detail
+route would be answered `304` for a body the client never fetched, after
+which the client would replay the projection as the task detail and silently
+drop every comment. The detail route therefore carries its own contract
+version (`tasks-detail-v1`), distinct from the list (`tasks-summary-v2`) and
+projection (`tasks-projection-v1`) contracts.
+
+**A missing revision row is a deploy defect, not a cache miss.** If the
+revision row is absent but the task exists, the route answers `500` and logs
+the missing-migration error, rather than answering without a validator — a
+response with no validator would let a client hold a stale read forever. An
+unknown task id still answers `404`.

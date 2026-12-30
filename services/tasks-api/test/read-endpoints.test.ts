@@ -8,6 +8,7 @@ const prismaMock = {
   task: {
     findMany: vi.fn(),
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     create: vi.fn(),
     update: vi.fn()
   },
@@ -36,6 +37,7 @@ const prismaMock = {
   },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   taskListRevision: { findUnique: vi.fn() },
+  taskProjectionRevision: { findUnique: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn()
 };
@@ -85,6 +87,10 @@ describe('tasks api endpoints', () => {
     // The durable list revision row (task f597a4a3, AC3). The list route
     // reads it before every collection query.
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
   });
 
   it('GET /api/v1/tasks returns 503 when Prisma reports database quota exhaustion', async () => {
@@ -1205,6 +1211,10 @@ describe('GET /api/v1/tasks — list/detail gate parity (task 7db08a30)', () => 
     });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
   });
 
   it('keeps list/detail workflowGates in parity without shipping gate inputs (AC1)', async () => {
@@ -1333,6 +1343,10 @@ describe('GET /api/v1/tasks — filter parameter shape validation (task 7db08a30
     });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
   });
 
   // A repeated query parameter arrives as an array. Collapsing it to
@@ -1414,6 +1428,10 @@ describe('GET /api/v1/tasks — `q` matches a full task UUID (task 9c1ac684)', (
     });
     prismaMock.$transaction.mockImplementation(async (callback) => callback(prismaMock));
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
     prismaMock.task.findMany.mockResolvedValue([]);
   });
 
@@ -1471,6 +1489,10 @@ describe('GET /api/v1/tasks — `q` matches a full task UUID (task 9c1ac684)', (
       return ids.map((taskId) => ({ taskId, blocksQa: false }));
     });
       prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 7n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
       prismaMock.task.findMany.mockResolvedValue([]);
 
       const response = await authedRequest(createApp())
