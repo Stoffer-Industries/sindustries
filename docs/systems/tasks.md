@@ -1916,9 +1916,9 @@ below — see *Run-level redundancy — invocation multiplicity*.
 | 1 | `spec_check_ready.rs:125` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
 | 2 | `spec_check_ready.rs:236` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
 | 3 | `spec_check_ready.rs:513` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
-| 4 | `spec_check_ready.rs:1181` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
-| 5 | `spec_check_ready.rs:1290` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
-| 6 | `spec_check_ready.rs:1320` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
+| 4 | `spec_check_ready.rs:1213` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
+| 5 | `spec_check_ready.rs:1322` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
+| 6 | `spec_check_ready.rs:1352` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
 | 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
 | 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
 | 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
