@@ -2297,6 +2297,74 @@ route selection — whether a call site should move to the compact projection
 route instead — is still open on task `ea61dc67`, and is recorded there, not
 here.
 
+#### The transient-read retry: the Fly restart window
+
+A conditional read protects the *payload*. It does not protect the read from
+the **app being briefly absent**.
+
+The Tasks API is served by a single Fly Machine
+(`sindustries-platform-production`, machine `8d9905bed43548`). A Fly *secret
+write* — `flyctl secrets set` — is implemented as a **restart-only Machine
+deployment**: the running Machine is replaced. The repo already documents
+this (`infra/cloud/platform/platform-provision-secrets.mjs`, and
+`.github/workflows/deploy-staging-platform.yml`: "`flyctl secrets set` also
+restarts the app's Machines"), and the **production** deploy workflow writes
+secrets on **every** deploy
+(`.github/workflows/deploy-production-platform.yml`, step *Provision the
+production platform app and its secrets*).
+
+While the Machine is restarting, the Fly edge cannot reach it and answers
+every request with **HTTP 502**. That is not a statement about the request —
+it is the edge saying "the app behind me is briefly gone".
+
+**Measured, 2026-12-30** (the Task Lobsters soft fail, cron
+`3c2fa067-73a6-4c2d-a23b-71c78f3418c3`):
+
+| when | what |
+|---|---|
+| `18:57:31Z` | Fly release **v95** created — the secret write |
+| `18:57:38Z` | the Machine's `updated_at` — the restart landed |
+| `18:57:38Z` → | the Lobster's 9 per-task reads and the content Lobster's discovery read all answer **502**, in one burst at the end of the sweep |
+| ~`18:59:18Z` | the next probe answers normally |
+
+The blast radius was disproportionate to the blip: **9 of 94** tasks answered
+`status code 502`, so the Lobster returned `ok=false` and the cron reported a
+soft fail; and the content Lobster's discovery read never returned a body, so
+it wrote a **0-byte** capture.
+
+**The contract.** A read that fails transiently is retried within a bounded
+budget. The Rust half lives in `agents/workflows/feature-task/src/api_retry.rs`
+(`with_transient_retry`); the Python half in
+`agents/skills/ops/tasks-api/tasks_api_client.py`
+(`_read_with_transient_retry`). The two are deliberately identical, and the
+conditional-read rules above are unchanged — the retry sits **below** the
+conditional read, not inside it.
+
+- **Only idempotent reads retry.** A `GET` can be retried safely. A
+  `POST`/`PATCH`/`DELETE` cannot: a request that failed in transit may still
+  have been applied, so a blind retry can double-apply it. The write paths
+  are not wrapped.
+- **Only gateway-class statuses retry:** `502`, `503`, `504`. A `4xx` is
+  deterministic (a bad credential, a missing task, a conflicting state) and
+  retrying it only wastes the budget.
+- **`429` is deliberately NOT retried.** A rate limit is a signal to slow
+  down; retrying it from a many-task sweep amplifies the very pressure that
+  caused it.
+- **The budget is bounded.** One read retries for at most 60s of sleeping
+  (`1, 2, 4, 8, 15, 15, 15` seconds), which covers the measured restart
+  window with margin.
+- **A sustained outage fails fast.** After 3 consecutive reads have each
+  burned the whole budget, further reads fail immediately instead of
+  spending another minute each. Without this, a 94-task sweep against a dead
+  API would spend 94 × 60s rediscovering that the API is down. Any
+  successful read resets the counter.
+
+**What this does NOT fix.** The retry makes the clients *survive* the
+restart; it does not stop the restart. The provisioner still writes secrets
+on every deploy, so every production deploy still replaces the Machine and
+still produces a 502 window. Removing that write when the live values are
+unchanged is tracked separately.
+
 #### The detail route's validator (task `ea61dc67` AC3 — the server half)
 
 `GET /tasks/:id` is the route the Lobster's Rust engine actually reads

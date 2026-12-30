@@ -29,7 +29,6 @@ use serde_json::{Map, Value};
 
 use crate::{
     analytics::{analytics_events_url, chrono_like_now_iso, collect_paged_events},
-    api_client::handle_api_result,
     AnalyticsAction, AnalyticsArgs, Envelope, LobsterState, Task,
 };
 
@@ -72,9 +71,9 @@ pub(crate) fn analytics_replay(args: AnalyticsArgs) -> Result<Envelope> {
 pub(crate) fn fetch_replay_events(base_url: &str, task_id: &str) -> Result<Vec<Value>> {
     collect_paged_events(|cursor| {
         let url = analytics_events_url(base_url, task_id, cursor);
-        let body: Value = handle_api_result(
-            crate::api_client::authenticated_api_get_request(&url)?.call(),
-        )?;
+        // A GET is idempotent, so a transient 502 from the Fly edge (the
+        // Machine is restarting) is retried rather than failing the stage.
+        let body: Value = crate::api_client::authenticated_api_get_json(&url)?;
         Ok(body)
     })
 }

@@ -33,6 +33,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -288,28 +289,151 @@ def api_request(method: str, base_url: str, path: str, payload=None, *, token: s
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
 
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        # The OpenClaw secret-egress proxy (HTTP_PROXY/HTTPS_PROXY) exists to
-        # substitute protected secret sentinels into requests bound for
-        # approved *external* destinations. TASKS_API_BASE_URL is always a
-        # local service call and never carries a secret sentinel, but
-        # `urllib.request`'s default opener honours the ambient proxy env
-        # vars unconditionally (NO_PROXY is not set in most agent shells).
-        # That silently routed every Tasks API call through the egress
-        # proxy, which correctly refuses non-allowlisted destinations with
-        # an HTTP 502 ("Secret egress proxy refused the request."). This
-        # looked like an intermittent Tasks API outage (urllib 502 vs. a
-        # direct `curl` 200) for multiple agents' heartbeats on 2026-10-10.
-        # Use a proxy-free opener so Tasks API calls never traverse that
-        # proxy, regardless of the caller's environment.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # The OpenClaw secret-egress proxy (HTTP_PROXY/HTTPS_PROXY) exists to
+    # substitute protected secret sentinels into requests bound for
+    # approved *external* destinations. TASKS_API_BASE_URL is always a
+    # local service call and never carries a secret sentinel, but
+    # `urllib.request`'s default opener honours the ambient proxy env
+    # vars unconditionally (NO_PROXY is not set in most agent shells).
+    # That silently routed every Tasks API call through the egress
+    # proxy, which correctly refuses non-allowlisted destinations with
+    # an HTTP 502 ("Secret egress proxy refused the request."). This
+    # looked like an intermittent Tasks API outage (urllib 502 vs. a
+    # direct `curl` 200) for multiple agents' heartbeats on 2026-10-10.
+    # Use a proxy-free opener so Tasks API calls never traverse that
+    # proxy, regardless of the caller's environment.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def attempt():
+        # The request is rebuilt per attempt: urllib mutates a Request
+        # while it runs it, so reusing one across attempts is not safe.
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         with opener.open(req, timeout=30) as resp:
             body = resp.read().decode("utf-8")
             return json.loads(body) if body else {}
+
+    try:
+        if method.upper() == "GET":
+            # A GET is idempotent, so a transient gateway failure may be
+            # retried. A write may not: a request that failed in transit
+            # may still have been applied, so retrying it can double-apply
+            # it. See the retry contract above.
+            return _read_with_transient_retry(attempt, context=f"API {method} {path}")
+        return attempt()
     except Exception as e:  # noqa: BLE001
         print(f"API {method} {path} failed: {e}", file=sys.stderr)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Transient-read retry (the Fly restart window)
+# ---------------------------------------------------------------------------
+#
+# The Tasks API is served by a single Fly Machine
+# (`sindustries-platform-production`). A Fly *secret write* - `flyctl secrets
+# set` - is implemented as a restart-only Machine deployment: the running
+# Machine is replaced. The production deploy workflow writes secrets on every
+# deploy (`.github/workflows/deploy-production-platform.yml`, step "Provision
+# the production platform app and its secrets"), and the repo documents the
+# restart explicitly (`infra/cloud/platform/platform-provision-secrets.mjs`:
+# "`flyctl secrets set` does not just write the values: it also restarts ...").
+#
+# While the Machine is restarting, the Fly edge cannot reach it and answers
+# every request with HTTP 502. That is not a statement about the request: it
+# is the edge saying "the app behind me is briefly gone".
+#
+# Measured on 2026-12-30 (the Task Lobsters soft-fail, cron
+# `3c2fa067-73a6-4c2d-a23b-71c78f3418c3`): Fly release v95 was created at
+# 18:57:31Z (the secret write), the Machine's `updated_at` became 18:57:38Z
+# (the restart landed), and the Lobster's 9 per-task reads plus the content
+# Lobster's discovery read all answered 502 in one burst at the end of the
+# sweep. The content Lobster wrote a 0-BYTE capture because its discovery read
+# never returned a body.
+#
+# The contract:
+#
+# - Only idempotent reads retry. A GET can be retried safely; a POST/PATCH/
+#   DELETE cannot - a request that failed in transit may still have been
+#   applied, so a blind retry can double-apply it.
+# - Only gateway-class statuses retry: 502, 503, 504. A 4xx is deterministic
+#   (a bad credential, a missing task, a conflicting state) and retrying it
+#   only wastes the budget.
+# - 429 is deliberately NOT retried: a rate limit is a signal to slow down,
+#   and retrying it from a many-task sweep amplifies the pressure that
+#   caused it.
+# - The budget is bounded: one read retries for at most
+#   RETRY_BUDGET_SECONDS of sleeping, which covers the measured restart
+#   window with margin.
+# - A sustained outage fails fast: after CONSECUTIVE_EXHAUSTED_LIMIT
+#   consecutive reads have each burned the whole budget, further reads fail
+#   immediately instead of spending another minute each. Without this, a
+#   many-task sweep against a dead API would spend a full minute per task
+#   rediscovering that the API is down.
+#
+# The Rust half of the same contract lives in
+# `agents/workflows/feature-task/src/api_retry.rs`, so both halves of the
+# workflow survive the same restart window.
+
+TRANSIENT_STATUSES = frozenset({502, 503, 504})
+RETRY_BUDGET_SECONDS = 60.0
+RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0, 8.0, 15.0, 15.0, 15.0)
+CONSECUTIVE_EXHAUSTED_LIMIT = 3
+
+# Consecutive reads that exhausted their budget, plus the last transient
+# error, so the fast-fail path can chain the cause instead of dropping it.
+_transient_exhausted = 0
+_last_transient_error: BaseException | None = None
+
+
+def _is_transient_exception(exc: BaseException) -> bool:
+    """Is this failure one that a later attempt might not have?"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in TRANSIENT_STATUSES
+    if isinstance(exc, urllib.error.URLError):
+        # A connection refused/reset, a DNS failure or a timeout says
+        # nothing about whether the server is up.
+        return True
+    return False
+
+
+def _read_with_transient_retry(read, *, context: str):
+    """Run ``read`` with a bounded retry budget for transient failures.
+
+    ``read`` performs ONE attempt. A transient failure is retried with
+    backoff until the budget runs out; any other failure propagates
+    immediately and unchanged.
+    """
+    global _transient_exhausted, _last_transient_error
+
+    if _transient_exhausted >= CONSECUTIVE_EXHAUSTED_LIMIT:
+        error = RuntimeError(
+            f"{context}: the Tasks API was unreachable across "
+            f"{_transient_exhausted} consecutive reads, each using the full "
+            f"{RETRY_BUDGET_SECONDS:g}s retry budget; failing fast rather than "
+            f"retrying again"
+        )
+        if _last_transient_error is not None:
+            raise error from _last_transient_error
+        raise error
+
+    deadline = time.monotonic() + RETRY_BUDGET_SECONDS
+    delay_index = 0
+    while True:
+        try:
+            value = read()
+        except Exception as exc:  # noqa: BLE001
+            if not _is_transient_exception(exc):
+                raise
+            _last_transient_error = exc
+            delay = RETRY_DELAYS_SECONDS[min(delay_index, len(RETRY_DELAYS_SECONDS) - 1)]
+            delay_index += 1
+            if time.monotonic() + delay > deadline:
+                _transient_exhausted += 1
+                raise
+            time.sleep(delay)
+            continue
+        _transient_exhausted = 0
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -694,13 +818,20 @@ def conditional_get_json(
     if entry:
         request_headers["if-none-match"] = entry["etag"]
 
-    req = urllib.request.Request(url, headers=request_headers, method="GET")
-    try:
-        opener = _proxy_free_opener()
+    opener = _proxy_free_opener()
+
+    def attempt():
+        # Rebuilt per attempt: urllib mutates a Request while it runs it.
+        req = urllib.request.Request(url, headers=request_headers, method="GET")
         with opener.open(req, timeout=30) as resp:
             raw = resp.read().decode("utf-8")
-            body = json.loads(raw) if raw else {}
-            etag = resp.headers.get("ETag")
+            return json.loads(raw) if raw else {}, resp.headers.get("ETag")
+
+    try:
+        # A GET is idempotent, so a transient gateway failure may be
+        # retried. A 304 is NOT transient: it is the conditional-read
+        # success, and it propagates to the handler below unchanged.
+        body, etag = _read_with_transient_retry(attempt, context=f"API GET {path}")
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
             if entry is None:
