@@ -620,6 +620,21 @@ pub(crate) fn workflow_attention_owner(task: &Task) -> Option<String> {
                 // revoked row -- so the delivery owner owns the head and
                 // the persisted note names the fresh design owed.
                 task.assignee.clone()
+            } else if product_spec_parsing::tech_design_url(task).is_none() {
+                // The gate INPUT is missing: there is no `[tech-design] <url>`
+                // comment and no `[tech-design-not-required]` waiver, so the
+                // `tech_design` gate is outstanding only because nobody has
+                // produced a design to certify. The approver cannot approve
+                // a design that does not exist, so routing to the approver
+                // pages the wrong actor -- and pages her again on every
+                // sweep, because the gate stays outstanding until the input
+                // arrives (task `221d02ad`: four identical re-adds).
+                //
+                // The actor who owes the input is the delivery owner, so the
+                // head goes there instead. This mirrors the revoked-approval
+                // arm above: a gate the reviewer cannot act on is owned by
+                // the actor who owes it.
+                task.assignee.clone()
             } else {
                 Some("Quinn".to_string())
             }
@@ -1003,6 +1018,23 @@ pub(crate) fn workflow_attention_reason(task: &Task, owner: &str) -> String {
             .is_some_and(|assignee| owner.eq_ignore_ascii_case(assignee))
     {
         return "The tech design approval was revoked; the implementer owes a fresh tech design before delivery can proceed."
+            .to_string();
+    }
+    // A `ready` task whose design-gate INPUT is missing owes that input to
+    // the delivery owner. The note must name the specific input that is
+    // still missing rather than the generic delivery-evidence note, so a
+    // reader of the attention row can tell WHICH input is owed (task
+    // `221d02ad`).
+    if task.status == "ready"
+        && !product_spec_parsing::tech_design_approved_structured(task)
+        && !product_spec_parsing::tech_design_waived(task)
+        && product_spec_parsing::tech_design_url(task).is_none()
+        && task
+            .assignee
+            .as_deref()
+            .is_some_and(|assignee| owner.eq_ignore_ascii_case(assignee))
+    {
+        return "No tech design is posted: the delivery owner owes a `[tech-design] <url>` comment or a `[tech-design-not-required]` waiver before the design gate can be reviewed."
             .to_string();
     }
     match owner.to_ascii_lowercase().as_str() {
@@ -1669,6 +1701,15 @@ mod tests {
 
         let mut pending = routing_task("ready", &[]);
         pending.approvals = vec![approval_row("tech_design", "pending")];
+        // The approver owns the gate only once there is a design to certify:
+        // a posted `[tech-design]` comment is the gate's input.
+        pending.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
         assert_eq!(
             workflow_attention_owner(&pending),
             Some("Quinn".to_string())
@@ -1676,6 +1717,60 @@ mod tests {
         assert_eq!(
             workflow_attention_reason(&pending, "Quinn"),
             "Tech design approval is required before delivery can proceed."
+        );
+    }
+
+    // --- AC1-AC4: a cleared gate-owner row must not be re-added when the
+    // design-gate INPUT is missing (task 221d02ad) ---
+
+    #[test]
+    fn a_cleared_gate_owner_row_is_not_readded_when_the_design_input_is_missing() {
+        // AC4: the `221d02ad` sequence -- outstanding gate, no input, agent
+        // clear, next sweep. The approver's row must not come back with an
+        // identical note on the next sweep.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        // The agent cleared the approver's slot: the stack is empty.
+        task.attention_owners = vec![];
+        task.attention_owner_details = vec![];
+        assert!(product_spec_parsing::tech_design_url(&task).is_none());
+        assert!(!product_spec_parsing::tech_design_waived(&task));
+
+        let reconciled = reconciled_attention_owners(&task);
+        assert!(
+            !reconciled
+                .iter()
+                .any(|owner| owner.eq_ignore_ascii_case("Quinn")),
+            "the approver must not be re-paged: {reconciled:?}"
+        );
+        // AC3: the actor who owes the input is routed instead.
+        assert_eq!(reconciled, vec!["Rowan".to_string()]);
+        // AC2: the note names the specific input that is still missing.
+        let note = workflow_attention_reason(&task, "Rowan");
+        assert!(note.contains("tech design"), "{note}");
+        assert!(note.contains("[tech-design]"), "{note}");
+    }
+
+    #[test]
+    fn the_gate_owner_is_still_routed_once_a_design_is_posted() {
+        // Negative control for the conditional above: with the gate input in
+        // place the approver still owns the gate.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        task.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
+        assert_eq!(
+            workflow_attention_owner(&task),
+            Some("Quinn".to_string())
+        );
+        assert_eq!(
+            reconciled_attention_owners(&task),
+            vec!["Quinn".to_string()]
         );
     }
 
@@ -2641,11 +2736,21 @@ mod tests {
     }
 
     /// The baseline-acceptance suppression is specific to Tom's gate; Quinn
-    /// paging into an empty stack at `ready` (tech design) must be
-    /// unaffected.
+    /// paging into an empty stack at `ready` (tech design) must still
+    /// happen -- but only once the gate's INPUT exists. With no
+    /// `[tech-design]` comment and no `[tech-design-not-required]` waiver the
+    /// approver has nothing to certify, so the delivery owner -- who owes
+    /// the input -- is routed instead (task `221d02ad`).
     #[test]
     fn routing_still_pages_quinn_into_empty_stack_at_ready() {
-        let task = routing_task("ready", &[]);
+        let mut task = routing_task("ready", &[]);
+        task.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
         assert_eq!(
             crate::spec_check_ready::reconciled_attention_owners(&task),
             vec!["Quinn"]
