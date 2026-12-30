@@ -1900,6 +1900,13 @@ before the value is replaced by the next read or leaves the function:
 Where the audit is unsure, **(c) is the default**, because a site wrongly
 called (b) silently loses a marker.
 
+The class is a property of **one call site in one invocation**. It cannot
+express a read that is needed the first time and then repeated: a site that
+runs once per board member re-reads the same resource once per board member,
+and each of those reads is (c) at the site while all but the first are (a)
+redundancy **across invocations**. That second axis is recorded separately
+below — see *Run-level redundancy — invocation multiplicity*.
+
 #### The audit table
 
 | # | site | enclosing fn | preceding op | what the refreshed value is needed for at this site | class |
@@ -1924,7 +1931,10 @@ called (b) silently loses a marker.
 | 18 | `post_merge.rs:261` | `post_merge` | `PATCH` status=`acceptance` | the moved task's status | (b) |
 | 19 | `feedback_aggregate.rs:95` | `feedback_aggregate` | spec-drift un-check | the un-checked spec | (b) |
 
-**Totals: (a) 0 — (b) 15 — (c) 4.** The class-(c) sites are #2, #3, #5 and #11:
+**Totals: (a) 0 — (b) 15 — (c) 4.** The column counts **single call sites**;
+the capacity-gate sites also carry a **run-level** multiplicity that a
+per-call-site column cannot express — see *Run-level redundancy — invocation
+multiplicity* below. The class-(c) sites are #2, #3, #5 and #11:
 the two capacity-gate closures (which read the `[implementer-prs]` marker
 through `is_delivered`) and the two sites whose refreshed value feeds
 `reconcile_workflow_attention`'s comment readers. **#13
@@ -1934,11 +1944,79 @@ consumer `structured_spec_reapproval_after_auto_revoke`
 task, which predates #13's refresh, and #13's refreshed value is superseded by
 #14 before any comment read.
 
-#### Finding 1 — there is no class (a) cut to make
+#### Run-level redundancy — invocation multiplicity
+
+The class column answers one question: **does this site need the full
+resource?** It cannot answer "is this resource read once, or once per board
+member?", because a call site's identity does not change when the same site
+runs once per board member inside a single run. That second question is the
+larger one for the capacity gate, and the first draft of this audit missed
+it: it recorded **(a) 0**, which reads as "no reuse lever exists".
+
+**The two capacity-gate sites (#2, #3) are the only sites with a run-level
+multiplicity.** `spec_check_ready.rs:236` and `:513` call
+`lobster_state::resolve_delivery_state` (`lobster_state.rs:182-221`) with
+the closure `|task_id| api_client::api_get_task(&args.base_url, task_id)`.
+The function keeps the candidates whose `status == "doing"` and whose
+`assignee` is the implementer (`lobster_state.rs:194-201`) and
+**detail-fetches each one** (`lobster_state.rs:202`) — the list route
+carries no comment bodies, so the marker read needs the detail route. The
+gate runs **once per stage-checked task**, and `list_all_active_tasks`
+(`lobster_state.rs:95-116`) returns the whole board
+(`status=open|ready|doing|acceptance&limit=10000`).
+
+One board sweep therefore fetches, for every board member, the detail of
+every **other** `doing` task of the same implementer. At the board shape
+measured on 2026-12-30 (110 active tasks; Rowan 76 tasks / 8 `doing`, Lox 11
+/ 4) one sweep is:
+
+- Rowan: 76 stage-checked tasks × 7 other `doing` candidates = **532**
+- Lox: 11 × 3 = **33**
+- **~565 detail reads per board sweep**
+
+of which the first read of each task is the (c)-necessary one and the rest
+are re-reads of a resource the same run already holds. That is the shape of
+the hourly `:12` wave: the production `pg_stat_statements` delta for the
+detail route's comment-loading query is **560 / 562 / 1 042 / 1 058** calls
+across four consecutive sweeps, and roughly **74 of every 75** reads of a
+given `doing` task inside one sweep are re-reads.
+
+**Why this is class (a) at run level.** By the definition above, (a) is "the
+caller already holds the fresh resource from a prior response and re-fetches
+only to refresh it". Across one sweep that is literally what happens: the
+second board member's capacity check re-reads the detail of the same
+`doing` task the first board member's check read moments earlier in the
+same run, to see whether a delivery marker landed. The class column stays
+**(c)** because the site genuinely reads a marker comment — dropping the
+fetch would lose the marker — but the repetition is redundant work that the
+run does not have to do.
+
+**What it changes for AC2 and AC3.** The two levers cut different costs:
+
+- **reuse** (evaluate each implementer's delivery state once per run):
+  ~565 detail reads per sweep → ~14 (one per `doing` task), about **40×**
+  fewer calls, with **no new API surface**;
+- **conditional read** (a validator on `GET /tasks/:id`): every remaining
+  read becomes a `304` and the heavy comment-loading query stops running —
+  the request count does not fall, the payload and query cost do.
+
+The reuse lever is the larger one on request count, and it is the one a
+per-call-site audit cannot see. It is not free: each stage check is a
+**separate process**, so the reuse needs a persistence design — a
+short-lived per-run cache, or a server-projected `delivered` flag — and it
+must respect the crate's own divergence note (`lobster_state.rs:155-158`):
+the crate's counted set is a strict subset of the server's delivered set, so
+a reused value can only ever count **more** against the capacity limit,
+never fewer.
+
+#### Finding 1 — no class (a) cut at the call-site level
 
 The design's step 2 is "class (a) call sites: reuse the held resource … the
 call sites simply stop re-fetching." **The audit finds no class (a) site**, so
-that cut has an empty set. Two measured facts explain why:
+that cut has an empty set at the call-site level. The cut exists one level
+up, at the invocation level — see *Run-level redundancy — invocation
+multiplicity* above — but it is a run-level reuse, not a per-site deletion.
+Two measured facts explain why no single call site can be cut:
 
 1. **The preceding write's response cannot replace the read.**
    `PATCH /tasks/:id` re-reads the row with
