@@ -159,33 +159,114 @@ guard_staged() {
 # ---------------------------------------------------------------------------
 # Publish-time gate: refuse to push commits that carry a guarded path.
 # ---------------------------------------------------------------------------
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+# resolve_default_base <sha> -> prints a merge-base commit sha on stdout and
+# returns 0, or returns 1 when no remote-tracking default branch exists /
+# shares history with <sha>. There is no remote SHA to diff against for a
+# brand-new ref (or a manual invocation with no configured upstream), so a
+# REMOTE-TRACKING default branch is the next best "already known-good"
+# boundary - never the dawn of local history.
+#
+# Only remote-tracking refs (origin/main, origin/master) count: a bare local
+# "main"/"master" branch is not provably already on the remote - it could be
+# the very branch being pushed (a brand-new repo's first push of main, where
+# nothing is yet known-good) or an un-pushed local alias, and treating it as
+# a safe boundary would merge-base a branch against itself and silently
+# waive the scan.
+resolve_default_base() {
+  local sha="$1"
+  local candidate base
+  for candidate in origin/main origin/master; do
+    if git rev-parse --verify --quiet "$candidate" >/dev/null 2>&1; then
+      if base="$(git merge-base "$sha" "$candidate" 2>/dev/null)" && [ -n "$base" ]; then
+        printf '%s\n' "$base"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 guard_push() {
-  local tmp_objects
+  local tmp_objects tmp_stdin
   tmp_objects="$(mktemp "${TMPDIR:-/tmp}/publish-guard-objects.XXXXXX")"
-  trap 'rm -f "$tmp_objects"' EXIT
+  tmp_stdin="$(mktemp "${TMPDIR:-/tmp}/publish-guard-stdin.XXXXXX")"
+  trap 'rm -f "$tmp_objects" "$tmp_stdin"' EXIT
 
-  local range="HEAD"
-  if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
-    range="@{upstream}..HEAD"
-  fi
+  # Git invokes the pre-push hook with the ref-update lines
+  # (`<local ref> <local sha> <remote ref> <remote sha>`) on stdin, one line
+  # per ref being pushed, and this script runs from that hook without its
+  # stdin redirected, so it inherits the same protocol data. Buffer it first:
+  # a manual/test invocation has no such lines (immediate EOF), and that has
+  # to be told apart from "one line that happens to be blank".
+  cat >"$tmp_stdin" 2>/dev/null || true
 
-  # `rev-list --objects` lists every object reachable from the range together
-  # with its path, so a guarded path committed at any point in the range is
-  # named here, and the tip's own tree is covered by the same listing.
-  if ! git rev-list --objects "$range" >"$tmp_objects" 2>/dev/null; then
-    refuse_unresolved
+  local -a ranges=()
+  local saw_line=0
+  local local_ref local_sha remote_ref remote_sha
+  while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_ref" ] || continue
+    saw_line=1
+    if [ -z "$local_sha" ] || [ "$local_sha" = "$ZERO_SHA" ]; then
+      continue # deleting a ref: nothing new is being pushed
+    fi
+    if [ -n "$remote_sha" ] && [ "$remote_sha" != "$ZERO_SHA" ]; then
+      # The remote already has this ref: scope to exactly the commits this
+      # push adds on top of what the remote already has.
+      ranges+=("${remote_sha}..${local_sha}")
+    else
+      # A brand-new ref: there is no remote SHA to diff against. The base
+      # must not fall back to "all of local history" (the bug this fixes) -
+      # scope to the local default branch instead.
+      local base
+      if base="$(resolve_default_base "$local_sha")"; then
+        ranges+=("${base}..${local_sha}")
+      else
+        refuse_unresolved
+      fi
+    fi
+  done <"$tmp_stdin"
+
+  if [ "$saw_line" -eq 0 ]; then
+    # No ref-update lines were available: a manual or test invocation, not a
+    # real pre-push hook run. Describe "the push" the same way - prefer the
+    # configured upstream, then the local default branch - and only fall
+    # back to the full local history when neither exists (a throwaway repo
+    # with no remote and no main/master branch at all).
+    if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
+      ranges+=("@{upstream}..HEAD")
+    else
+      local base
+      if base="$(resolve_default_base HEAD)"; then
+        ranges+=("${base}..HEAD")
+      else
+        ranges+=("HEAD")
+      fi
+    fi
   fi
 
   local offenders=()
-  local line path
-  while IFS= read -r line; do
-    path="${line#* }"
-    [ "$path" = "$line" ] && continue
-    [ -n "$path" ] || continue
-    if is_guarded_path "$path"; then
-      offenders+=("$path")
+  local range
+  for range in "${ranges[@]}"; do
+    # `rev-list --objects` lists every object reachable from the range
+    # together with its path, so a guarded path committed at any point in
+    # the range is named here, and the tip's own tree is covered by the
+    # same listing.
+    if ! git rev-list --objects "$range" >"$tmp_objects" 2>/dev/null; then
+      refuse_unresolved
     fi
-  done <"$tmp_objects"
+
+    local line path
+    while IFS= read -r line; do
+      path="${line#* }"
+      [ "$path" = "$line" ] && continue
+      [ -n "$path" ] || continue
+      if is_guarded_path "$path"; then
+        offenders+=("$path")
+      fi
+    done <"$tmp_objects"
+  done
 
   if [ "${#offenders[@]}" -eq 0 ]; then
     echo "publish-guard: no scratch or daily-memory path in the commits about to be pushed (range $range)"

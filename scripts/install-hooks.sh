@@ -155,7 +155,11 @@ fi
 if [ -f scripts/ops/publish-guard.sh ]; then
   bash scripts/ops/publish-guard.sh --staged || exit 1
 else
-  echo "pre-commit: scripts/ops/publish-guard.sh is missing - the publish guard is NOT enforced on this checkout" >&2
+  # Fail closed: a guard that cannot be found cannot decide, and a path set
+  # it cannot resolve is a refusal per its own contract - not a warning that
+  # lets the commit through.
+  echo "pre-commit: scripts/ops/publish-guard.sh is missing - REFUSING (fail closed, the publish guard cannot be bypassed by removing it)" >&2
+  exit 1
 fi
 
 # 3. The secret scan.
@@ -193,7 +197,10 @@ fi
 if [ -f scripts/ops/publish-guard.sh ]; then
   bash scripts/ops/publish-guard.sh --push || exit 1
 else
-  echo "pre-push: scripts/ops/publish-guard.sh is missing - the publish guard is NOT enforced on this checkout" >&2
+  # Fail closed, matching the pre-commit hook above: a missing guard cannot
+  # resolve the path set, so it must refuse, not warn and let the push through.
+  echo "pre-push: scripts/ops/publish-guard.sh is missing - REFUSING (fail closed, the publish guard cannot be bypassed by removing it)" >&2
+  exit 1
 fi
 HOOK
 
