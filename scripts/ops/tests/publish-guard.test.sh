@@ -297,6 +297,12 @@ make_origin_and_clone() {
   git -C "$dir/seed" branch -m main
   git clone --quiet --bare "$dir/seed" "$dir/origin.git"
   git clone --quiet "$dir/origin.git" "$dir/work"
+  # Per-repo config is NOT carried by clone, and CI runners have no global
+  # git identity configured (unlike a developer workstation) - every clone
+  # used for a commit needs its own identity set explicitly.
+  git -C "$dir/work" config user.email "publish-guard-test@example.invalid"
+  git -C "$dir/work" config user.name "publish-guard test"
+  git -C "$dir/work" config commit.gpgsign false
 }
 
 # 7a. A branch with NO upstream, forked from a CLEAN origin/main: the first
