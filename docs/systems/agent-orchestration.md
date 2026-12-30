@@ -550,6 +550,44 @@ in three duplicated call-site wrappers.
 
 ---
 
+## 8. Publish Guard — what may enter this public repo
+
+This repo is **public**. On 2026-12-15 a publish path staged `.openclaw/tmp`
+(including two depot TLS private keys) and `memory/YYYY-MM-DD.md` into it.
+The published leaf certificates had already expired, so the exposure was
+harmless by accident; the same path publishing a live keypair would publish a
+working credential.
+
+**The control is `scripts/ops/publish-guard.sh`, not `.gitignore`.**
+`.gitignore` is a convention: it does not stop `git add -f`, a programmatic
+`git add <path>`, or `git commit -a` of an already-tracked path. The publish
+guard resolves the exact set of paths that is about to be published and
+**refuses** — offending path named, nothing staged — when any of them is under
+`.openclaw/` or `memory/`. Whole trees, no allow-list, fail closed: an
+unreadable path set is a refusal, not a pass.
+
+| Surface | Mode | What it does |
+|---|---|---|
+| `pre-commit` hook | `--staged` | resolves the staged path set, **drops** the offending paths from the index, refuses the commit |
+| `pre-push` hook | `--push` | refuses to push a history that carries those paths, even if the commit was made elsewhere |
+
+**Installing:** `scripts/install-hooks.sh` writes both hooks. It **preserves**
+a hook it did not write (moved to `pre-commit.preexisting` and delegated to),
+so installing it never removes the workspace repo's
+`openclaw-sindustries-main-guard` hook that refuses commits in the
+Edge-managed canonical checkout.
+
+**Tests:** `scripts/ops/tests/publish-guard.test.sh` — the contract test. It
+also proves the rule is load-bearing: with the refusal removed the suite
+fails (see task `b96af03b` AC3).
+
+**History is not rewritten.** A blob in a public repo stays reachable by SHA,
+so the exposure SHA `605305c5d01cf99591e11a243e4fbb471cfd2a38` is not an
+ancestor of `main` and cannot be purged by rewriting `main`. This is
+prevention at the publish path, not erasure.
+
+---
+
 ## See Also
 
 - `docs/systems/bookmark-workflow.md` — bookmark workflow state machine and script map
