@@ -81,4 +81,8 @@ artifacts/
 
 # OpenClaw local runtime scratch (TLS keys, build caches, compile cache).
 # Never committed: it holds locally-generated private key material.
-.openclaw/tmp/
+.openclaw/
+
+# Daily agent memory (YYYY-MM-DD.md journals) is workspace-local scratch and
+# must never be published into this PUBLIC repo (task b96af03b AC1).
+memory/
