@@ -2009,6 +2009,67 @@ the crate's counted set is a strict subset of the server's delivered set, so
 a reused value can only ever count **more** against the capacity limit,
 never fewer.
 
+#### Design note A'' — evaluate each implementer's delivery state once per sweep
+
+The run-level axis above names the redundancy but not the fix, and the fix
+has one constraint that decides its whole shape: **the ~76 stage checks of
+a board sweep are 76 separate processes.** Inside one process each
+`doing` candidate is already fetched exactly once, so an in-process memo
+buys nothing — the reuse has to span processes, or the reads have to move
+to a source that is already shared.
+
+That leaves three shapes. The first two remove the reads; the third makes
+them cheap, and none of them excludes the others.
+
+**Option 1 — server-projected `delivered` flag (tasks-api-owned).** The
+Tasks API projects, per task, whether a delivery marker exists
+(`delivered: true`), computed server-side from the same marker comment
+thread the crate reads today. The capacity gate then needs only the board
+LIST it already performs (`lobster_state.rs:95-116`): the projected flag
+travels with the list payload, the detail route is never called, and a
+sweep costs ~0 detail reads instead of ~565. This is the only shape that
+also removes the counted-set divergence (`lobster_state.rs:155-158`): the
+server's delivered set becomes the single source of truth the crate counts
+against, instead of a strict subset it reconstructs from comment text.
+Cost: a new server-side contract (the projection's field set) and a
+tasks-api change — it needs the API owner, not only the workflow owner.
+
+**Option 2 — cross-process short-lived cache (Lobster-owned).** A shared
+cache keyed by task id → delivery-marker state, written by the first
+process that reads a candidate and read by the other 75 within the sweep.
+No server change, and the crate's shape stays as it is. Cost: the cache
+has to live somewhere all 76 processes can see, which is new
+infrastructure on the Lobster side, and it is stale by construction — a
+marker posted mid-sweep is missed. The staleness fails **safe** only
+because of the subset rule: a reused value can count more against the
+capacity limit, never fewer (`lobster_state.rs:155-158`), so a stale
+cache can block an implementer who has in fact delivered, but cannot admit
+one who has not.
+
+**Option 3 — conditional read on the same route (AC3).** A validator on
+`GET /tasks/:id` leaves the request count unchanged (~565 per sweep) and
+makes every one of those requests a `304`, so the heavy comment-loading
+query stops running. This composes with Option 1 or Option 2 and is the
+shape AC3 describes today.
+
+**What each shape leaves open.** Options 1 and 2 change the *call shape*
+of the capacity-gate sites (#2 and #3 of the audit table): the per-site
+class column would then read (a) for those two sites, because the gate
+would hold the resolved state rather than re-read it — the run-level axis
+stays the record of the multiplicity, the per-site column stays the
+record of what the site needs. Both options also need the affected
+call-site tests to pass unmodified (AC4), and the after-window
+measurement (AC5) would be a per-sweep drop from ~554-565 to ~14
+(Options 1/2) or a drop in the detail query's rows with the request count
+unchanged (Option 3).
+
+**The decision this note exists for.** Options 1 and 2 are the same
+reduction with different owners: Option 1 removes the reads and the
+divergence but needs a tasks-api contract change; Option 2 needs no
+server change but adds cross-process cache infrastructure and a staleness
+window. Option 3 is orthogonal and can land either way. Nothing here has
+been implemented — this is the option set for the design decision.
+
 #### Finding 1 — no class (a) cut at the call-site level
 
 The design's step 2 is "class (a) call sites: reuse the held resource … the
