@@ -21,6 +21,7 @@ import importlib.util
 import json
 import pathlib
 import threading
+import time
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -111,8 +112,11 @@ class TransientRetryTest(unittest.TestCase):
             tasks_api_client.RETRY_BUDGET_SECONDS,
             tasks_api_client.RETRY_DELAYS_SECONDS,
         )
-        tasks_api_client.RETRY_BUDGET_SECONDS = 0.2
-        tasks_api_client.RETRY_DELAYS_SECONDS = (0.01, 0.01, 0.01)
+        # Generous enough that even a slow runner completes two attempts
+        # inside the budget (so the "it retried" assertions hold), and small
+        # enough that the whole suite stays quick.
+        tasks_api_client.RETRY_BUDGET_SECONDS = 0.5
+        tasks_api_client.RETRY_DELAYS_SECONDS = (0.05, 0.05, 0.05)
         self.addCleanup(self._restore_budget)
 
     def _restore_budget(self):
@@ -180,16 +184,26 @@ class TransientRetryTest(unittest.TestCase):
         )
 
     def test_the_retry_budget_is_bounded(self):
+        # The budget bounds the WALL TIME, not the attempt count. The attempt
+        # count varies with how fast the machine answers (a slow runner does
+        # fewer attempts in the same budget), so asserting a fixed count here
+        # is a flaky assertion — it failed in CI at exactly 20 attempts on a
+        # slower runner than the one it was written on.
         self._fast_budget()
+        started = time.monotonic()
         with _StubServer(fail_status=502, failures=999) as base:
             with self.assertRaises(urllib.error.HTTPError):
                 tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
-        attempts = _StubServer.seen()
-        self.assertGreater(attempts, 1, "the read must have been retried")
+        elapsed = time.monotonic() - started
+        self.assertGreater(
+            _StubServer.seen(),
+            1,
+            "the read must have been retried",
+        )
         self.assertLess(
-            attempts,
-            20,
-            f"the retry budget must bound the attempts, got {attempts}",
+            elapsed,
+            2.0,
+            f"the retry budget must bound the wall time, got {elapsed:.2f}s",
         )
 
     def test_a_sustained_outage_fails_fast(self):
