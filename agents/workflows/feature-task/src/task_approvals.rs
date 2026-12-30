@@ -255,7 +255,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// Order two timestamps. Parsed instants decide when both sides parse;
 /// otherwise the raw strings decide, which is correct for the API's
 /// normalised UTC RFC-3339 form.
-fn compare_timestamps(left: &str, right: &str) -> Ordering {
+pub(crate) fn compare_timestamps(left: &str, right: &str) -> Ordering {
     match (parse_rfc3339(left), parse_rfc3339(right)) {
         (Some(left_instant), Some(right_instant)) => left_instant.cmp(&right_instant),
         _ => left.cmp(right),
@@ -264,7 +264,7 @@ fn compare_timestamps(left: &str, right: &str) -> Ordering {
 
 /// Is `candidate_at` strictly newer than `reference_at`? A missing timestamp
 /// can never be shown to be newer, so it is treated as stale (R3).
-fn timestamp_is_newer(candidate_at: Option<&str>, reference_at: &str) -> bool {
+pub(crate) fn timestamp_is_newer(candidate_at: Option<&str>, reference_at: &str) -> bool {
     let Some(candidate_at) = candidate_at else {
         return false;
     };
