@@ -529,6 +529,8 @@ The two filters combine via AND: a UI can show "Quinn's outstanding gates AND th
 - Resolving one attention owner (PATCH replacement) does not affect other attention owners, workflow-gate ownership, dependencies, or `task.blocked`.
 - Changing `taskType` does not retroactively create or remove attention-owner rows; attention is decoupled from task-type policy.
 
+**Workflow-owned head row (feature-task lobster):** the lobster writes one managed head slot, and it adds the `tech_design` gate owner only when the gate's INPUT exists — a posted `[tech-design] <url>` comment or a `[tech-design-not-required] <reason>` waiver. A gate with no input is outstanding only because nobody has produced a design to certify, so the approver cannot act on it: the head goes to the delivery assignee, the actor who owes the input, and the persisted note names the specific input that is still missing. Clearing the stack therefore reveals the delivery assignee instead of re-paging the approver on every sweep (task `8399197b`, repro `221d02ad`).
+
 **Cross-row validation contract for `PATCH /tasks/:id` with `attentionOwners`** (AC7, AC8 of task `66054ab4`):
 
 - The PATCH handler never writes to the `TaskDependency` table. `prisma.taskDependency.deleteMany` and `prisma.taskDependency.createMany` are not invoked as a side effect of an attention-owner PATCH — either full-replacement or `[]` clear.
