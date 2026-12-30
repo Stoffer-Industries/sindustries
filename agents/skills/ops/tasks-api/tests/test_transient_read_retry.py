@@ -1,0 +1,255 @@
+"""Contract tests for the bounded transient-read retry.
+
+The Tasks API runs on a single Fly Machine, and `flyctl secrets set` — which
+the production deploy workflow runs on every deploy — replaces that Machine.
+While it is restarting, the Fly edge answers every read with HTTP 502. That
+is what failed the Task Lobsters on 2026-12-30 (cron
+`3c2fa067-73a6-4c2d-a23b-71c78f3418c3`): 9 of 94 tasks answered 502 and the
+content Lobster wrote a 0-byte capture because its discovery read never
+returned a body.
+
+These tests pin the contract:
+
+- a transient 502/503/504 is retried, and the read eventually succeeds;
+- a 4xx is NOT retried (it is deterministic);
+- a write is NOT retried (it is not idempotent);
+- the retry budget is bounded;
+- a sustained outage fails fast instead of spending a minute per task.
+"""
+
+import importlib.util
+import json
+import pathlib
+import threading
+import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+MODULE_PATH = pathlib.Path(__file__).parents[1] / "tasks_api_client.py"
+SPEC = importlib.util.spec_from_file_location("tasks_api_client", MODULE_PATH)
+tasks_api_client = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(tasks_api_client)
+
+
+class _StubHandler(BaseHTTPRequestHandler):
+    """A stub Tasks API that fails the first N reads with a given status."""
+
+    fail_status = 502
+    failures_remaining = 0
+    seen = 0
+
+    def do_GET(self):  # noqa: N802 - http.server's naming
+        type(self).seen += 1
+        if type(self).failures_remaining > 0:
+            type(self).failures_remaining -= 1
+            body = b""
+            self.send_response(type(self).fail_status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = json.dumps({"data": [{"id": "task-1"}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", 'W/"stub-etag"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802 - http.server's naming
+        type(self).seen += 1
+        if type(self).failures_remaining > 0:
+            type(self).failures_remaining -= 1
+            self.send_response(type(self).fail_status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = b'{"data":{"id":"task-1"}}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):  # keep the test output quiet
+        return
+
+
+class _StubServer:
+    """A stub Tasks API on a loopback port."""
+
+    def __init__(self, fail_status=502, failures=0):
+        _StubHandler.fail_status = fail_status
+        _StubHandler.failures_remaining = failures
+        _StubHandler.seen = 0
+        self.httpd = HTTPServer(("127.0.0.1", 0), _StubHandler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return f"http://127.0.0.1:{self.httpd.server_port}/api/v1"
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+    @staticmethod
+    def seen():
+        return _StubHandler.seen
+
+
+class TransientRetryTest(unittest.TestCase):
+    def setUp(self):
+        tasks_api_client._transient_exhausted = 0
+        tasks_api_client._last_transient_error = None
+
+    def _fast_budget(self):
+        """Shrink the budget so the bounded-retry tests run in milliseconds."""
+        self._saved = (
+            tasks_api_client.RETRY_BUDGET_SECONDS,
+            tasks_api_client.RETRY_DELAYS_SECONDS,
+        )
+        tasks_api_client.RETRY_BUDGET_SECONDS = 0.2
+        tasks_api_client.RETRY_DELAYS_SECONDS = (0.01, 0.01, 0.01)
+        self.addCleanup(self._restore_budget)
+
+    def _restore_budget(self):
+        (
+            tasks_api_client.RETRY_BUDGET_SECONDS,
+            tasks_api_client.RETRY_DELAYS_SECONDS,
+        ) = self._saved
+
+    # -- the contract -----------------------------------------------------
+
+    def test_a_transient_502_is_retried_until_the_read_succeeds(self):
+        with _StubServer(fail_status=502, failures=2) as base:
+            status, body, from_cache = tasks_api_client.conditional_get_json(
+                base, "/tasks?limit=5", {}, fresh=True
+            )
+        self.assertEqual(status, 200)
+        self.assertFalse(from_cache)
+        self.assertEqual(body["data"][0]["id"], "task-1")
+        self.assertEqual(
+            _StubServer.seen(),
+            3,
+            "the read must be attempted once per failure plus one success",
+        )
+
+    def test_a_transient_503_is_retried(self):
+        with _StubServer(fail_status=503, failures=1) as base:
+            status, _body, _from_cache = tasks_api_client.conditional_get_json(
+                base, "/tasks?limit=5", {}, fresh=True
+            )
+        self.assertEqual(status, 200)
+
+    def test_a_client_error_is_not_retried(self):
+        with _StubServer(fail_status=401, failures=5) as base:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+        self.assertEqual(caught.exception.code, 401)
+        self.assertEqual(
+            _StubServer.seen(),
+            1,
+            "a 401 is deterministic and must not be retried",
+        )
+
+    def test_a_rate_limit_is_not_retried(self):
+        with _StubServer(fail_status=429, failures=5) as base:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+        self.assertEqual(caught.exception.code, 429)
+        self.assertEqual(
+            _StubServer.seen(),
+            1,
+            "a 429 must not be retried: retrying amplifies the pressure",
+        )
+
+    def test_a_write_is_not_retried(self):
+        with _StubServer(fail_status=502, failures=5) as base:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                tasks_api_client.api_request(
+                    "POST", base, "/tasks", {"note": "hello"}
+                )
+        self.assertEqual(caught.exception.code, 502)
+        self.assertEqual(
+            _StubServer.seen(),
+            1,
+            "a write is not idempotent and must not be retried",
+        )
+
+    def test_the_retry_budget_is_bounded(self):
+        self._fast_budget()
+        with _StubServer(fail_status=502, failures=999) as base:
+            with self.assertRaises(urllib.error.HTTPError):
+                tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+        attempts = _StubServer.seen()
+        self.assertGreater(attempts, 1, "the read must have been retried")
+        self.assertLess(
+            attempts,
+            20,
+            f"the retry budget must bound the attempts, got {attempts}",
+        )
+
+    def test_a_sustained_outage_fails_fast(self):
+        self._fast_budget()
+        with _StubServer(fail_status=502, failures=999) as base:
+            for _ in range(tasks_api_client.CONSECUTIVE_EXHAUSTED_LIMIT):
+                with self.assertRaises(urllib.error.HTTPError):
+                    tasks_api_client.conditional_get_json(
+                        base, "/tasks?limit=5", {}, fresh=True
+                    )
+            attempts_before = _StubServer.seen()
+            with self.assertRaises(Exception) as caught:
+                tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+        self.assertEqual(
+            _StubServer.seen(),
+            attempts_before,
+            "a read after the limit must fail without touching the API",
+        )
+        self.assertIn("failing fast", str(caught.exception))
+
+    def test_a_successful_read_resets_the_failure_counter(self):
+        self._fast_budget()
+        with _StubServer(fail_status=502, failures=999) as base:
+            with self.assertRaises(urllib.error.HTTPError):
+                tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+            self.assertEqual(tasks_api_client._transient_exhausted, 1)
+        with _StubServer(fail_status=502, failures=0) as base:
+            status, _body, _from_cache = tasks_api_client.conditional_get_json(
+                base, "/tasks?limit=5", {}, fresh=True
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(tasks_api_client._transient_exhausted, 0)
+
+
+class RetryContractConstantsTest(unittest.TestCase):
+    """The constants themselves are part of the contract."""
+
+    def test_the_budget_covers_the_measured_restart_window(self):
+        total = sum(tasks_api_client.RETRY_DELAYS_SECONDS)
+        self.assertGreaterEqual(
+            total,
+            60,
+            "the retry sleeps must cover a Machine restart",
+        )
+        self.assertLessEqual(
+            total,
+            120,
+            "the retry sleeps must not hold a sweep for minutes",
+        )
+
+    def test_only_gateway_statuses_are_retried(self):
+        self.assertEqual(
+            set(tasks_api_client.TRANSIENT_STATUSES),
+            {502, 503, 504},
+        )
+
+    def test_the_budget_is_a_positive_number_of_seconds(self):
+        self.assertGreater(tasks_api_client.RETRY_BUDGET_SECONDS, 0)
+        self.assertGreaterEqual(tasks_api_client.CONSECUTIVE_EXHAUSTED_LIMIT, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

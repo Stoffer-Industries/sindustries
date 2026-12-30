@@ -163,6 +163,38 @@ pub(crate) fn authenticated_api_get_request(url: &str) -> Result<ureq::Request> 
     Ok(ureq::get(url).set("Authorization", &lobster_authorization_header()?))
 }
 
+/// A GET that carries the bearer token, with a bounded retry for transient
+/// gateway failures.
+///
+/// A GET is idempotent, so retrying a 502/503/504 is safe. The Tasks API
+/// produces those transiently whenever its single Fly Machine is replaced —
+/// `flyctl secrets set` is a restart-only Machine deployment, and the
+/// production deploy workflow runs it on every deploy. See
+/// `crate::api_retry` for the measured instance and the exact contract.
+///
+/// The structured `ApiStatusError` is preserved for the non-transient
+/// failures, so callers that match on a status code or an error code keep
+/// working.
+pub(crate) fn authenticated_api_get_json(url: &str) -> Result<Value> {
+    let authorization = lobster_authorization_header()?;
+    let response = crate::api_retry::with_transient_retry(
+        &format!("API GET {url} failed"),
+        |err| match *err {
+            ureq::Error::Status(status, response) => {
+                anyhow::Error::new(api_status_error(status, response))
+            }
+            other => anyhow::Error::new(other),
+        },
+        || {
+            ureq::get(url)
+                .set("Authorization", &authorization)
+                .call()
+                .map_err(Box::new)
+        },
+    )?;
+    Ok(response.into_json()?)
+}
+
 /// Build the `Authorization` header value for the Lobster's own reads.
 ///
 /// The Tasks API is Clerk-gated: every endpoint, including the list and

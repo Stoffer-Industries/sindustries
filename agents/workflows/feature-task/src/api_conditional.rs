@@ -267,14 +267,23 @@ pub(crate) fn conditional_get_json(
     let cache_file = cache_path();
     let entry = cache_lookup(&cache_file, base, &scope, path);
 
-    let mut request = ureq::get(&url).set("Authorization", authorization);
-    if let Some(entry) = entry.as_ref() {
-        request = request.set("If-None-Match", &entry.etag);
-    }
-
-    let response = request
-        .call()
-        .map_err(|err| anyhow::Error::new(err).context(format!("API GET {path} failed")))?;
+    // A GET is idempotent, so a transient gateway failure may be retried.
+    // The reason it needs to be: the Tasks API runs on a single Fly Machine,
+    // and `flyctl secrets set` (which the production deploy workflow runs on
+    // every deploy) replaces that Machine. While it is restarting, the Fly
+    // edge answers every read with 502 — see `crate::api_retry` for the
+    // measured instance and the exact contract.
+    let response = crate::api_retry::with_transient_retry(
+        &format!("API GET {path} failed"),
+        |err| anyhow::Error::new(*err),
+        || {
+            let mut request = ureq::get(&url).set("Authorization", authorization);
+            if let Some(entry) = entry.as_ref() {
+                request = request.set("If-None-Match", &entry.etag);
+            }
+            request.call().map_err(Box::new)
+        },
+    )?;
     let status = response.status();
 
     if status == 304 {
@@ -354,6 +363,25 @@ mod tests {
                 status: "304 Not Modified",
                 headers: Vec::new(),
                 body: String::new(),
+            }
+        }
+
+        /// What the Fly edge returns while the app's only Machine is
+        /// restarting (`flyctl secrets set` replaces it).
+        fn bad_gateway() -> Self {
+            StubResponse {
+                status: "502 Bad Gateway",
+                headers: Vec::new(),
+                body: String::new(),
+            }
+        }
+
+        /// A deterministic client error, which must never be retried.
+        fn unauthorized() -> Self {
+            StubResponse {
+                status: "401 Unauthorized",
+                headers: vec![("Content-Type", "application/json")],
+                body: "{\"error\":{\"code\":\"AUTH_REQUIRED\"}}".to_string(),
             }
         }
 
@@ -468,6 +496,54 @@ mod tests {
 
             cache_store(path, "http://origin", "scope", "/tasks/t1", None);
             assert!(cache_lookup(path, "http://origin", "scope", "/tasks/t1").is_none());
+        });
+    }
+
+    #[test]
+    fn a_transient_502_is_retried_until_the_read_succeeds() {
+        // The Tasks API runs on a single Fly Machine, and the production
+        // deploy workflow runs `flyctl secrets set` on every deploy, which
+        // replaces that Machine. While it is restarting, the Fly edge
+        // answers every read with 502. The read must survive that instead of
+        // failing the whole sweep.
+        crate::api_retry::reset_consecutive_exhausted();
+        with_temp_cache(|_path| {
+            let (base_url, server) = spawn_stub(vec![
+                StubResponse::bad_gateway(),
+                StubResponse::ok("{\"data\":{\"id\":\"t1\"}}"),
+            ]);
+
+            let read = conditional_get_json(&base_url, "/tasks/t1", "Bearer token-a")
+                .expect("a transient 502 must be retried, not surfaced");
+            assert_eq!(read.status, 200);
+            assert_eq!(read.body["data"]["id"], "t1");
+
+            let requests = server.join().expect("stub server thread");
+            assert_eq!(
+                requests.len(),
+                2,
+                "the read must be attempted again after the 502"
+            );
+        });
+    }
+
+    #[test]
+    fn a_401_is_not_retried() {
+        // A 401 is deterministic: the credential will not become valid by
+        // trying again, and the structured error must survive.
+        crate::api_retry::reset_consecutive_exhausted();
+        with_temp_cache(|_path| {
+            let (base_url, server) = spawn_stub(vec![StubResponse::unauthorized()]);
+
+            let error = conditional_get_json(&base_url, "/tasks/t1", "Bearer token-a")
+                .expect_err("a 401 must not be retried");
+            assert!(
+                format!("{error:#}").contains("401"),
+                "the status must survive: {error:#}"
+            );
+
+            let requests = server.join().expect("stub server thread");
+            assert_eq!(requests.len(), 1, "a 401 must not be retried");
         });
     }
 

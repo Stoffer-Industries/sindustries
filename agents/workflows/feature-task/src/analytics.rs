@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-use crate::{api_client::handle_api_result, StageArgs, Task};
+use crate::{StageArgs, Task};
 
 /// Capacity vs quality classification for a single gate failure string.
 ///
@@ -254,9 +254,9 @@ fn fetch_task_events(args: &StageArgs, task_id: &str) -> Vec<Value> {
     let base_url = args.base_url.trim_end_matches('/');
     let result = collect_paged_events(|cursor| {
         let url = analytics_events_url(base_url, task_id, cursor);
-        let body: Value = handle_api_result(
-            crate::api_client::authenticated_api_get_request(&url)?.call(),
-        )?;
+        // A GET is idempotent, so a transient 502 from the Fly edge (the
+        // Machine is restarting) is retried rather than failing the stage.
+        let body: Value = crate::api_client::authenticated_api_get_json(&url)?;
         Ok(body)
     });
     match result {
