@@ -1864,6 +1864,15 @@ jobs:
       - name: Contract test for secret-scan enforcement
         run: bash infra/cloud/scripts/tests/secret-scan-enforcement.test.sh
 
+      - name: Contract test for the publish guard
+        # Task b96af03b (AC2/AC3): the publish guard is the source-level rule
+        # that refuses to carry local scratch or daily memory into this PUBLIC
+        # repo. Its contract test proves the refusal works, that it does not
+        # block an ordinary commit, and - through the mutation check - that
+        # the rule is load-bearing. It runs beside the secret scan because the
+        # two controls cover the same path: the path rule and the content rule.
+        run: bash scripts/ops/tests/publish-guard.test.sh
+
   secret-scan-pr-body:
     name: secret scan (PR body)
     runs-on: ubuntu-latest
