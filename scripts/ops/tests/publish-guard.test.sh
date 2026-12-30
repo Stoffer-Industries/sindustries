@@ -11,6 +11,20 @@
 #   4. FAIL-CLOSED  an unreadable path set is a refusal, not a pass.
 #   5. PUSH      the publish-time gate refuses a history that carries a
 #                guarded path, and passes a clean history.
+#   6. HOOK WIRING  the installer wires the guard into a real pre-commit
+#                hook (below).
+#   7. PUSH SCOPING (Quinn's 2026-12-30 review)  a new branch's first push
+#                is not refused over a guarded path that lives only in the
+#                remote default branch's PRIOR history, outside what this
+#                push actually carries: (a) a branch with no upstream at
+#                all, and (b) a branch forked from a default branch whose
+#                history carries a guarded path the push itself does not.
+#                Both drive guard_push() through the real pre-push stdin
+#                protocol (`<local ref> <local sha> <remote ref> <remote
+#                sha>`), not a manual invocation.
+#   8. FAIL-CLOSED HOOK (Quinn's 2026-12-30 review)  the installed
+#                pre-commit/pre-push hooks refuse, rather than warn and
+#                proceed, when scripts/ops/publish-guard.sh is missing.
 #
 # Run: bash scripts/ops/tests/publish-guard.test.sh
 
@@ -259,6 +273,150 @@ if [ -z "$(staged_paths "$REPO")" ]; then
 else
   check
   fail "wiring: the guarded path is still staged after the refused commit"
+fi
+
+# --- 7. PUSH SCOPING (Quinn's 2026-12-30 review) ----------------------------
+# Both cases drive guard_push() through the REAL pre-push stdin protocol, so
+# they prove the fix end to end, not just the merge-base helper in isolation.
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+# make_origin_and_clone <dir> -> a bare "origin" at <dir>/origin.git plus a
+# clone at <dir>/work with that remote configured, so origin/main is a real
+# remote-tracking ref (not a same-repo local branch of the same name).
+make_origin_and_clone() {
+  local dir="$1"
+  mkdir -p "$dir/seed"
+  make_repo "$dir/seed"   # make_repo already places the guard at
+                           # scripts/ops/publish-guard.sh in the working tree
+  printf 'root\n' >"$dir/seed/root.txt"
+  # Commit the guard script itself alongside root.txt so it is part of
+  # origin/main's published history - every branch cloned/forked from
+  # origin/main (below) needs it on disk to run `--push` against.
+  git -C "$dir/seed" add root.txt scripts/ops/publish-guard.sh
+  git -C "$dir/seed" commit --quiet -m "root commit (includes publish guard)"
+  git -C "$dir/seed" branch -m main
+  git clone --quiet --bare "$dir/seed" "$dir/origin.git"
+  git clone --quiet "$dir/origin.git" "$dir/work"
+}
+
+# 7a. A branch with NO upstream, forked from a CLEAN origin/main: the first
+#     push of a brand-new branch must not be refused just because it has no
+#     upstream yet.
+REPO_DIR="$WORK_DIR/push-scope-no-upstream"
+make_origin_and_clone "$REPO_DIR"
+WORK="$REPO_DIR/work"
+git -C "$WORK" checkout --quiet -b feature-clean
+printf 'feature\n' >"$WORK/feature.txt"
+git -C "$WORK" add feature.txt
+git -C "$WORK" commit --quiet -m "clean feature commit"
+LOCAL_SHA="$(git -C "$WORK" rev-parse HEAD)"
+if git -C "$WORK" rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
+  check; fail "push-scope: feature-clean unexpectedly has an upstream already"
+else
+  check; pass "push-scope: feature-clean has no upstream (the condition under test)"
+fi
+if (cd "$WORK" && printf 'refs/heads/feature-clean %s refs/heads/feature-clean %s\n' "$LOCAL_SHA" "$ZERO_SHA" | bash scripts/ops/publish-guard.sh --push >/dev/null 2>&1); then
+  check
+  pass "push-scope: a no-upstream branch with no guarded content is not refused"
+else
+  check
+  fail "push-scope: a no-upstream branch with no guarded content was refused"
+fi
+
+# 7b. A branch whose HISTORY (via its origin/main fork point) carries a
+#     guarded path that the push itself does not carry: scoping to the
+#     merge-base must exclude that pre-existing offender, not re-flag it on
+#     every push of every descendant branch.
+REPO_DIR="$WORK_DIR/push-scope-dirty-history"
+make_origin_and_clone "$REPO_DIR"
+SEED="$REPO_DIR/seed"
+mkdir -p "$SEED/memory"
+printf 'journal\n' >"$SEED/memory/2026-12-11.md"
+git -C "$SEED" add -f memory/2026-12-11.md
+git -C "$SEED" commit --quiet -m "accidental memory commit (already on origin/main)"
+git -C "$SEED" push --quiet "$REPO_DIR/origin.git" main
+WORK="$REPO_DIR/work"
+git -C "$WORK" fetch --quiet origin
+git -C "$WORK" checkout --quiet -b feature-on-dirty-main origin/main
+printf 'feature\n' >"$WORK/feature2.txt"
+git -C "$WORK" add feature2.txt
+git -C "$WORK" commit --quiet -m "clean feature commit on top of dirty main"
+LOCAL_SHA="$(git -C "$WORK" rev-parse HEAD)"
+if (cd "$WORK" && printf 'refs/heads/feature-on-dirty-main %s refs/heads/feature-on-dirty-main %s\n' "$LOCAL_SHA" "$ZERO_SHA" | bash scripts/ops/publish-guard.sh --push >/dev/null 2>&1); then
+  check
+  pass "push-scope: a clean branch is not refused for a guarded path already on origin/main before the fork point"
+else
+  check
+  fail "push-scope: a clean branch was refused for history it does not itself carry"
+fi
+# Sanity: the SAME guarded path, if it were part of THIS push, must still be
+# refused — scoping must not have quietly disabled the control entirely.
+mkdir -p "$WORK/.openclaw/tmp"
+printf 'scratch\n' >"$WORK/.openclaw/tmp/x"
+git -C "$WORK" add -f .openclaw/tmp/x
+git -C "$WORK" commit --quiet -m "commit that carries scratch on the feature branch"
+LOCAL_SHA2="$(git -C "$WORK" rev-parse HEAD)"
+if (cd "$WORK" && printf 'refs/heads/feature-on-dirty-main %s refs/heads/feature-on-dirty-main %s\n' "$LOCAL_SHA2" "$ZERO_SHA" | bash scripts/ops/publish-guard.sh --push >/dev/null 2>&1); then
+  check
+  fail "push-scope: a guarded path that IS part of this push was not refused"
+else
+  check
+  pass "push-scope: a guarded path that is part of this push is still refused"
+fi
+
+# --- 8. FAIL-CLOSED HOOK (Quinn's 2026-12-30 review) ------------------------
+# install-hooks.sh itself refuses to INSTALL a hook when the guard script is
+# absent (see the CONFIG_PATH/ENTRYPOINT/PUBLISH_GUARD checks above), so the
+# realistic fail-open case is a checkout whose hooks were installed WHILE the
+# guard existed, and the guard file is later removed (deleted, or a branch
+# checkout that predates it) while the installed hook remains. The installed
+# pre-commit hook must REFUSE in that case, not warn on stderr and proceed.
+REPO="$WORK_DIR/fail-open-regression"
+mkdir -p "$REPO/infra/cloud/scripts" "$REPO/scripts/ops"
+git -C "$REPO" init --quiet
+git -C "$REPO" config user.email "publish-guard-test@example.invalid"
+git -C "$REPO" config user.name "publish-guard test"
+git -C "$REPO" config commit.gpgsign false
+printf '[extend]\nuseDefault = true\n' >"$REPO/.gitleaks.toml"
+cat >"$REPO/infra/cloud/scripts/run-secret-scan.sh" <<'SCAN'
+#!/usr/bin/env bash
+echo "stub secret scan: clean"
+exit 0
+SCAN
+chmod +x "$REPO/infra/cloud/scripts/run-secret-scan.sh"
+cp "$GUARD_SOURCE" "$REPO/scripts/ops/publish-guard.sh"
+chmod +x "$REPO/scripts/ops/publish-guard.sh"
+cp "$REPO_ROOT/scripts/install-hooks.sh" "$REPO/install-hooks.sh"
+STUB_BIN2="$WORK_DIR/stub-bin-2"
+mkdir -p "$STUB_BIN2"
+cat >"$STUB_BIN2/gitleaks" <<'STUB'
+#!/usr/bin/env bash
+echo "gitleaks version 0.0.0-stub"
+exit 0
+STUB
+chmod +x "$STUB_BIN2/gitleaks"
+if (cd "$REPO" && PATH="$STUB_BIN2:$PATH" bash install-hooks.sh >/dev/null 2>&1); then
+  check; pass "fail-closed-hook: the installer ran while the guard script was present"
+else
+  check; fail "fail-closed-hook: the installer unexpectedly failed with the guard script present"
+fi
+# Now remove the guard AFTER installation - the installed hook stays in place.
+rm -f "$REPO/scripts/ops/publish-guard.sh"
+printf 'ordinary\n' >"$REPO/ordinary.txt"
+git -C "$REPO" add ordinary.txt
+if (cd "$REPO" && git commit --quiet -m "should be refused" >/dev/null 2>&1); then
+  check
+  fail "fail-closed-hook: the pre-commit hook let a commit through after the guard script was removed (fail-OPEN regression)"
+else
+  check
+  pass "fail-closed-hook: the pre-commit hook refuses once the guard script is gone (fail closed)"
+fi
+if [ "$(staged_paths "$REPO")" = "ordinary.txt" ]; then
+  check
+  pass "fail-closed-hook: the refused commit left the index untouched (no guard was run to decide what to drop)"
+else
+  check
+  fail "fail-closed-hook: the index changed unexpectedly on a refused commit: $(staged_paths "$REPO")"
 fi
 
 echo
