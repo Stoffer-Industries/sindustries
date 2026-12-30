@@ -26,6 +26,9 @@ const prismaMock = {
   taskListRevision: {
     findUnique: vi.fn()
   },
+  taskProjectionRevision: {
+    findUnique: vi.fn()
+  },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
   $transaction: vi.fn(),
   $queryRaw: vi.fn()
@@ -83,6 +86,10 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
         .map((taskId) => ({ taskId, blocksQa: false }))
     );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
 
@@ -169,6 +176,10 @@ describe('GET /api/v1/tasks — conditional reads', () => {
         .map((taskId) => ({ taskId, blocksQa: false }))
     );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
 

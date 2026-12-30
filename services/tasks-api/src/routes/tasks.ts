@@ -35,6 +35,7 @@ import {
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
 import { attachWorkflowGateFacts, loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
+  buildDetailEtag,
   buildListEtag,
   buildProjectionEtag,
   ifNoneMatchMatches,
@@ -629,6 +630,51 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
   try {
     const id = parseTaskId(req.params.id);
     if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
+
+    // The durable per-task revision (AC3). Reading this one small row is
+    // what makes an unchanged task cheap: a matching `If-None-Match` is
+    // answered `304` BEFORE the full detail query runs, so the comment
+    // thread is never loaded and never shipped.
+    //
+    // The revision is the SAME per-task row the compact projection route
+    // reads, and the triggers that advance it cover every write that can
+    // change this payload: the task row, its tags, its comments, its
+    // approvals, its attention owners and its dependencies. The detail
+    // payload is a superset of the projection payload, so one revision
+    // serves both routes.
+    const revisionRow = await prisma.taskProjectionRevision.findUnique({
+      where: { taskId: id }
+    });
+    if (!revisionRow) {
+      // A missing revision row means either the task does not exist, or the
+      // migration has not been applied. The first is a 404 — the route has
+      // always answered that for an unknown id. The second is a deploy
+      // defect, not a cache miss: answering without a validator would let a
+      // client hold a stale read forever.
+      const exists = await prisma.task.findUnique({
+        where: { id },
+        select: { id: true }
+      });
+      if (!exists) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+      console.error('[tasks] TaskProjectionRevision row is missing — run the projection revision migration');
+      return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
+    }
+    const approvalPolicyHash = loadRequiredApprovalsConfig().hash;
+    const detailEtag = buildDetailEtag(
+      revisionRow.revision,
+      approvalPolicyHash,
+      projectionScopeKey(req.user)
+    );
+    res.set('ETag', detailEtag);
+    // Task data is per-user: a shared cache must never reuse it, and the
+    // representation depends on the authorization scope.
+    res.set('Cache-Control', 'private, no-cache');
+    // `res.vary` APPENDS to an existing Vary header; `res.set('Vary', ...)`
+    // would drop one the stack already set (e.g. `Accept-Encoding`).
+    res.vary('Authorization');
+    if (ifNoneMatchMatches(req.get('if-none-match'), detailEtag)) {
+      return res.status(304).end();
+    }
 
     const task = await prisma.task.findFirst({
       where: { id, archivedAt: null },
