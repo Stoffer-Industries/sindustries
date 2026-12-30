@@ -531,6 +531,8 @@ The two filters combine via AND: a UI can show "Quinn's outstanding gates AND th
 
 **Workflow-owned head row (feature-task lobster):** the lobster writes one managed head slot, and it adds the `tech_design` gate owner only when the gate's INPUT exists — a posted `[tech-design] <url>` comment or a `[tech-design-not-required] <reason>` waiver. A gate with no input is outstanding only because nobody has produced a design to certify, so the approver cannot act on it: the head goes to the delivery assignee, the actor who owes the input, and the persisted note names the specific input that is still missing. Clearing the stack therefore reveals the delivery assignee instead of re-paging the approver on every sweep (task `8399197b`, repro `221d02ad`).
 
+**A cleared gate-owner row needs a NEW trigger.** The reconcile endpoint DELETEs a row it removes, so a cleared row leaves no tombstone in `attention_owner_details`: the comment trail is the only surviving evidence. The lobster therefore re-creates a gate owner's managed head row only when the latest **still-missing-input checklist** — a `[feature-task-progress-checklist]` comment naming an input the task still lacks, e.g. ``Missing task comment `[tech-design] <url>`.`` — is NEWER than that owner's last lifecycle comment: the API's own add audit (`Attention owner "<owner>" added at position <n> by <actor>: <note>`) or the clearing agent's `[attention-owner-unblock]` comment. Without a new trigger the cleared row stays cleared and the derived gate fallback routes the task, instead of re-paging the owner with an identical note on every sweep (task `8399197b` AC2, repro `221d02ad`, where the approver's cleared row was re-added four times with the same note). The delivery owner's row is **not** gated this way: an input that is still missing is a reason to route the actor who owes it on every sweep (AC3).
+
 **Cross-row validation contract for `PATCH /tasks/:id` with `attentionOwners`** (AC7, AC8 of task `66054ab4`):
 
 - The PATCH handler never writes to the `TaskDependency` table. `prisma.taskDependency.deleteMany` and `prisma.taskDependency.createMany` are not invoked as a side effect of an attention-owner PATCH — either full-replacement or `[]` clear.
@@ -1913,12 +1915,12 @@ below — see *Run-level redundancy — invocation multiplicity*.
 
 | # | site | enclosing fn | preceding op | what the refreshed value is needed for at this site | class |
 |---|---|---|---|---|---|
-| 1 | `spec_check_ready.rs:125` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
-| 2 | `spec_check_ready.rs:236` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
-| 3 | `spec_check_ready.rs:513` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
-| 4 | `spec_check_ready.rs:1213` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
-| 5 | `spec_check_ready.rs:1322` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
-| 6 | `spec_check_ready.rs:1352` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
+| 1 | `spec_check_ready.rs:126` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
+| 2 | `spec_check_ready.rs:237` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
+| 3 | `spec_check_ready.rs:514` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
+| 4 | `spec_check_ready.rs:1343` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
+| 5 | `spec_check_ready.rs:1452` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
+| 6 | `spec_check_ready.rs:1482` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
 | 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
 | 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
 | 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
@@ -1956,7 +1958,7 @@ larger one for the capacity gate, and the first draft of this audit missed
 it: it recorded **(a) 0**, which reads as "no reuse lever exists".
 
 **The two capacity-gate sites (#2, #3) are the only sites with a run-level
-multiplicity.** `spec_check_ready.rs:236` and `:513` call
+multiplicity.** `spec_check_ready.rs:237` and `:514` call
 `lobster_state::resolve_delivery_state` (`lobster_state.rs:182-221`) with
 the closure `|task_id| api_client::api_get_task(&args.base_url, task_id)`.
 The function keeps the candidates whose `status == "doing"` and whose
@@ -2094,10 +2096,10 @@ Two measured facts explain why no single call site can be cut:
    (`agents/workflows/feature-task/src/api_client.rs:109-113`, stdin) and
    starts with `reconcile_workflow_attention(&args, &mut env)`. That call
    reaches `reconciled_attention_owners` → `workflow_attention_owner`
-   (`spec_check_ready.rs:608-655`), which reads `implementer_pr_urls(task)`
+   (`spec_check_ready.rs:609-656`), which reads `implementer_pr_urls(task)`
    (`product_spec_parsing.rs:500` — the `[implementer-prs]` / `[rowan-prs]`
    markers) and `latest_lobster_delivery_failure(task)`
-   (`spec_check_ready.rs:707-780` — the `[lobster-state]`,
+   (`spec_check_ready.rs:708-781` — the `[lobster-state]`,
    `[qa-agent-blocked]` and `[implementer-prs]` markers). **A stage envelope
    whose `task` has no comment thread breaks the next stage's attention
    reconciliation.**
