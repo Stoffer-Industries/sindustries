@@ -3,6 +3,7 @@ import { authedRequest } from './helpers/auth';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '../generated/prisma/index.js';
+import { acSectionDigestForDescription } from '../src/routes/tasks/_acBinding.ts';
 
 const prismaMock = {
   task: {
@@ -712,6 +713,203 @@ describe('tasks api endpoints', () => {
     expect(response.status).toBe(200);
     expect(prismaMock.taskApproval.findUnique).not.toHaveBeenCalled();
     expect(prismaMock.taskApproval.update).not.toHaveBeenCalled();
+  });
+
+  // --- Task 7ef87027 (tech design, slice 3): the relock invalidation pass --
+  //
+  // The unifying rule (design decision D4): an approval certifies something
+  // about the acceptance criteria. When the acceptance-criteria TEXT changes,
+  // every approval that certified the OLD text is stale - so it is revoked,
+  // with one audit comment per revoked row.
+  //
+  // Per-type rule:
+  //   tech_design | carries a `taskac:v1:` digest | REVOKE when it differs
+  //   tech_design | no binding (null / other family) | leave alone
+  //   qa_agent    | bare-hex PR-body family          | REVOKE (the task's ACs changed)
+  //   accepted    | Tom's sign-off on the old text   | REVOKE
+  //   spec        | unchanged behaviour (D6)         | the existing path owns it
+  //
+  // AC4: the regression test below was written FIRST and run against the
+  // pre-slice-3 code, where it FAILED - the failing run is captured in the PR
+  // body as the defect proof.
+  describe('AC-section invalidation of approvals on an AC-text change (task 7ef87027)', () => {
+    const TASK = '2527ff9d-4369-444f-995d-4d4bb0ac7b70';
+    const STORED_DESCRIPTION = '## Acceptance Criteria\n- [ ] AC1: Build it';
+    const DRIFTED_DESCRIPTION = '## Acceptance Criteria\n- [ ] AC1: Build it\n- [ ] AC2: Drift';
+
+    function approvalRow(overrides = {}) {
+      return {
+        id: 'approval-1',
+        taskId: TASK,
+        type: 'tech_design',
+        owner: 'Quinn',
+        state: 'approved',
+        approvedAt: new Date('2026-07-01T00:00:00.000Z'),
+        revokedAt: null,
+        verifiedAcSectionDigest: null,
+        ...overrides
+      };
+    }
+
+    function armDrift(approvedRows) {
+      prismaMock.task.findFirst
+        .mockResolvedValueOnce(
+          task({
+            id: TASK,
+            description: STORED_DESCRIPTION,
+            specChecksum: checksumForAcceptanceCriteria(['AC1: Build it'])
+          })
+        )
+        .mockResolvedValueOnce(
+          task({
+            id: TASK,
+            description: DRIFTED_DESCRIPTION,
+            specChecksum: checksumForAcceptanceCriteria(['AC1: Build it'])
+          })
+        );
+      prismaMock.task.update.mockResolvedValue(
+        task({ id: TASK, description: DRIFTED_DESCRIPTION })
+      );
+      // The `spec` row is owned by the existing (untouched) revocation path;
+      // this suite is about the OTHER lanes.
+      prismaMock.taskApproval.findUnique.mockResolvedValue(undefined);
+      prismaMock.taskApproval.findMany.mockResolvedValueOnce(approvedRows);
+      prismaMock.taskApproval.update.mockResolvedValue(
+        approvalRow({ state: 'revoked', revokedAt: new Date('2026-07-02T00:00:00.000Z') })
+      );
+    }
+
+    it('revokes a tech_design approval whose AC section changed (AC4)', async () => {
+      const staleDigest = acSectionDigestForDescription(STORED_DESCRIPTION);
+      armDrift([
+        approvalRow({ id: 'approval-td', type: 'tech_design', verifiedAcSectionDigest: staleDigest })
+      ]);
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .send({ description: DRIFTED_DESCRIPTION });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).toHaveBeenCalledWith({
+        where: { taskId_type: { taskId: TASK, type: 'tech_design' } },
+        data: { state: 'revoked', revokedAt: expect.any(Date) }
+      });
+      expect(prismaMock.taskComment.create).toHaveBeenCalledWith({
+        data: {
+          taskId: TASK,
+          author: 'Tasks API',
+          body: 'Approval tech_design revoked by Tasks API after acceptance criteria changed.'
+        }
+      });
+    });
+
+    it('revokes a qa_agent and an accepted approval on the same AC-text change (AC2)', async () => {
+      armDrift([
+        approvalRow({ id: 'approval-qa', type: 'qa_agent', verifiedAcSectionDigest: 'bb0c7ff99f4e8a482e48d235957ce9e9c8b88e06bd6476a155f16bacc8034c64' }),
+        approvalRow({ id: 'approval-accepted', type: 'accepted', owner: 'Tom' })
+      ]);
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .send({ description: DRIFTED_DESCRIPTION });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).toHaveBeenCalledWith({
+        where: { taskId_type: { taskId: TASK, type: 'qa_agent' } },
+        data: { state: 'revoked', revokedAt: expect.any(Date) }
+      });
+      expect(prismaMock.taskApproval.update).toHaveBeenCalledWith({
+        where: { taskId_type: { taskId: TASK, type: 'accepted' } },
+        data: { state: 'revoked', revokedAt: expect.any(Date) }
+      });
+    });
+
+    it('leaves a tech_design approval with NO binding alone (AC3)', async () => {
+      // A row written before the binding existed carries no digest. There is
+      // nothing to compare, and AC3 forbids inventing one from an empty list.
+      armDrift([approvalRow({ id: 'approval-td-unbound', type: 'tech_design', verifiedAcSectionDigest: null })]);
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .send({ description: DRIFTED_DESCRIPTION });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke anything on a task whose ACs do not parse (AC3)', async () => {
+      const noAcs = 'A task with prose but no acceptance criteria.';
+      prismaMock.task.findFirst
+        .mockResolvedValueOnce(task({ id: TASK, description: noAcs }))
+        .mockResolvedValueOnce(task({ id: TASK, description: `${noAcs}\n- a plain bullet` }));
+      prismaMock.task.update.mockResolvedValue(task({ id: TASK, description: noAcs }));
+      prismaMock.taskApproval.findUnique.mockResolvedValue(undefined);
+      prismaMock.taskApproval.findMany.mockResolvedValueOnce([
+        approvalRow({ id: 'approval-td', type: 'tech_design', verifiedAcSectionDigest: acSectionDigestForDescription('- [ ] AC1: something') })
+      ]);
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .send({ description: `${noAcs}\n- a plain bullet` });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke anything when the AC TEXT did not change (checkbox flip and marker toggle)', async () => {
+      const ticked = '## Acceptance Criteria\n- [x] AC1: Build it';
+      const unticked = '## Acceptance Criteria\n- [ ] AC1: Build it';
+      prismaMock.task.findFirst
+        .mockResolvedValueOnce(task({ id: TASK, description: ticked }))
+        .mockResolvedValueOnce(task({ id: TASK, description: unticked }));
+      prismaMock.task.update.mockResolvedValue(task({ id: TASK, description: unticked }));
+      prismaMock.taskApproval.findUnique.mockResolvedValue(undefined);
+      prismaMock.taskApproval.findMany.mockResolvedValueOnce([
+        approvalRow({ id: 'approval-td', type: 'tech_design', verifiedAcSectionDigest: acSectionDigestForDescription(ticked) })
+      ]);
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .send({ description: unticked });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).not.toHaveBeenCalled();
+    });
+
+    it('invalidates a stale tech_design approval on the deliberate-revision path too (design section 9)', async () => {
+      // `resyncSpecChecksum` is the "I am revising the ACs on purpose" hatch.
+      // The approved design is explicit that it ALSO invalidates the rows
+      // that certified the old AC text, while the `spec` row keeps its
+      // existing behaviour (D6). "Revise the ACs and relock" therefore means
+      // "re-approve the design".
+      const staleDigest = acSectionDigestForDescription(STORED_DESCRIPTION);
+      prismaMock.task.findFirst
+        .mockResolvedValueOnce(
+          task({ id: TASK, description: STORED_DESCRIPTION, specChecksum: checksumForAcceptanceCriteria(['AC1: Build it']) })
+        )
+        .mockResolvedValueOnce(
+          task({ id: TASK, description: DRIFTED_DESCRIPTION, specChecksum: checksumForAcceptanceCriteria(['AC1: Build it']) })
+        );
+      prismaMock.task.update.mockResolvedValue(task({ id: TASK, description: DRIFTED_DESCRIPTION }));
+      prismaMock.taskApproval.findUnique.mockResolvedValue(undefined);
+      prismaMock.taskApproval.findMany.mockResolvedValueOnce([
+        approvalRow({ id: 'approval-td', type: 'tech_design', verifiedAcSectionDigest: staleDigest })
+      ]);
+      prismaMock.taskApproval.update.mockResolvedValue(
+        approvalRow({ state: 'revoked', revokedAt: new Date('2026-07-02T00:00:00.000Z') })
+      );
+
+      const response = await authedRequest(createApp())
+        .patch(`/api/v1/tasks/${TASK}`)
+        .set('Authorization', 'Bearer quinn-test-token-long-enough')
+        .send({ description: DRIFTED_DESCRIPTION, resyncSpecChecksum: true });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.taskApproval.update).toHaveBeenCalledWith({
+        where: { taskId_type: { taskId: TASK, type: 'tech_design' } },
+        data: { state: 'revoked', revokedAt: expect.any(Date) }
+      });
+    });
   });
 
   it('POST /api/v1/tasks/:id/comments succeeds even when current ACs drifted after spec approval', async () => {

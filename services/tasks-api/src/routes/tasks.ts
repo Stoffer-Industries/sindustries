@@ -45,6 +45,7 @@ import {
 } from './tasks/_etag.ts';
 import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
+import { acSectionDigestForDescription, isStaleAcApproval } from './tasks/_acBinding.ts';
 import { PR_STATES, applyWorkstreamFields } from './tasks/_workstreams.ts';
 import { statusTransitionError } from './tasks/_statusTransitions.ts';
 import {
@@ -984,6 +985,20 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     }
     const specApprovalRevocationRequired = !resyncSpecChecksum && description !== undefined
       && descriptionHasSpecDrift(existing, nextDescription ?? '');
+    // D4 (task 7ef87027): the AC-section binding trigger. It is NOT gated on
+    // `task.specChecksum` being non-null (the gap that let two live tasks
+    // change their ACs with no revocation at all), and it is built from the
+    // AC TEXT list, so a checkbox flip or a marker toggle does not fire it.
+    //
+    // `resyncSpecChecksum` is deliberately NOT an exemption: the
+    // deliberate-revision path changes the AC text too, so the rows that
+    // certified the old text are stale there as well (tech design section 9).
+    // The `spec` row keeps its existing behaviour either way (D6).
+    const prevAcDigest = acSectionDigestForDescription(existing.description ?? '');
+    const nextAcDigest = description === undefined
+      ? prevAcDigest
+      : acSectionDigestForDescription(nextDescription ?? '');
+    const acApprovalInvalidationRequired = description !== undefined && prevAcDigest !== nextAcDigest;
     if (nextDescription !== undefined) updates.description = nextDescription;
     if (resyncSpecChecksum) updates.specChecksum = specChecksumForDescription(nextDescription ?? '');
     if (assignee !== undefined) {
@@ -1169,6 +1184,7 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
       || shouldPersistDependencies
       || shouldPersistAttentionOwners
       || specApprovalRevocationRequired
+      || acApprovalInvalidationRequired
       || resyncSpecChecksum
       || attentionOwnersCollapsed.length > 0;
 
@@ -1207,6 +1223,36 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
             body: `Acceptance criteria intentionally revised and specChecksum atomically relocked by ${req.user.actor}.`
           }
         });
+      }
+
+      if (acApprovalInvalidationRequired) {
+        // D4: every APPROVED row that certified the OLD acceptance-criteria
+        // text is revoked, with one audit comment per revoked row. Pending
+        // rows are never touched - a pending row has certified nothing.
+        //
+        // The `spec` row is NOT part of this pass: it keeps its existing,
+        // specChecksum-driven revocation exactly as it was (D6).
+        const staleCandidates = (await tx.taskApproval.findMany({
+          where: {
+            taskId: id,
+            state: 'approved',
+            type: { in: ['tech_design', 'qa_agent', 'accepted'] }
+          }
+        })) ?? [];
+        for (const row of staleCandidates) {
+          if (!isStaleAcApproval(row, nextAcDigest)) continue;
+          await tx.taskApproval.update({
+            where: { taskId_type: { taskId: id, type: row.type } },
+            data: { state: 'revoked', revokedAt: new Date() }
+          });
+          await tx.taskComment.create({
+            data: {
+              taskId: id,
+              author: 'Tasks API',
+              body: `Approval ${row.type} revoked by Tasks API after acceptance criteria changed.`
+            }
+          });
+        }
       }
 
       if (shouldPersistTags) {

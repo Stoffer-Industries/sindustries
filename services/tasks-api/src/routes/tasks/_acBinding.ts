@@ -79,3 +79,32 @@ export function acSectionDigestForDescription(description) {
 export function isTaskAcDigest(value) {
   return typeof value === 'string' && value.startsWith(TASK_AC_DIGEST_PREFIX);
 }
+
+/**
+ * Whether an approval row has become STALE because the task's
+ * acceptance-criteria TEXT changed (design decision D4 of task 7ef87027).
+ *
+ * The unifying rule: *an approval certifies something about the acceptance
+ * criteria. When the acceptance criteria text changes, every approval that
+ * certified the old text is stale.*
+ *
+ * | row | stored binding | stale? |
+ * |---|---|---|
+ * | `tech_design` | `taskac:v1:…` | yes, when it differs from the task's CURRENT AC section |
+ * | `tech_design` | none (null, or the other family) | no - there is nothing to compare, and AC3 forbids inventing one from an empty list |
+ * | `qa_agent` | bare-hex PR-body family | yes - the PR body is not reachable from the API, so the task's AC change is what says the attestation is out of date |
+ * | `accepted` | none | yes - Tom signed off on the delivery of the old AC text |
+ * | `spec` | - | not this rule's business; the existing specChecksum-driven revocation owns it (D6) |
+ */
+export function isStaleAcApproval(row, nextAcDigest) {
+  const type = row?.type;
+  if (type === 'tech_design') {
+    const stored = row.verifiedAcSectionDigest;
+    // Unbound rows are left alone: the conservative outcome is no
+    // revocation, never a cross-family mismatch and never a spurious one.
+    if (!isTaskAcDigest(stored)) return false;
+    return stored !== nextAcDigest;
+  }
+  if (type === 'qa_agent' || type === 'accepted') return true;
+  return false;
+}
