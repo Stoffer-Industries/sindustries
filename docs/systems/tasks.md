@@ -2252,3 +2252,47 @@ revision row is absent but the task exists, the route answers `500` and logs
 the missing-migration error, rather than answering without a validator — a
 response with no validator would let a client hold a stale read forever. An
 unknown task id still answers `404`.
+
+## Reviewer capability and domain gate on PR open (2026-12-31, task `36c77c05`)
+
+**The gap.** `gh pr create --reviewer <login>` succeeds and GitHub records the
+request, so the `requested_reviewers` postcondition in `pr-open` passes — but a
+PR whose reviewer holds `read` on the repo can never reach the merge gate,
+because a read collaborator's APPROVE does not count toward
+`required_approving_review_count: 1`. Measured on `sindustries#1335`: the
+reviewers were `Stoff81` (admin), `ashstoffer` (**read**) and `ivystoffer`
+(write); only `rowanstoffer` and `Stoff81` ever satisfied the gate, and
+`ivystoffer` had no domain relevance to the ops/tasks-api paths that changed.
+Being a collaborator is not being capable.
+
+**The mechanism.** Three scripts under `agents/skills/dev/pr-open/scripts/` plus
+one registry, `agents/skills/dev/pr-open/reviewer-routing.json`:
+
+- `assert-opener-identity.sh` — the effective credential must authenticate as
+  the expected login AND come from this agent's own profile. A shared profile
+  can hold the same login (Lox and Quinn both used `quinnstoffer` before the
+  native per-agent identity landed), so a login-only check cannot detect a
+  borrowed credential.
+- `assert-reviewer-capability.py` — for every requested reviewer: the LIVE
+  `collaborators/<login>/permission` must meet the minimum for its registered
+  role (`write` for `blocking`, `read` for `visibility`); a `blocking`
+  reviewer's registered domains must cover the domain of the changed paths; and
+  the request set must contain at least one permission-capable, domain-relevant
+  blocking reviewer who is not the PR opener. A refusal names the offending
+  login.
+- `open-pr.sh` — the single sanctioned entry point: identity check, reviewer
+  capability + domain check, `gh pr create`, then the `requested_reviewers`
+  REST postcondition. The first two run before the create, so a PR is never
+  left half-open.
+
+The registry declares each reviewer's role and domain coverage (`quinnstoffer`
+all domains; `rowanstoffer` ops/platform/general; `ivystoffer` content;
+`ashstoffer` and `loxstoffer` visibility because they hold `read`; `Stoff81`
+visibility) and maps changed paths to a domain by longest-prefix match
+(`content`, `ops`, `platform`, `general`).
+
+**Why the old check was not enough.** `requested_reviewers` is a presence
+check, and a presence check is satisfied by a reviewer who can never act on
+the PR. The postcondition now asserts the property the merge gate actually
+counts — write-or-better, plus domain relevance — instead of the presence of a
+name in a list.
