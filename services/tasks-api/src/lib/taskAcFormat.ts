@@ -140,9 +140,34 @@ export type AcFormatCheckOptions = {
    * When true, a description that declares NO acceptance criteria at all (no
    * canonical criterion, no AC-labelled item, no AC heading) is a violation
    * with code `AC_SECTION_MISSING` (task 14c91c63).
+   *
+   * It ALSO covers an ABSENT description: a `code`/`feature` task with no
+   * description at all declares no acceptance criteria, which is the same
+   * omission case (task 14c91c63, Quinn review must-fix 1).
    */
   requireAcSection?: boolean;
 };
+
+/**
+ * The `AC_SECTION_MISSING` violation.
+ *
+ * Factored out because the omission case has TWO entry points that must carry
+ * the SAME message: a description that is present but declares no criteria,
+ * and a description that is absent entirely (task 14c91c63, Quinn review
+ * must-fix 1).
+ */
+function acSectionMissingViolation(): AcFormatViolation {
+  return {
+    code: 'AC_SECTION_MISSING',
+    message:
+      'The description declares no acceptance criteria. A code/feature task must declare its ' +
+      'acceptance criteria as canonical `- [ ] AC<n>: <outcome>` lines, because the ' +
+      'acceptance-criteria gate grades a task against the criteria it can parse — a task with ' +
+      'ZERO criteria is graded against ZERO criteria and passes vacuously.',
+    line: null,
+    text: null
+  };
+}
 
 /**
  * Inspect a task description and return the first acceptance-criteria format
@@ -154,7 +179,17 @@ export function findAcFormatViolation(
   description: string | null | undefined,
   options?: AcFormatCheckOptions
 ): AcFormatViolation | null {
-  if (!description) return null;
+  const requireAcSection = options?.requireAcSection === true;
+
+  // Task 14c91c63 (Quinn review, must-fix 1): the requirement must win over
+  // the early return for an absent description. A `code`/`feature` task with
+  // NO description (or a whitespace-only one) declares no acceptance criteria
+  // at all — that IS the omission case, not an exemption. The old early
+  // return let `POST /tasks` create an AC-less code task, which the app
+  // reaches whenever the create form's description box is left empty.
+  if (!description || !description.trim()) {
+    return requireAcSection ? acSectionMissingViolation() : null;
+  }
 
   const lines = description.split(/\r?\n/);
   let labelledCount = 0;
@@ -213,17 +248,8 @@ export function findAcFormatViolation(
   // `AC_SECTION_NOT_GRADEABLE`, so reaching here means there is no heading
   // either.) Opt-in, because `research`/`content` tasks have no AC-coverage
   // gate and are exempt.
-  if (options?.requireAcSection && labelledCount === 0) {
-    return {
-      code: 'AC_SECTION_MISSING',
-      message:
-        'The description declares no acceptance criteria. A code/feature task must declare its ' +
-        'acceptance criteria as canonical `- [ ] AC<n>: <outcome>` lines, because the ' +
-        'acceptance-criteria gate grades a task against the criteria it can parse — a task with ' +
-        'ZERO criteria is graded against ZERO criteria and passes vacuously.',
-      line: null,
-      text: null
-    };
+  if (requireAcSection && labelledCount === 0) {
+    return acSectionMissingViolation();
   }
 
   return null;

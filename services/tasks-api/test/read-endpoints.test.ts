@@ -455,7 +455,10 @@ describe('tasks api endpoints', () => {
       title: 'Created task',
       priority: 'high',
       taskType: 'feature',
-      tags: ['backend']
+      tags: ['backend'],
+      // Task 14c91c63: a `code`/`feature` task must declare its acceptance
+      // criteria, so a feature create now carries a canonical AC line.
+      description: '## Why\n\nA feature task.\n\n- [ ] AC1: The feature ships.\n'
     });
 
     expect(response.status).toBe(201);
@@ -1273,10 +1276,14 @@ describe('tasks api endpoints', () => {
   });
 
   it('PATCH /api/v1/tasks/:id accepts feature and rejects invalid taskType values', async () => {
+    // Task 14c91c63: flipping a task's type into a coverage-required type is
+    // checked against the EFFECTIVE description, so the stored task must
+    // already declare its acceptance criteria for the flip to be accepted.
+    const withCriteria = '## Why\n\nA task.\n\n- [ ] AC1: The thing happens.\n';
     prismaMock.task.findFirst
-      .mockResolvedValueOnce(task())
-      .mockResolvedValueOnce(task({ taskType: 'feature' }))
-      .mockResolvedValueOnce(task());
+      .mockResolvedValueOnce(task({ description: withCriteria }))
+      .mockResolvedValueOnce(task({ taskType: 'feature', description: withCriteria }))
+      .mockResolvedValueOnce(task({ description: withCriteria }));
     prismaMock.task.update.mockResolvedValue(task({ taskType: 'feature' }));
 
     const app = createApp();

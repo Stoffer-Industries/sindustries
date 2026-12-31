@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acCoverageRequiredForTaskType,
@@ -32,7 +32,7 @@ type FixtureCase = {
   id: string;
   taskType: string | null;
   expectedCode: string | null;
-  description: string;
+  description: string | null;
 };
 
 const FIXTURE = JSON.parse(
@@ -101,6 +101,25 @@ describe('AC_SECTION_MISSING — committed regression fixture (AC4)', () => {
       findAcFormatViolation('- [x] AC1 - not canonical', { requireAcSection: true })?.code
     ).toBe('AC_FORMAT_NOT_CANONICAL');
   });
+
+  it('treats an ABSENT description as the omission case (Quinn review must-fix 1)', () => {
+    // A `code`/`feature` task with no description at all declares no
+    // acceptance criteria — the early return for an absent description must
+    // not beat the requirement.
+    for (const absent of [null, undefined, '', '   ', '\n\t ']) {
+      expect(
+        findAcFormatViolation(absent, { requireAcSection: true })?.code
+      ).toBe('AC_SECTION_MISSING');
+    }
+    // The exemption types are unaffected: no description is still accepted.
+    for (const exempt of ['content', 'research', null]) {
+      expect(
+        findAcFormatViolation(null, {
+          requireAcSection: acCoverageRequiredForTaskType(exempt)
+        })
+      ).toBeNull();
+    }
+  });
 });
 
 const prismaMock = {
@@ -146,6 +165,13 @@ vi.mock('../src/lib/prisma.ts', () => ({
 }));
 
 const { createApp } = await import('../src/app.ts');
+
+beforeEach(() => {
+  // Clear call history between tests so a `not.toHaveBeenCalled()` assertion
+  // in one test cannot be satisfied-or-broken by a call from an earlier one.
+  // `clearAllMocks` keeps the implementations set by each test.
+  vi.clearAllMocks();
+});
 
 function taskRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -222,6 +248,34 @@ describe('routes: POST /tasks rejects a code/feature task with zero acceptance c
     expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
     expect(prismaMock.task.create).toHaveBeenCalled();
   });
+
+  it('rejects a code task with NO description at all (Quinn review must-fix 1)', async () => {
+    // The create form sends `description: newTask.description.trim() || null`,
+    // so an empty description box reached the API as null and created an
+    // AC-less code task.
+    const response = await postTask({
+      title: 'A code task with no description',
+      taskType: 'code'
+    });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.create).not.toHaveBeenCalled();
+  });
+
+  it('does not reject a content task with NO description at all (AC3)', async () => {
+    prismaMock.tag.findMany.mockResolvedValue([]);
+    prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+      callback(prismaMock)
+    );
+    prismaMock.task.create.mockResolvedValue(taskRow({ taskType: 'content' }));
+
+    const response = await postTask({
+      title: 'A content task with no description',
+      taskType: 'content'
+    });
+    expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.create).toHaveBeenCalled();
+  });
 });
 
 describe('routes: PATCH /tasks/:id rejects a re-description with zero acceptance criteria (AC2)', () => {
@@ -244,5 +298,46 @@ describe('routes: PATCH /tasks/:id rejects a re-description with zero acceptance
       description: '## Why\n\nA content task with no acceptance criteria.\n'
     });
     expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
+  });
+
+  it('rejects flipping a task to code when it carries no criteria (Quinn review must-fix 2)', async () => {
+    // The gate used to run only inside `if (description !== undefined)`, so a
+    // PATCH that changed ONLY the type never reached it.
+    prismaMock.task.findFirst.mockResolvedValue(
+      taskRow({ taskType: 'content', description: '## Why\n\nNo criteria here.\n' })
+    );
+
+    const response = await patchTask({ taskType: 'code' });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects clearing the description of a code task (Quinn review must-fix 3)', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(
+      taskRow({
+        taskType: 'code',
+        description: '## Why\n\nHas criteria.\n\n- [ ] AC1: A thing happens.\n'
+      })
+    );
+
+    const response = await patchTask({ description: '' });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.update).not.toHaveBeenCalled();
+  });
+
+  it('still accepts flipping a task to code when it already carries criteria (must-fix 2 control)', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(
+      taskRow({
+        taskType: 'content',
+        description: '## Why\n\nHas criteria.\n\n- [ ] AC1: A thing happens.\n'
+      })
+    );
+    prismaMock.task.update.mockResolvedValue(taskRow({ taskType: 'code' }));
+
+    const response = await patchTask({ taskType: 'code' });
+    expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.update).toHaveBeenCalled();
   });
 });
