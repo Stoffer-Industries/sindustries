@@ -6,11 +6,13 @@
 //! (`sindustries-platform-production`, machine `8d9905bed43548`). A Fly
 //! *secret write* — `flyctl secrets set` — is implemented as a restart-only
 //! Machine deployment: the running Machine is replaced. The repo already
-//! documents this (`infra/cloud/platform/platform-provision-secrets.mjs`,
-//! and `.github/workflows/deploy-staging-platform.yml`:
-//! "`flyctl secrets set` also restarts the app's Machines"), and the
-//! production deploy workflow writes secrets on every deploy
-//! (`.github/workflows/deploy-production-platform.yml`, step
+//! documents this (`infra/cloud/platform/platform-provision-secrets.mjs`),
+//! and the PRODUCTION deploy workflow's own header
+//! (`.github/workflows/deploy-production-platform.yml`):
+//! "Provisioning is not a no-op: a secret write restarts the app's
+//! Machines" - and the workflow writes secrets on every deploy
+//! **for which provisioning is enabled**, because the step is behind the
+//! `PRODUCTION_PLATFORM_PROVISION_ENABLED` gate (same file, step
 //! "Provision the production platform app and its secrets").
 //!
 //! While the Machine is restarting, the Fly edge cannot reach it and
@@ -177,6 +179,12 @@ pub(crate) fn consecutive_exhausted() -> u32 {
 mod tests {
     use super::*;
 
+    /// `CONSECUTIVE_EXHAUSTED` is a PROCESS GLOBAL, so any test that reads or
+    /// writes it must hold this lock. Without it, a parallel test's
+    /// `reset_consecutive_exhausted()` wipes the value another test just
+    /// stored, and the fast-fail path silently never engages.
+    static COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A `ureq` status error with the given status.
     fn status_error(status: u16, reason: &str) -> Box<ureq::Error> {
         let response = ureq::Response::new(status, reason, "").expect("build a stub response");
@@ -220,6 +228,7 @@ mod tests {
 
     #[test]
     fn a_transient_failure_is_retried_until_it_succeeds() {
+        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_consecutive_exhausted();
         let attempts = AtomicU32::new(0);
         let value = with_transient_retry(
@@ -242,6 +251,7 @@ mod tests {
 
     #[test]
     fn a_client_failure_is_not_retried() {
+        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_consecutive_exhausted();
         let attempts = AtomicU32::new(0);
         let result = with_transient_retry(
@@ -277,6 +287,66 @@ mod tests {
             message.contains("401"),
             "the structured status must survive: {message}"
         );
+    }
+
+    #[test]
+    fn a_read_at_the_limit_fails_fast_after_exactly_one_probe() {
+        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The limit is enforced AFTER the attempt fails, so a read at the
+        // limit still probes once - that probe is what lets the client
+        // notice a recovered API - and then fails fast instead of spending
+        // another full retry budget.
+        reset_consecutive_exhausted();
+        CONSECUTIVE_EXHAUSTED.store(CONSECUTIVE_EXHAUSTED_LIMIT, Ordering::Relaxed);
+
+        let attempts = AtomicU32::new(0);
+        let started = std::time::Instant::now();
+        let result = with_transient_retry(
+            "API GET test failed",
+            |err| anyhow::Error::new(*err),
+            || {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                Err::<(), _>(status_error(502, "Bad Gateway"))
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            1,
+            "the fast-fail must not retry"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the fast-fail must not burn the retry budget"
+        );
+        assert_eq!(
+            consecutive_exhausted(),
+            CONSECUTIVE_EXHAUSTED_LIMIT,
+            "a failed probe at the limit must not raise the counter"
+        );
+    }
+
+    #[test]
+    fn the_counter_resets_after_the_limit_once_the_api_recovers() {
+        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The regression this pins: if the limit were checked BEFORE the
+        // attempt, no request would ever be made again and the reset would
+        // be unreachable, leaving the client permanently blind to a
+        // recovered API. The Python half
+        // (tasks_api_client.py::_read_with_transient_retry) makes the same
+        // check in the same place, and the two halves must stay identical.
+        reset_consecutive_exhausted();
+        CONSECUTIVE_EXHAUSTED.store(CONSECUTIVE_EXHAUSTED_LIMIT, Ordering::Relaxed);
+
+        let value = with_transient_retry("API GET test failed", anyhow::Error::new, || {
+            Ok("ok")
+        });
+        assert_eq!(
+            value.expect("a recovered API must be detected"),
+            "ok",
+            "a read at the limit must still probe, and a success must reset the counter"
+        );
+        assert_eq!(consecutive_exhausted(), 0);
     }
 
     /// A stand-in for the crate's structured `ApiStatusError`.

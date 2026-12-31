@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -379,10 +380,11 @@ RETRY_BUDGET_SECONDS = 60.0
 RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0, 8.0, 15.0, 15.0, 15.0)
 CONSECUTIVE_EXHAUSTED_LIMIT = 3
 
-# Consecutive reads that exhausted their budget, plus the last transient
-# error, so the fast-fail path can chain the cause instead of dropping it.
+# Consecutive reads that exhausted their budget. Reset by any successful
+# read. The limit is enforced AFTER an attempt fails (see
+# `_read_with_transient_retry`), so the client always probes once more and
+# can recover.
 _transient_exhausted = 0
-_last_transient_error: BaseException | None = None
 
 
 def _is_transient_exception(exc: BaseException) -> bool:
@@ -390,8 +392,16 @@ def _is_transient_exception(exc: BaseException) -> bool:
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in TRANSIENT_STATUSES
     if isinstance(exc, urllib.error.URLError):
-        # A connection refused/reset, a DNS failure or a timeout says
-        # nothing about whether the server is up.
+        # A connection refused/reset, a DNS failure or a CONNECT timeout says
+        # nothing about whether the server is up. urllib wraps the connect
+        # phase in URLError.
+        return True
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        # A timeout raised while reading the RESPONSE BODY is NOT a URLError:
+        # urllib's error wrapping covers the request/connect phase only, so a
+        # body read that times out escapes as socket.timeout (an OSError).
+        # It is the same class of event as a dropped connection, so it is
+        # transient too.
         return True
     return False
 
@@ -403,18 +413,7 @@ def _read_with_transient_retry(read, *, context: str):
     backoff until the budget runs out; any other failure propagates
     immediately and unchanged.
     """
-    global _transient_exhausted, _last_transient_error
-
-    if _transient_exhausted >= CONSECUTIVE_EXHAUSTED_LIMIT:
-        error = RuntimeError(
-            f"{context}: the Tasks API was unreachable across "
-            f"{_transient_exhausted} consecutive reads, each using the full "
-            f"{RETRY_BUDGET_SECONDS:g}s retry budget; failing fast rather than "
-            f"retrying again"
-        )
-        if _last_transient_error is not None:
-            raise error from _last_transient_error
-        raise error
+    global _transient_exhausted
 
     deadline = time.monotonic() + RETRY_BUDGET_SECONDS
     delay_index = 0
@@ -424,7 +423,25 @@ def _read_with_transient_retry(read, *, context: str):
         except Exception as exc:  # noqa: BLE001
             if not _is_transient_exception(exc):
                 raise
-            _last_transient_error = exc
+            if _transient_exhausted >= CONSECUTIVE_EXHAUSTED_LIMIT:
+                # This attempt WAS the probe: the API may have recovered
+                # since the last exhausted read. It did not, so fail fast
+                # rather than spending another full budget.
+                #
+                # The limit is checked HERE, after the attempt, and never
+                # before it. Checking it before the attempt would make the
+                # client permanently blind: no request would ever be made
+                # again, so the counter could never reset and a recovered
+                # API would still be reported as unreachable forever. The
+                # Rust half (api_retry.rs::with_transient_retry) makes the
+                # same check in the same place, and the two halves must stay
+                # identical.
+                raise RuntimeError(
+                    f"{context}: the Tasks API was unreachable across "
+                    f"{_transient_exhausted} consecutive reads, each using the full "
+                    f"{RETRY_BUDGET_SECONDS:g}s retry budget; failing fast rather than "
+                    f"retrying again"
+                ) from exc
             delay = RETRY_DELAYS_SECONDS[min(delay_index, len(RETRY_DELAYS_SECONDS) - 1)]
             delay_index += 1
             if time.monotonic() + delay > deadline:

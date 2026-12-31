@@ -2221,12 +2221,13 @@ The Tasks API is served by a single Fly Machine
 (`sindustries-platform-production`, machine `8d9905bed43548`). A Fly *secret
 write* — `flyctl secrets set` — is implemented as a **restart-only Machine
 deployment**: the running Machine is replaced. The repo already documents
-this (`infra/cloud/platform/platform-provision-secrets.mjs`, and
-`.github/workflows/deploy-staging-platform.yml`: "`flyctl secrets set` also
-restarts the app's Machines"), and the **production** deploy workflow writes
-secrets on **every** deploy
-(`.github/workflows/deploy-production-platform.yml`, step *Provision the
-production platform app and its secrets*).
+this (`infra/cloud/platform/platform-provision-secrets.mjs`), and the
+**production** deploy workflow's own header states it
+(`.github/workflows/deploy-production-platform.yml`): *"Provisioning is not a
+no-op: a secret write restarts the app's Machines"*. The workflow writes
+secrets on every deploy **for which provisioning is enabled**, because the
+step is behind the `PRODUCTION_PLATFORM_PROVISION_ENABLED` gate (same file,
+step *Provision the production platform app and its secrets*).
 
 While the Machine is restarting, the Fly edge cannot reach it and answers
 every request with **HTTP 502**. That is not a statement about the request —
