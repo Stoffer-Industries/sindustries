@@ -2279,11 +2279,17 @@ one registry, `agents/skills/dev/pr-open/reviewer-routing.json`:
   reviewer's registered domains must cover the domain of the changed paths; and
   the request set must contain at least one permission-capable, domain-relevant
   blocking reviewer who is not the PR opener. A refusal names the offending
-  login.
+  login. The changed-path set is **required**: an absent or empty set is a
+  refusal, not a skipped check, because a domain check with nothing to check
+  against cannot show a reviewer to be domain-relevant.
 - `open-pr.sh` — the single sanctioned entry point: identity check, reviewer
   capability + domain check, `gh pr create`, then the `requested_reviewers`
-  REST postcondition. The first two run before the create, so a PR is never
-  left half-open.
+  REST postcondition. The first two run before the create; the postcondition
+  runs after it and **closes the PR** if GitHub recorded no reviewer, so a PR
+  is never left open without a reachable reviewer. Every step fails closed:
+  an unresolvable changed-path set is refused with the failed resolutions
+  named, because degrading the domain axis to permission-only is the #1335
+  shape this gate exists to stop.
 
 The registry declares each reviewer's role and domain coverage (`quinnstoffer`
 all domains; `rowanstoffer` ops/platform/general; `ivystoffer` content;
@@ -2296,3 +2302,12 @@ check, and a presence check is satisfied by a reviewer who can never act on
 the PR. The postcondition now asserts the property the merge gate actually
 counts — write-or-better, plus domain relevance — instead of the presence of a
 name in a list.
+
+**A check that could not run is not a check that passed.** The first version
+of `open-pr.sh` resolved the changed paths with `git diff … || git diff … ||
+true`, so a failed resolution left an empty file, the domain axis was skipped
+with a note, and the reviewer was accepted anyway — degrading the gate to the
+permission-only check that is the #1335 shape. The same applies to the
+postcondition: the script used to print "refusing to leave PR open" while
+leaving the PR open. Both now fail closed and both are covered by regression
+cases in `agents/skills/dev/pr-open/tests/`.

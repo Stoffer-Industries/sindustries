@@ -195,7 +195,7 @@ gh api user --jq '.login'
 
 **Never use another agent's token to work around a scope error.** Borrowing credentials changes the PR author, breaks reviewer assignment, and corrupts the audit trail. If your token lacks a required scope, escalate — do not improvise.
 
-**Open PRs through `agents/skills/dev/pr-open/scripts/open-pr.sh`.** It runs the opener-identity check, the reviewer capability + domain check, and the `requested_reviewers` postcondition, and it refuses to create a PR whose reviewer set cannot reach the merge gate. A bare `gh pr create` bypasses all three (task `36c77c05`, measured on PR #1335).
+**Open PRs through `agents/skills/dev/pr-open/scripts/open-pr.sh`.** It runs the opener-identity check, the reviewer capability + domain check, and the `requested_reviewers` postcondition, and it refuses to create a PR whose reviewer set cannot reach the merge gate. A bare `gh pr create` bypasses all three (task `36c77c05`, measured on PR #1335). Every step fails closed: an unresolvable or empty changed-path set is refused with the failed resolutions named, and a PR that GitHub records no requested reviewer for is closed instead of left open.
 
 **A reviewer that holds `read` cannot satisfy the merge gate.** `ashstoffer` holds `read` on `sindustries` (measured 2026-12-31), so her APPROVE never counts toward `required_approving_review_count: 1`, and `loxstoffer` holds `read` too. Both are registered as *visibility* reviewers in `agents/skills/dev/pr-open/reviewer-routing.json`: a PR that requests them must ALSO request a `write`-capable, domain-relevant blocking reviewer. Being a collaborator is not being capable — read-only IS a collaborator.
 

@@ -21,6 +21,12 @@ Two independent axes are checked for every requested reviewer:
   relevance  - the reviewer's registered domains must cover the domain of at
                least one changed path, unless the role is `visibility`.
 
+The changed-path set is REQUIRED, not optional.  A domain check with no paths
+to check is not a check that passed, it is a check that could not run, and the
+old behaviour was to skip it and accept the reviewer anyway - which is exactly
+the #1335 shape (a content reviewer on an ops change) walking through the gate
+that exists to stop it.  So an empty or absent changed-path set is a REFUSAL.
+
 The request set must also contain at least one reviewer who is `blocking`,
 permission-capable, domain-relevant, and is not the PR opener.  Otherwise the
 merge gate can never be satisfied and the request set is refused.
@@ -100,13 +106,36 @@ def main() -> int:
         return 64
 
     paths = list(args.paths)
+    paths_file_lines = 0
     if args.paths_file:
         try:
             with open(args.paths_file, encoding="utf-8") as handle:
-                paths.extend(line.strip() for line in handle if line.strip())
+                for line in handle:
+                    stripped = line.strip()
+                    if stripped:
+                        paths_file_lines += 1
+                        paths.append(stripped)
         except OSError as exc:
             print(f"refusing PR: changed-paths file is unreadable: {exc}", file=sys.stderr)
             return 64
+
+    # Fail closed: an empty changed-path set means the domain axis cannot be
+    # evaluated at all, so no reviewer can be shown to be domain-relevant.
+    if not paths:
+        if args.paths_file:
+            reason = (
+                f"the changed-paths file {args.paths_file} contains no changed path "
+                f"({paths_file_lines} non-empty line(s))"
+            )
+        else:
+            reason = "no changed paths were supplied (--paths / --paths-file)"
+        print(
+            f"refusing PR: {reason}, so domain relevance cannot be verified; "
+            f"a blocking reviewer with no domain relevance would be accepted, "
+            f"which is the #1335 shape this gate exists to stop",
+            file=sys.stderr,
+        )
+        return 1
 
     registry = load_registry()
     roles = registry.get("roles", {})
@@ -147,7 +176,7 @@ def main() -> int:
             )
             continue
 
-        if domain_required and changed_domains:
+        if domain_required:
             if not any(domain in reviewer_domains for domain in changed_domains):
                 failures.append(
                     f"reviewer {login} has no domain relevance to the changed paths "
@@ -155,8 +184,6 @@ def main() -> int:
                     f"changed-path domains: {','.join(changed_domains)})"
                 )
                 continue
-        elif domain_required:
-            notes.append(f"reviewer {login}: domain check skipped (no changed paths supplied)")
 
         notes.append(
             f"reviewer {login}: role={role} permission={permission} domains={','.join(reviewer_domains) or 'none'}"

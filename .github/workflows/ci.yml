@@ -1626,6 +1626,15 @@ jobs:
         # on an ops change) is the regression case.
         run: bash agents/skills/dev/pr-open/tests/test_assert_reviewer_capability.sh
 
+      - name: Run PR open entry-point contract test
+        # The single sanctioned PR-create path (task 36c77c05). Every step must
+        # fail CLOSED: an unresolvable or empty changed-path set is refused and
+        # the failed resolutions are named, and if GitHub records no requested
+        # reviewer the PR that was already created is closed rather than left
+        # open. The old `|| true` in the changed-path resolution degraded the
+        # domain check to permission-only, which is the #1335 shape.
+        run: bash agents/skills/dev/pr-open/tests/test_open_pr.sh
+
       - name: Run cloud database shared-helper contract test
         run: bash scripts/cloud/database/tests/common.test.sh
 

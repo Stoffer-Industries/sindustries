@@ -129,4 +129,30 @@ expect_fail "a reviewer with no repo permission" \
     --paths-file "${ops_paths}" --opener rowanstoffer
 assert_output "loxstoffer"
 
+# --- 9. An EMPTY changed-paths file is refused, not skipped.
+# The domain axis has nothing to check against, so no reviewer can be shown to
+# be domain-relevant. Skipping the check here would let the #1335 shape (a
+# content reviewer on an ops change) through the gate that exists to stop it.
+empty_paths="${tmp_dir}/empty-paths.txt"
+: > "${empty_paths}"
+export FAKE_PERMISSIONS="quinnstoffer=admin rowanstoffer=write ivystoffer=write ashstoffer=read Stoff81=admin loxstoffer=read"
+expect_fail "an empty changed-paths file" \
+  python3 "${script}" --repo Stoffer-Industries/sindustries --reviewer quinnstoffer \
+    --paths-file "${empty_paths}" --opener rowanstoffer
+assert_output "contains no changed path"
+assert_output "domain relevance cannot be verified"
+
+# --- 10. NO changed paths at all is refused too.
+expect_fail "no changed paths supplied" \
+  python3 "${script}" --repo Stoffer-Industries/sindustries --reviewer quinnstoffer \
+    --opener rowanstoffer
+assert_output "no changed paths were supplied"
+
+# --- 11. A visibility-only reviewer set with no changed paths is still refused:
+# the gate needs a blocking reviewer it can prove is domain-relevant.
+expect_fail "a visibility-only reviewer set with no changed paths" \
+  python3 "${script}" --repo Stoffer-Industries/sindustries --reviewer Stoff81 \
+    --paths-file "${empty_paths}" --opener rowanstoffer
+assert_output "domain relevance cannot be verified"
+
 echo "assert-reviewer-capability tests passed"
