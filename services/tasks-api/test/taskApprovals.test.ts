@@ -299,6 +299,56 @@ describe('task approval boundary', () => {
       expect(update.verifiedAcSectionDigest).not.toBe(acSectionDigestForDescription(OLD_DESCRIPTION));
     });
 
+    it('binds an UNBOUND tech_design row on a same-actor same-note re-approval', async () => {
+      // The live shape, and the one the identical-state no-op arm used to
+      // swallow: every `tech_design` row granted BEFORE this feature existed
+      // carries `verifiedAcSectionDigest: null` - including this task's own
+      // row (granted 2026-12-21). Re-approving it with the same actor and
+      // the same note (the no-note shape the standard grant client produces)
+      // used to take the no-op arm, which returns the STORED row unchanged, so
+      // the row could never acquire a binding - and `isStaleAcApproval`
+      // deliberately leaves an unbound row alone, so the defect this task
+      // exists to close survived on that row, silently.
+      const CURRENT_DIGEST = acSectionDigestForDescription(DESCRIPTION_WITH_ACS);
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description: DESCRIPTION_WITH_ACS });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(
+        approval({ type: 'tech_design', owner: 'Quinn', state: 'approved', note: null, verifiedAcSectionDigest: null }),
+      );
+      prismaMock.taskApproval.upsert.mockResolvedValue(
+        approval({ type: 'tech_design', owner: 'Quinn', verifiedAcSectionDigest: CURRENT_DIGEST }),
+      );
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({ type: 'tech_design' });
+
+      expect(res.status).toBe(200);
+      // The no-op arm must NOT have fired: the row has to be re-written.
+      expect(prismaMock.taskApproval.upsert).toHaveBeenCalled();
+      const update = prismaMock.taskApproval.upsert.mock.calls[0][0].update;
+      expect(update.verifiedAcSectionDigest).toBe(CURRENT_DIGEST);
+      // The response carries the CURRENT digest, not the stored null.
+      expect(res.body.data.verifiedAcSectionDigest).toBe(CURRENT_DIGEST);
+    });
+
+    it('keeps the identical-state no-op arm for a BOUND tech_design row', async () => {
+      // The other side of the same guard: a row that already carries the
+      // task's CURRENT digest must still be a no-op - no re-write, no
+      // restamp, no audit comment.
+      const CURRENT_DIGEST = acSectionDigestForDescription(DESCRIPTION_WITH_ACS);
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description: DESCRIPTION_WITH_ACS });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(
+        approval({ type: 'tech_design', owner: 'Quinn', state: 'approved', note: null, verifiedAcSectionDigest: CURRENT_DIGEST }),
+      );
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({ type: 'tech_design' });
+
+      expect(res.status).toBe(200);
+      expect(prismaMock.taskApproval.upsert).not.toHaveBeenCalled();
+      expect(prismaMock.taskComment.create).not.toHaveBeenCalled();
+      expect(res.body.data.verifiedAcSectionDigest).toBe(CURRENT_DIGEST);
+    });
+
     it('does not let the request body supply the digest', async () => {
       armTask(DESCRIPTION_WITH_ACS);
       const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({

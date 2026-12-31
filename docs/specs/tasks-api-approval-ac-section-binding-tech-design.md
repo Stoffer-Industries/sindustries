@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 task_id: 7ef87027-1366-4df1-bd7d-7ca8900e1337
 product_spec: n/a
 shipped_pr: null
@@ -8,7 +8,7 @@ shipped_date: null
 
 # Tech design — bind `tech_design` approvals to the acceptance-criteria section they certified
 
-> **Status:** draft, awaiting Quinn's `tech_design` approval.
+> **Status:** approved — Quinn's `tech_design` approval, 2026-12-21. Implementation in PR #1354.
 > **Task:** `7ef87027-1366-4df1-bd7d-7ca8900e1337` — "💻 tasks-api: bind tech_design approvals to the AC section they certified (digest, not checksum)" (`taskType: code`, priority `high`, assignee Rowan, `open`).
 > **Surface:** `services/tasks-api` (Node/TypeScript, Express + Prisma/Postgres). **Not** the Rust workflow crate — see §4.
 > **Sibling (do not duplicate):** task `307cb2d3` owns the `qa_agent` *attestation* gap (AC coverage of a delivery). Same family, different approval type.

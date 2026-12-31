@@ -61,7 +61,7 @@ export const EMPTY_AC_LIST_SPEC_CHECKSUM =
  * does not change the binding. The retired `**Approved by Tom**` marker line
  * is excluded by the same helper.
  */
-export function acSectionDigestForDescription(description) {
+export function acSectionDigestForDescription(description: string | null | undefined): string | null {
   const criteria = acceptanceCriteriaText(description);
   if (criteria.length === 0) return null;
   const hash = createHash('sha256')
@@ -76,7 +76,7 @@ export function acSectionDigestForDescription(description) {
  * The bare-hex `qa_agent` attestation family is deliberately NOT recognised:
  * a `tech_design` row carrying one is unbound, not mismatched.
  */
-export function isTaskAcDigest(value) {
+export function isTaskAcDigest(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(TASK_AC_DIGEST_PREFIX);
 }
 
@@ -96,7 +96,10 @@ export function isTaskAcDigest(value) {
  * | `accepted` | none | yes - Tom signed off on the delivery of the old AC text |
  * | `spec` | - | not this rule's business; the existing specChecksum-driven revocation owns it (D6) |
  */
-export function isStaleAcApproval(row, nextAcDigest) {
+export function isStaleAcApproval(
+  row: { type?: string | null; verifiedAcSectionDigest?: string | null } | null | undefined,
+  nextAcDigest: string | null,
+): boolean {
   const type = row?.type;
   if (type === 'tech_design') {
     const stored = row.verifiedAcSectionDigest;
