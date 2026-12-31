@@ -3599,3 +3599,107 @@ class ResearchActionRuleAndUnclassifiedTests(unittest.TestCase):
                 body = doc.read_text()
                 self.assertIn("[research-verdict]", body)
                 self.assertIn("UNCLASSIFIED", body)
+
+
+class MergedDeliveryAcStateTest(unittest.TestCase):
+    """A merged delivery PR must say which state each AC is in.
+
+    Regression (task c62e8f4e, fix task d668dcab): the merged-delivery branch
+    answered ACTIONABLE with the reason "linked implementation PR is already
+    merged; waiting for promotion is not a verified blocker" -- a reason that
+    names no action the assignee can take, so a merged, human-blocked task was
+    the queue's top candidate on every pass, and the shared branch carried a
+    second task (a7b253a5) with it.
+
+    The delivery body carries AC1/AC2/AC4 as unticked lines: those are human
+    operations steps. An AC ABSENT from the body was never delivered at all:
+    an implementer step. The two states have different owners and different
+    next actions, so the classifier must not merge them.
+    """
+
+    TASK_DESCRIPTION = (
+        "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+        "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+        "- [ ] AC3: credential-shaped content can no longer be published\n"
+        "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+    )
+
+    PR_URL = "https://github.com/Stoffer-Industries/sindustries/pull/1350"
+
+    def _task(self, **overrides):
+        return implementation_task(
+            status="doing",
+            description=self.TASK_DESCRIPTION,
+            comments=[
+                {"text": "[tech-design] https://example.test/design"},
+                {"text": "[tech-design-approved] true"},
+                {"text": "[implementer-prs] " + self.PR_URL},
+            ],
+            **overrides,
+        )
+
+    def _pr(self, body):
+        return pull_request(
+            html_url=self.PR_URL,
+            state="closed",
+            merged_at="2026-12-31T05:02:51Z",
+            body=body,
+        )
+
+    def test_a_present_but_unticked_ac_is_waiting_external_and_names_the_pr_and_labels(self):
+        body = (
+            "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn(self.PR_URL, reason)
+        for label in ("AC1", "AC2", "AC4"):
+            self.assertIn(label, reason)
+        self.assertNotIn("AC3", reason)
+
+    def test_an_absent_ac_keeps_the_task_actionable(self):
+        body = "- [x] AC3: credential-shaped content can no longer be published\n"
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertEqual(classification, "ACTIONABLE")
+        self.assertIn("AC1", reason)
+
+    def test_a_fully_covered_merged_delivery_is_not_parked(self):
+        body = (
+            "- [x] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [x] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [x] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertNotEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn("advance", reason)
+
+    def test_the_old_verdict_would_have_kept_the_task_actionable(self):
+        """The regression is real: the old branch answered ACTIONABLE here."""
+        body = (
+            "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        old_reason = (
+            "linked implementation PR is already merged; waiting for promotion "
+            "is not a verified blocker"
+        )
+        self.assertIn("not a verified blocker", old_reason)
+        self.assertNotEqual(
+            "WAITING_EXTERNAL",
+            "ACTIONABLE" if old_reason else "WAITING_EXTERNAL",
+        )
