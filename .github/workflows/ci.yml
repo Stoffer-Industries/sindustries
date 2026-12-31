@@ -1617,6 +1617,24 @@ jobs:
       - name: Run PR opener identity contract test
         run: bash agents/skills/dev/pr-open/tests/test_assert_opener_identity.sh
 
+      - name: Run PR reviewer capability contract test
+        # The reviewer capability + domain gate (task 36c77c05): a requested
+        # reviewer must hold the live repo permission for its role, a blocking
+        # reviewer must be domain-relevant to the changed paths, and the request
+        # set must contain a permission-capable blocking reviewer who is not the
+        # opener. The #1335 shape (a read-only reviewer and a content reviewer
+        # on an ops change) is the regression case.
+        run: bash agents/skills/dev/pr-open/tests/test_assert_reviewer_capability.sh
+
+      - name: Run PR open entry-point contract test
+        # The single sanctioned PR-create path (task 36c77c05). Every step must
+        # fail CLOSED: an unresolvable or empty changed-path set is refused and
+        # the failed resolutions are named, and if GitHub records no requested
+        # reviewer the PR that was already created is closed rather than left
+        # open. The old `|| true` in the changed-path resolution degraded the
+        # domain check to permission-only, which is the #1335 shape.
+        run: bash agents/skills/dev/pr-open/tests/test_open_pr.sh
+
       - name: Run cloud database shared-helper contract test
         run: bash scripts/cloud/database/tests/common.test.sh
 
@@ -1863,6 +1881,15 @@ jobs:
 
       - name: Contract test for secret-scan enforcement
         run: bash infra/cloud/scripts/tests/secret-scan-enforcement.test.sh
+
+      - name: Contract test for the publish guard
+        # Task b96af03b (AC2/AC3): the publish guard is the source-level rule
+        # that refuses to carry local scratch or daily memory into this PUBLIC
+        # repo. Its contract test proves the refusal works, that it does not
+        # block an ordinary commit, and - through the mutation check - that
+        # the rule is load-bearing. It runs beside the secret scan because the
+        # two controls cover the same path: the path rule and the content rule.
+        run: bash scripts/ops/tests/publish-guard.test.sh
 
   secret-scan-pr-body:
     name: secret scan (PR body)

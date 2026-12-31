@@ -23,6 +23,8 @@ description: "Open a pull request in the Sindustries repository. Covers branch s
 - **Never omit AC checkboxes from a feature-task PR body.** Use `- [x]` (the lobster's only parseable form), not bullet, not `- [ ]`, not `✅` emoji, not plain prose. Every task AC must appear in the PR body, with the original task AC sentence copied verbatim before the evidence annotation.
 - **Never paraphrase or shorten the AC sentence text.** The lobster ignores Markdown code-span markers and line-wrapping whitespace, but it rejects omitted clauses, paraphrases, or shortened sentences. Copy the task AC sentence exactly.
 - **Never append implementation commentary to the verbatim AC sentence outside the recognised trailing evidence annotation.** A suffix such as `— implemented by ...` is parsed as part of the criterion and fails the Lobster's full-text comparison. Put concise evidence inside the final `(testID|not tested|not code|pr|sign-off: ...)` annotation, or move additional explanation to a separate paragraph outside the AC checkbox line.
+- **Never open a PR whose reviewer set cannot reach the merge gate.** A reviewer holding `read` on the repo can approve, but the approval does not count toward `required_approving_review_count`; a reviewer with no domain relevance to the changed paths cannot review the change. `agents/skills/dev/pr-open/scripts/assert-reviewer-capability.py` checks both against the LIVE GitHub permission and the registry in `agents/skills/dev/pr-open/reviewer-routing.json`, and it refuses the request set naming the offending login. A non-empty `requested_reviewers` list is NOT evidence that a PR is reviewable, and being a collaborator is not being capable — read-only IS a collaborator (measured on PR #1335, task `36c77c05`).
+- **Never create a PR with a bare `gh pr create`.** Use `agents/skills/dev/pr-open/scripts/open-pr.sh`: it runs the opener-identity check, the reviewer capability + domain check, and the `requested_reviewers` postcondition, and it refuses to create a PR that would be unreviewable. A bare `gh pr create` bypasses all three — that bypass is the defect the script exists to remove (PR #1335). Every step fails closed: an unresolvable or empty changed-path set is refused with the failed resolutions named (a domain check with nothing to check against would degrade the gate to permission-only), and if GitHub records no requested reviewer the PR that was already created is closed rather than left open.
 - **Never use `file:` as an AC evidence annotation.** It has been removed; use `testID` or record a substantive reason in `not tested`.
 - **Never set `--assignee` to anyone other than the implementation owner/opener.** The reviewer must not open the implementer's PR on their own account.
 - **Never create an implementation PR from a different agent's GitHub identity.** The task implementer/assignee is the intended opener; commit authorship and branch ownership are not substitutes for authenticated identity.
@@ -38,7 +40,8 @@ description: "Open a pull request in the Sindustries repository. Covers branch s
 - Branch is pushed to `origin` (verify with `git ls-remote origin <branch>` or a `git push` step earlier in the work).
 - All tests pass locally on the implementation branch.
 - Commits follow the project convention: `<type>(<scope>): <what>`.
-- Open on the agent's own GitHub identity — immediately before `gh pr create`, run `agents/skills/dev/pr-open/scripts/assert-opener-identity.sh <intended-opener-login>`. For a task implementation PR, `<intended-opener-login>` is the task implementer's GitHub login; for a Quinn-owned workflow-garden/direct-ask PR, it is `quinnstoffer`. If the check fails, stop and fix the agent environment or escalate. Never retry with another agent's token.
+- Open on the agent's own GitHub identity — immediately before `gh pr create`, run `agents/skills/dev/pr-open/scripts/assert-opener-identity.sh <intended-opener-login>`. For a task implementation PR, `<intended-opener-login>` is the task implementer's GitHub login; for a Quinn-owned workflow-garden/direct-ask PR, it is `quinnstoffer`. If the check fails, stop and fix the agent environment or escalate. Never retry with another agent's token. The check also refuses another agent's `gh-<agent>` profile, because a shared profile can hold the same login.
+- **Create the PR through `agents/skills/dev/pr-open/scripts/open-pr.sh`** (see §3). It runs the identity check, the reviewer capability + domain check, and the postcondition, in that order, and refuses to open a PR whose reviewer set cannot reach the merge gate.
 - (Rust workflow PRs only) If the PR touches `agents/workflows/feature-task/**`, run the quality gates in `agents/workflows/feature-task/WORKFLOW.md` and confirm clippy + tests are green. Note that fact in the PR test plan; do **not** paste the full `cargo` command lines into every PR body. Content / doc / non-Rust PRs skip this step.
 
 ### 2. Compose the PR body
@@ -107,6 +110,18 @@ gh pr edit <number> --repo Stoffer-Industries/sindustries --add-reviewer <review
 ```
 
 Re-run the REST `requested_reviewers` check and confirm it is non-zero before considering the PR opened.
+
+Then assert the requested reviewers can actually reach the merge gate and are domain-relevant to what changed:
+
+```bash
+python3 agents/skills/dev/pr-open/scripts/assert-reviewer-capability.py \
+  --repo Stoffer-Industries/sindustries \
+  --reviewer <login> [--reviewer <login> ...] \
+  --paths-file <file with one changed path per line> \
+  --opener <opener-login>
+```
+
+It reads each reviewer's LIVE repo permission, compares it against the minimum for the reviewer's registered role (`write` for a blocking reviewer, `read` for a visibility reviewer), checks that a blocking reviewer's registered domains cover the domain of the changed paths, and requires that the request set contains at least one permission-capable, domain-relevant blocking reviewer who is not the PR opener. A refusal names the offending login.
 
 > **Draft → ready conversion is also a "second opening" event.** Before `gh pr ready <number>`, rerun `assert-opener-identity.sh <intended-opener-login>` so an ambient token cannot change the PR's operating identity mid-lifecycle. Then add the reviewer(s) immediately (`gh pr edit <number> --add-reviewer <login>`) and re-run the REST check. The zero-reviewer state at `gh pr create --draft` time is expected and fine — but the conversion to ready-for-review must end with a non-zero `requested_reviewers` count. The conversion is also a PR-action event, so refresh the task workstream with `--pr-state ready_for_review` (see §5).
 

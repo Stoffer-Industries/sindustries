@@ -529,6 +529,10 @@ The two filters combine via AND: a UI can show "Quinn's outstanding gates AND th
 - Resolving one attention owner (PATCH replacement) does not affect other attention owners, workflow-gate ownership, dependencies, or `task.blocked`.
 - Changing `taskType` does not retroactively create or remove attention-owner rows; attention is decoupled from task-type policy.
 
+**Workflow-owned head row (feature-task lobster):** the lobster writes one managed head slot, and it adds the `tech_design` gate owner only when the gate's INPUT exists — a posted `[tech-design] <url>` comment or a `[tech-design-not-required] <reason>` waiver. A gate with no input is outstanding only because nobody has produced a design to certify, so the approver cannot act on it: the head goes to the delivery assignee, the actor who owes the input, and the persisted note names the specific input that is still missing. Clearing the stack therefore reveals the delivery assignee instead of re-paging the approver on every sweep (task `8399197b`, repro `221d02ad`).
+
+**A cleared gate-owner row needs a NEW trigger.** The reconcile endpoint DELETEs a row it removes, so a cleared row leaves no tombstone in `attention_owner_details`: the comment trail is the only surviving evidence. The lobster therefore re-creates a gate owner's managed head row only when the latest **still-missing-input checklist** — a `[feature-task-progress-checklist]` comment naming an input the task still lacks, e.g. ``Missing task comment `[tech-design] <url>`.`` — is NEWER than that owner's last lifecycle comment: the API's own add audit (`Attention owner "<owner>" added at position <n> by <actor>: <note>`) or the clearing agent's `[attention-owner-unblock]` comment. Without a new trigger the cleared row stays cleared and the derived gate fallback routes the task, instead of re-paging the owner with an identical note on every sweep (task `8399197b` AC2, repro `221d02ad`, where the approver's cleared row was re-added four times with the same note). The delivery owner's row is **not** gated this way: an input that is still missing is a reason to route the actor who owes it on every sweep (AC3).
+
 **Cross-row validation contract for `PATCH /tasks/:id` with `attentionOwners`** (AC7, AC8 of task `66054ab4`):
 
 - The PATCH handler never writes to the `TaskDependency` table. `prisma.taskDependency.deleteMany` and `prisma.taskDependency.createMany` are not invoked as a side effect of an attention-owner PATCH — either full-replacement or `[]` clear.
@@ -1053,6 +1057,7 @@ Note the boundary: that gate checks for a caller **pinning** an origin, not for 
 - **PATCH rejects a dependency update:** inspect error code for self-reference, archived dependency, missing task ID, invalid UUID, or direct circular dependency.
 - **Stale task comments mention an old PR:** read the latest task comments; lobster state may retain old `prUrls`. Current task comments and workstream fields are the source of truth.
 - **Rowan queue says a `doing` implementation task is waiting externally:** that should only happen when the latest `[implementer-prs]` delivery still points exclusively at live open PRs that are genuinely waiting on review or CI. Closed-unmerged delivery comments remain `ACTIONABLE` until Rowan opens a replacement PR.
+- **Rowan queue says a `doing` implementation task is `ACTIONABLE` because its delivery PR is merged:** a merged delivery PR has three distinct states, and the queue reads them from the PR body (task `d668dcab`). An AC that is PRESENT but UNTICKED in the delivery body is still open - the remaining step is the one the AC names (a human operations step, not code) - so the task is `WAITING_EXTERNAL`, with a reason naming the merged PR and the uncovered AC labels. An AC ABSENT from the delivery body was never delivered, so the implementer still owes it and the task stays `ACTIONABLE`. A merged delivery whose ACs are all covered is NOT parked: the next step is to advance the task. "Waiting for promotion is not a verified blocker" is not a reason an assignee can act on and does not appear in any verdict.
 - **Malformed UUID on any path parameter:** `GET` / `PATCH` / `DELETE /tasks/:id` and `POST /tasks/:id/comments` now return `400 INVALID_TASK_ID` (PR #271). Pass full 36-char UUIDs; the 8-char lobster prefix is display-only.
 
 ---
@@ -1122,6 +1127,8 @@ The Lobster YAML composes the Rust CLI commands into status transitions. The Pyt
 **Merged delivery guard (doing → `qa_agent`):** a PR contributes implementation evidence only after it is merged. If a current, non-superseded delivery PR contains checked task AC lines, the lobster blocks the QA handoff with a `[feature-task-progress-checklist]` failure until that PR is merged. A merged predecessor may continue to provide evidence for a multi-PR delivery; docs-only or other PRs without checked AC lines do not trigger this guard. The QA gate is requested only when this check, the AC/evidence checks, and the mechanical evidence gate all pass. This prevents Ash from verifying an open or stale implementation PR that is not yet on `main`.
 
 Note: prior versions of this workflow ran an equivalent AC text check at the `post-merge` stage (the "QA bounce") that moved a task back from `acceptance` to `doing` if the latest merged PR's AC text didn't match. That path was removed because it triggered after merge, forcing a wasteful revert + fix-PR round-trip. The check now runs pre-merge so mistakes are caught before the PR is merged.
+
+**Delivery-evidence AC states (task `d668dcab`):** the merged-delivery coverage check distinguishes three states for each task AC, because "present but unticked" and "absent" have different remedies and different owners. An AC whose text is **present** in a delivery PR body but **unticked** (`- [ ]`) is reported as `<AC> present but not ticked in <PR> — tick it with its evidence, or record that it is a human operations step`: the remaining step is the one the AC names, and for a human operations step that is not the implementer's. An AC with **no** text in the body is reported as `<AC> absent from the delivery PR — include the AC with evidence in one of the implementation PRs`: the implementer still owes it. The single old message ("missing from delivery PRs") collapsed the two states and sent human operations steps back to the implementer on every pass — that is what held task `c62e8f4e` at the queue's top candidate with a reason no assignee could act on. Implementation: `agents/workflows/feature-task/src/ac_parsing.rs` (`task_acs_vs_delivery_pr_failures`, `collect_unticked_delivery_ac_entries`).
 
 **Mechanical-evidence gate (doing → acceptance, task 5e35dc25):** after the lobster's `verify_delivery` runs the AC text / evidence annotation checks above, it runs the structural evidence gate in `agents/workflows/feature-task/src/ac_parsing.rs:mechanical_evidence_failures`. For each AC's parsed evidence it verifies (a) `(testID: <test_file>)` cites a test file in the PR diff, (b) `(not tested: <reason>)` remains an explicit human exception, (c) `(pr: <file_path>)` cites a file in the PR diff (`#N` and URL siblings are accepted by structure), and (d) `(not code: <reason>)` always passes. Ordinary test-name citations are execution evidence for GitHub CI and Ash; the lobster does not rerun them against its local checkout. Failures land in the same `[feature-task-progress-checklist]` bucket as the AC text checks — the assignee sees one comment per sweep with all structural + text problems grouped. **Gate ordering:** structural checks run first; if any fail, the lobster short-circuits and emits a `[qa-agent-blocked]` comment so the next sweep re-runs against a fresh PR state. Ash's structured `qa_agent` approval remains the semantic/external-check verification. Task 5e35dc25 is the full design; the gate's file/path checks remain lobster-side while test execution is owned by CI/Ash.
 
@@ -1911,12 +1918,12 @@ below — see *Run-level redundancy — invocation multiplicity*.
 
 | # | site | enclosing fn | preceding op | what the refreshed value is needed for at this site | class |
 |---|---|---|---|---|---|
-| 1 | `spec_check_ready.rs:125` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
-| 2 | `spec_check_ready.rs:236` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
-| 3 | `spec_check_ready.rs:513` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
-| 4 | `spec_check_ready.rs:1181` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
-| 5 | `spec_check_ready.rs:1290` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
-| 6 | `spec_check_ready.rs:1320` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
+| 1 | `spec_check_ready.rs:126` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
+| 2 | `spec_check_ready.rs:237` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
+| 3 | `spec_check_ready.rs:514` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
+| 4 | `spec_check_ready.rs:1343` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
+| 5 | `spec_check_ready.rs:1452` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
+| 6 | `spec_check_ready.rs:1482` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
 | 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
 | 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
 | 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
@@ -1954,7 +1961,7 @@ larger one for the capacity gate, and the first draft of this audit missed
 it: it recorded **(a) 0**, which reads as "no reuse lever exists".
 
 **The two capacity-gate sites (#2, #3) are the only sites with a run-level
-multiplicity.** `spec_check_ready.rs:236` and `:513` call
+multiplicity.** `spec_check_ready.rs:237` and `:514` call
 `lobster_state::resolve_delivery_state` (`lobster_state.rs:182-221`) with
 the closure `|task_id| api_client::api_get_task(&args.base_url, task_id)`.
 The function keeps the candidates whose `status == "doing"` and whose
@@ -2092,10 +2099,10 @@ Two measured facts explain why no single call site can be cut:
    (`agents/workflows/feature-task/src/api_client.rs:109-113`, stdin) and
    starts with `reconcile_workflow_attention(&args, &mut env)`. That call
    reaches `reconciled_attention_owners` → `workflow_attention_owner`
-   (`spec_check_ready.rs:608-655`), which reads `implementer_pr_urls(task)`
+   (`spec_check_ready.rs:609-656`), which reads `implementer_pr_urls(task)`
    (`product_spec_parsing.rs:500` — the `[implementer-prs]` / `[rowan-prs]`
    markers) and `latest_lobster_delivery_failure(task)`
-   (`spec_check_ready.rs:707-780` — the `[lobster-state]`,
+   (`spec_check_ready.rs:708-781` — the `[lobster-state]`,
    `[qa-agent-blocked]` and `[implementer-prs]` markers). **A stage envelope
    whose `task` has no comment thread breaks the next stage's attention
    reconciliation.**
@@ -2316,3 +2323,62 @@ revision row is absent but the task exists, the route answers `500` and logs
 the missing-migration error, rather than answering without a validator — a
 response with no validator would let a client hold a stale read forever. An
 unknown task id still answers `404`.
+
+## Reviewer capability and domain gate on PR open (2026-12-31, task `36c77c05`)
+
+**The gap.** `gh pr create --reviewer <login>` succeeds and GitHub records the
+request, so the `requested_reviewers` postcondition in `pr-open` passes — but a
+PR whose reviewer holds `read` on the repo can never reach the merge gate,
+because a read collaborator's APPROVE does not count toward
+`required_approving_review_count: 1`. Measured on `sindustries#1335`: the
+reviewers were `Stoff81` (admin), `ashstoffer` (**read**) and `ivystoffer`
+(write); only `rowanstoffer` and `Stoff81` ever satisfied the gate, and
+`ivystoffer` had no domain relevance to the ops/tasks-api paths that changed.
+Being a collaborator is not being capable.
+
+**The mechanism.** Three scripts under `agents/skills/dev/pr-open/scripts/` plus
+one registry, `agents/skills/dev/pr-open/reviewer-routing.json`:
+
+- `assert-opener-identity.sh` — the effective credential must authenticate as
+  the expected login AND come from this agent's own profile. A shared profile
+  can hold the same login (Lox and Quinn both used `quinnstoffer` before the
+  native per-agent identity landed), so a login-only check cannot detect a
+  borrowed credential.
+- `assert-reviewer-capability.py` — for every requested reviewer: the LIVE
+  `collaborators/<login>/permission` must meet the minimum for its registered
+  role (`write` for `blocking`, `read` for `visibility`); a `blocking`
+  reviewer's registered domains must cover the domain of the changed paths; and
+  the request set must contain at least one permission-capable, domain-relevant
+  blocking reviewer who is not the PR opener. A refusal names the offending
+  login. The changed-path set is **required**: an absent or empty set is a
+  refusal, not a skipped check, because a domain check with nothing to check
+  against cannot show a reviewer to be domain-relevant.
+- `open-pr.sh` — the single sanctioned entry point: identity check, reviewer
+  capability + domain check, `gh pr create`, then the `requested_reviewers`
+  REST postcondition. The first two run before the create; the postcondition
+  runs after it and **closes the PR** if GitHub recorded no reviewer, so a PR
+  is never left open without a reachable reviewer. Every step fails closed:
+  an unresolvable changed-path set is refused with the failed resolutions
+  named, because degrading the domain axis to permission-only is the #1335
+  shape this gate exists to stop.
+
+The registry declares each reviewer's role and domain coverage (`quinnstoffer`
+all domains; `rowanstoffer` ops/platform/general; `ivystoffer` content;
+`ashstoffer` and `loxstoffer` visibility because they hold `read`; `Stoff81`
+visibility) and maps changed paths to a domain by longest-prefix match
+(`content`, `ops`, `platform`, `general`).
+
+**Why the old check was not enough.** `requested_reviewers` is a presence
+check, and a presence check is satisfied by a reviewer who can never act on
+the PR. The postcondition now asserts the property the merge gate actually
+counts — write-or-better, plus domain relevance — instead of the presence of a
+name in a list.
+
+**A check that could not run is not a check that passed.** The first version
+of `open-pr.sh` resolved the changed paths with `git diff … || git diff … ||
+true`, so a failed resolution left an empty file, the domain axis was skipped
+with a note, and the reviewer was accepted anyway — degrading the gate to the
+permission-only check that is the #1335 shape. The same applies to the
+postcondition: the script used to print "refusing to leave PR open" while
+leaving the PR open. Both now fail closed and both are covered by regression
+cases in `agents/skills/dev/pr-open/tests/`.
