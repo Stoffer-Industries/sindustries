@@ -124,14 +124,51 @@ content_carries_private_key() {
 #   1  it does not (including: the path is not in the index as a blob)
 #   2  it could not be decided (fail closed)
 # The INDEX content is scanned, not the working tree: the index is what the
-# commit would carry, and `git add -f` does not change that.
+# commit would carry, and `git add -f` does not change that. The index
+# ENTRY is resolved first, so "there is no blob here" (rc 1) and "there is
+# a blob here and I could not read it" (rc 2, fail closed) are told apart.
 staged_blob_carries_private_key() {
-  local path="$1" tmp rc=0
+  local path="$1" tmp rc=0 entry mode oid
   tmp="$(mktemp "${TMPDIR:-/tmp}/publish-guard-blob.XXXXXX")" || return 2
-  if ! git cat-file blob ":$path" >"$tmp" 2>/dev/null; then
+
+  # The INDEX ENTRY is resolved BEFORE the blob is read. Reading the blob
+  # straight out of the index (`git cat-file blob ":$path"`) cannot tell
+  # "there is no blob here" from "there is a blob here and I could not read
+  # it" - both failures look identical, and only one of them is safe. A
+  # staged PEM private key whose object cannot be READ (a partial clone, a
+  # gc race, a corrupt index) is exactly the case this guard exists to stop,
+  # and it used to pass the gate: every read failure was reported as
+  # "clean". An unreadable blob is now a REFUSAL.
+  #
+  # `:(literal)` so a path containing a glob metacharacter matches exactly
+  # and cannot resolve to some other path's index entry.
+  entry="$(git ls-files --stage -- ":(literal)$path" 2>/dev/null)" || entry=""
+  entry="${entry%%$'\n'*}"
+  if [ -z "$entry" ]; then
+    # Not in the index at all (a staged deletion, or a path the index does
+    # not carry): there is no content that the commit would publish.
     rm -f "$tmp"
     return 1
   fi
+
+  # The index entry is "<mode> <object> <stage>\t<path>".
+  mode="${entry%% *}"
+  oid="${entry#* }"
+  oid="${oid%% *}"
+  case "$mode" in
+    160000 | 040000)
+      # A gitlink (submodule) or a tree: not a blob, so no content to scan.
+      rm -f "$tmp"
+      return 1
+      ;;
+  esac
+
+  if ! git cat-file blob "$oid" >"$tmp" 2>/dev/null; then
+    # The index NAMES a blob and the blob could not be READ: undecidable.
+    rm -f "$tmp"
+    return 2 # unreadable-blob: fail closed
+  fi
+
   content_carries_private_key "$tmp" || rc=$?
   rm -f "$tmp"
   return "$rc"
