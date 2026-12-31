@@ -1,0 +1,83 @@
+{
+  "_comment": "Reviewer capability and domain registry. A requested reviewer must be listed here, must hold at least the live repo permission of its role, and must be domain-relevant to the changed paths unless its role is `visibility`. Measured 2026-12-31 against Stoffer-Industries/sindustries: quinnstoffer=admin, rowanstoffer=write, ivystoffer=write, Stoff81=admin, ashstoffer=read, loxstoffer=read.",
+  "_why": "PR #1335 requested ashstoffer (read) and ivystoffer (content domain) on an ops/tasks-api change. ashstoffer's APPROVE never counts toward required_approving_review_count=1, and neither reviewer was domain-relevant. A non-empty requested_reviewers list is therefore NOT evidence that a PR is reviewable.",
+  "roles": {
+    "blocking": {
+      "minPermission": "write",
+      "domainRequired": true,
+      "_note": "A blocking reviewer must be able to satisfy the merge gate: write or better, and relevant to what changed."
+    },
+    "visibility": {
+      "minPermission": "read",
+      "domainRequired": false,
+      "_note": "A visibility reviewer is added for GitHub inbox visibility only. It cannot be the merge gate, so read access is enough and no domain rule applies."
+    }
+  },
+  "permissionRank": {
+    "none": 0,
+    "read": 1,
+    "write": 2,
+    "maintain": 3,
+    "admin": 4
+  },
+  "defaultDomain": "general",
+  "domains": {
+    "content": [
+      "apps/content/",
+      "brain/",
+      "docs/systems/content-factory.md",
+      "docs/systems/content-scheduler.md",
+      "docs/systems/bookmark-workflow.md",
+      "docs/systems/design-system.md"
+    ],
+    "ops": [
+      "agents/",
+      "docs/systems/tasks.md",
+      "docs/systems/agent-orchestration.md",
+      "docs/systems/agent-incidents.md",
+      "docs/systems/approvals.md"
+    ],
+    "platform": [
+      "apps/budget/",
+      "apps/gymtrack/",
+      "docs/systems/budget-api.md",
+      "docs/systems/cloud-platform.md",
+      "docs/systems/gymtrack.md",
+      "docs/systems/mission-control.md",
+      "docs/systems/model-evals.md",
+      "docs/systems/observability.md"
+    ]
+  },
+  "reviewers": {
+    "quinnstoffer": {
+      "role": "blocking",
+      "domains": ["content", "ops", "platform", "general"],
+      "_note": "Orchestrator and the default blocking reviewer for every task type."
+    },
+    "rowanstoffer": {
+      "role": "blocking",
+      "domains": ["ops", "platform", "general"],
+      "_note": "Staff Engineer; the main contributor to the internal codebase."
+    },
+    "ivystoffer": {
+      "role": "blocking",
+      "domains": ["content"],
+      "_note": "Content domain only."
+    },
+    "ashstoffer": {
+      "role": "visibility",
+      "domains": ["general"],
+      "_note": "QA. Holds `read` on the repo, so her approval can never satisfy the merge gate; her structured qa_agent TaskApproval is the real gate."
+    },
+    "loxstoffer": {
+      "role": "visibility",
+      "domains": ["platform", "general"],
+      "_note": "Holds `read` on the repo."
+    },
+    "Stoff81": {
+      "role": "visibility",
+      "domains": ["general"],
+      "_note": "Human owner; added for GitHub inbox visibility, not for the merge gate."
+    }
+  }
+}
