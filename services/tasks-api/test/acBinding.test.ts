@@ -3,6 +3,7 @@ import {
   EMPTY_AC_LIST_SPEC_CHECKSUM,
   TASK_AC_DIGEST_PREFIX,
   acSectionDigestForDescription,
+  isStaleAcApproval,
   isTaskAcDigest,
 } from '../src/routes/tasks/_acBinding.ts';
 
@@ -113,5 +114,41 @@ describe('isTaskAcDigest', () => {
   it('rejects a digest of another domain', () => {
     expect(isTaskAcDigest('taskac:v2:abc')).toBe(false);
     expect(isTaskAcDigest('sha256:abc')).toBe(false);
+  });
+});
+
+describe('isStaleAcApproval', () => {
+  const stored = acSectionDigestForDescription('- [ ] AC1: first');
+  const next = acSectionDigestForDescription('- [ ] AC1: first\n- [ ] AC2: second');
+
+  it('marks a tech_design row stale when its bound AC section differs', () => {
+    expect(isStaleAcApproval({ type: 'tech_design', verifiedAcSectionDigest: stored }, next)).toBe(true);
+  });
+
+  it('leaves a tech_design row whose binding still matches alone', () => {
+    expect(isStaleAcApproval({ type: 'tech_design', verifiedAcSectionDigest: next }, next)).toBe(false);
+  });
+
+  it('leaves an UNBOUND tech_design row alone (AC3)', () => {
+    // No binding, nothing to compare, and AC3 forbids inventing one from an
+    // empty list. This is also the conservative outcome for a row written by
+    // hand or by a future script without the prefix.
+    expect(isStaleAcApproval({ type: 'tech_design', verifiedAcSectionDigest: null }, next)).toBe(false);
+    expect(isStaleAcApproval({ type: 'tech_design', verifiedAcSectionDigest: undefined }, next)).toBe(false);
+    expect(isStaleAcApproval({ type: 'tech_design', verifiedAcSectionDigest: 'bb0c7ff99f4e8a482e48d235957ce9e9c8b88e06bd6476a155f16bacc8034c64' }, next)).toBe(false);
+  });
+
+  it('marks a qa_agent and an accepted row stale on an AC-text change', () => {
+    expect(isStaleAcApproval({ type: 'qa_agent', verifiedAcSectionDigest: 'bb0c7ff99f4e8a482e48d235957ce9e9c8b88e06bd6476a155f16bacc8034c64' }, next)).toBe(true);
+    expect(isStaleAcApproval({ type: 'accepted', verifiedAcSectionDigest: null }, next)).toBe(true);
+  });
+
+  it('never touches the spec row (D6)', () => {
+    expect(isStaleAcApproval({ type: 'spec', verifiedAcSectionDigest: null }, next)).toBe(false);
+  });
+
+  it('ignores a row it does not recognise', () => {
+    expect(isStaleAcApproval(null, next)).toBe(false);
+    expect(isStaleAcApproval({}, next)).toBe(false);
   });
 });
