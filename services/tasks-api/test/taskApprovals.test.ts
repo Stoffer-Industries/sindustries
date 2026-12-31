@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { acSectionDigestForDescription } from '../src/routes/tasks/_acBinding.ts';
 
 // Set service credentials BEFORE the dynamic import of app.ts (which
 // transitively imports authenticate.ts) so the module-load-time parse
@@ -224,6 +225,121 @@ describe('task approval boundary', () => {
       expect(update.verifiedPrNumber).toBeNull();
       expect(update.verifiedPrHeadSha).toBeNull();
       expect(update.verifiedAcSectionDigest).toBeNull();
+    });
+  });
+
+  // --- Task 7ef87027 (tech design, slice 2): the `tech_design` AC-section
+  // binding --------------------------------------------------------------
+  //
+  // A `tech_design` row must record WHICH acceptance-criteria section it
+  // certified, so that a later AC-text change can be detected as "this
+  // approval is stale". The digest is computed SERVER-SIDE at the single
+  // grant choke point, from the task description the row is written against.
+  //
+  // Two families live on `TaskApproval.verifiedAcSectionDigest` and must
+  // never be confused: the bare-hex `qa_agent` PR-body attestation, and the
+  // `taskac:v1:` task-AC family. Mixing them would mass-revoke QA grants.
+  describe('tech_design AC-section binding (task 7ef87027)', () => {
+    const DESCRIPTION_WITH_ACS = [
+      'A task with acceptance criteria.',
+      '',
+      '## Acceptance criteria',
+      '- [ ] AC1: the first criterion says something',
+      '- [ ] AC2: the second criterion says something else',
+      '',
+    ].join('\n');
+    const RETIRED_EMPTY_LIST_CHECKSUM =
+      '517f06ae561c3af7bc417fe553f68875b52aea856641fcc85cf6ccb5d6c4df05';
+
+    function armTask(description) {
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(null);
+      prismaMock.taskApproval.upsert.mockResolvedValue(approval({ type: 'tech_design', owner: 'Quinn' }));
+      prismaMock.taskComment.create.mockResolvedValue({});
+    }
+
+    it('persists a taskac:v1 digest of the task CURRENT AC list on a tech_design grant', async () => {
+      armTask(DESCRIPTION_WITH_ACS);
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({ type: 'tech_design' });
+      expect(res.status).toBe(200);
+      const written = prismaMock.taskApproval.upsert.mock.calls[0][0].create;
+      expect(written.verifiedAcSectionDigest).toMatch(/^taskac:v1:[a-f0-9]{64}$/);
+      expect(written.verifiedAcSectionDigest).toBe(acSectionDigestForDescription(DESCRIPTION_WITH_ACS));
+      // The retired empty-list `specChecksum` identity must never appear as a
+      // binding (AC3) - asserted against the LITERAL, not a recomputation.
+      expect(written.verifiedAcSectionDigest).not.toBe(RETIRED_EMPTY_LIST_CHECKSUM);
+    });
+
+    it('persists null on a task whose description has no parseable acceptance criteria', async () => {
+      armTask('Just prose, no acceptance criteria at all.');
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({ type: 'tech_design' });
+      expect(res.status).toBe(200);
+      const written = prismaMock.taskApproval.upsert.mock.calls[0][0].create;
+      expect(written.verifiedAcSectionDigest).toBeNull();
+    });
+
+    it('refreshes the digest on a re-approval after the AC text changed', async () => {
+      // The realistic re-approval shape: the row was REVOKED when the ACs
+      // changed (the relock invalidation pass), so the grant takes the
+      // upsert/update arm rather than the identical-state no-op arm.
+      const OLD_DESCRIPTION = '- [ ] AC1: the first criterion says something';
+      const NEW_DESCRIPTION = '- [ ] AC1: the first criterion says something DIFFERENT now';
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description: NEW_DESCRIPTION });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(
+        approval({ type: 'tech_design', owner: 'Quinn', state: 'revoked', revokedAt: new Date() }),
+      );
+      prismaMock.taskApproval.upsert.mockResolvedValue(approval({ type: 'tech_design', owner: 'Quinn' }));
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({ type: 'tech_design' });
+
+      expect(res.status).toBe(200);
+      const update = prismaMock.taskApproval.upsert.mock.calls[0][0].update;
+      expect(update.verifiedAcSectionDigest).toBe(acSectionDigestForDescription(NEW_DESCRIPTION));
+      expect(update.verifiedAcSectionDigest).not.toBe(acSectionDigestForDescription(OLD_DESCRIPTION));
+    });
+
+    it('does not let the request body supply the digest', async () => {
+      armTask(DESCRIPTION_WITH_ACS);
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(QUINN_TOKEN)).send({
+        type: 'tech_design',
+        verifiedAcSectionDigest: 'taskac:v1:' + 'f'.repeat(64),
+      });
+      expect(res.status).toBe(200);
+      const written = prismaMock.taskApproval.upsert.mock.calls[0][0].create;
+      expect(written.verifiedAcSectionDigest).not.toBe('taskac:v1:' + 'f'.repeat(64));
+      expect(written.verifiedAcSectionDigest).toBe(acSectionDigestForDescription(DESCRIPTION_WITH_ACS));
+    });
+
+    it('leaves the qa_agent PR-body attestation family untouched', async () => {
+      // The two families share one column. A `qa_agent` grant must still
+      // write the BARE-HEX attestation digest - not a `taskac:v1:` value,
+      // and not null.
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description: DESCRIPTION_WITH_ACS });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(null);
+      prismaMock.taskApproval.upsert.mockResolvedValue(approval({ type: 'qa_agent', owner: 'Ash' }));
+      prismaMock.taskComment.create.mockResolvedValue({});
+      const attestation = freshAttestation();
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth(ASH_TOKEN)).send({ type: 'qa_agent', attestation });
+
+      expect(res.status).toBe(200);
+      const written = prismaMock.taskApproval.upsert.mock.calls[0][0].create;
+      expect(written.verifiedAcSectionDigest).toBe(attestation.acSectionDigest);
+      expect(written.verifiedAcSectionDigest).not.toMatch(/^taskac:v1:/);
+    });
+
+    it('writes no task-AC digest on a non-tech_design, non-qa_agent type', async () => {
+      prismaMock.task.findUnique.mockResolvedValue({ ...activeTask, description: DESCRIPTION_WITH_ACS });
+      prismaMock.taskApproval.findUnique.mockResolvedValue(null);
+      prismaMock.taskApproval.upsert.mockResolvedValue(approval({ type: 'spec', owner: 'Tom' }));
+      prismaMock.taskComment.create.mockResolvedValue({});
+
+      const res = await request(createApp()).post(`/api/v1/tasks/${TASK_ID}/approvals`).set(auth()).send({ type: 'spec' });
+
+      expect(res.status).toBe(200);
+      const written = prismaMock.taskApproval.upsert.mock.calls[0][0].create;
+      expect(written.verifiedAcSectionDigest).toBeUndefined();
     });
   });
 
