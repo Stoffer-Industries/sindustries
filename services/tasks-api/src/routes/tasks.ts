@@ -3,7 +3,7 @@ import type { Prisma, TaskPriority } from '../../generated/prisma/index.js';
 import { prisma } from '../lib/prisma.ts';
 import { recordTaskChange } from '../lib/changeCursor.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
-import { findAcFormatViolation } from '../lib/taskAcFormat.ts';
+import { acCoverageRequiredForTaskType, findAcFormatViolation } from '../lib/taskAcFormat.ts';
 
 import {
   dependencyInclude,
@@ -809,7 +809,15 @@ tasksRouter.post('/tasks', async (req, res, next) => {
     // criteria and passes vacuously. Reject rather than normalise: the
     // caller's specChecksum is computed over the description text, so a
     // server-side rewrite would silently invalidate it.
-    const acFormatViolation = findAcFormatViolation(description);
+    const acFormatViolation = findAcFormatViolation(description, {
+      // Task 14c91c63: a `code`/`feature` task must declare acceptance
+      // criteria AT ALL. The AC-coverage gate grades a task against the
+      // criteria it can parse, so a task with zero criteria is graded against
+      // ZERO criteria and passes vacuously. `research`/`content` tasks have
+      // no coverage gate and are exempt, and an untyped task is not graded
+      // either.
+      requireAcSection: acCoverageRequiredForTaskType(taskType)
+    });
     if (acFormatViolation) {
       return badRequest(res, acFormatViolation.code, acFormatViolation.message);
     }
@@ -966,7 +974,16 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     // a task must not be able to be re-described into a shape the AC-coverage
     // gate cannot grade.
     if (description !== undefined) {
-      const acFormatViolation = findAcFormatViolation(description);
+      // Task 14c91c63 AC2: the same rule applies to a re-description — a task
+      // must not be able to be re-described into a shape the AC-coverage gate
+      // cannot grade. The deciding type is the EFFECTIVE type (this PATCH may
+      // change it), computed here without reordering the existing validation.
+      const patchedTaskType = req.body?.taskType === undefined
+        ? existing.taskType
+        : (req.body.taskType || null);
+      const acFormatViolation = findAcFormatViolation(description, {
+        requireAcSection: acCoverageRequiredForTaskType(patchedTaskType)
+      });
       if (acFormatViolation) {
         return badRequest(res, acFormatViolation.code, acFormatViolation.message);
       }
