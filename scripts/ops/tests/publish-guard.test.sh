@@ -34,6 +34,18 @@
 #  11. MUTATION (task c62e8f4e, AC3)  the suite FAILS when the content
 #                refusal is removed from the guard - the test proves the
 #                defect, not just the fix.
+#  12. FAIL CLOSED ON AN UNREADABLE STAGED BLOB  a staged PEM private key
+#                whose blob object cannot be READ is REFUSED, not passed:
+#                the guard's own contract says an unreadable path set is a
+#                refusal, and the content rule must not be bypassable by
+#                making the guard unable to decide.
+#  13. A STAGED DELETION IS NOT AN OFFENCE  a path the diff names but the
+#                index no longer carries has no content to publish, so it
+#                must not be refused (the fail-closed fix must not turn
+#                every ordinary deletion into a refusal).
+#  14. MUTATION (the fail-closed decision)  the suite FAILS when the
+#                unreadable blob is treated as clean - the test proves the
+#                defect.
 #
 # Run: bash scripts/ops/tests/publish-guard.test.sh
 
@@ -538,6 +550,86 @@ if [ "${PUBLISH_GUARD_MUTATION_CHILD:-0}" != "1" ]; then
   else
     check
     pass "mutation: the suite FAILS against a guard with the content refusal removed - the test proves the defect"
+  fi
+fi
+
+# --- 12. FAIL CLOSED ON AN UNREADABLE STAGED BLOB ----------------------------
+# The guard's own header: "FAIL CLOSED. An unreadable or unknown path set is
+# a REFUSAL, not a pass." Reading the staged blob used to fail OPEN here: any
+# error from `git cat-file blob :<path>` was reported as "clean", so a staged
+# PEM private key whose object could not be read (a partial clone, a gc race,
+# a corrupt index) sailed straight through the commit-time gate.
+REPO="$WORK_DIR/unreadable-blob"
+make_repo "$REPO"
+printf 'base\n' >"$REPO/base.txt"
+git -C "$REPO" add base.txt
+git -C "$REPO" commit --quiet -m "base commit"
+pem_private_key_block >"$REPO/tls-material.txt"
+UNREADABLE_OID="$(git -C "$REPO" hash-object -w tls-material.txt)"
+git -C "$REPO" update-index --add --cacheinfo "100644,$UNREADABLE_OID,tls-material.txt"
+# The index names the blob; the object store can no longer produce it.
+rm -f "$REPO/.git/objects/${UNREADABLE_OID:0:2}/${UNREADABLE_OID:2}"
+rc=0
+(cd "$REPO" && bash scripts/ops/publish-guard.sh --staged >/dev/null 2>&1) || rc=$?
+if [ "$rc" -eq 0 ]; then
+  check
+  fail "fail-closed-blob: the guard PASSED a staged private key it could not read (fail open)"
+else
+  check
+  pass "fail-closed-blob: the guard refuses a staged private key it cannot read"
+fi
+if [ "$rc" -eq 2 ]; then
+  check
+  pass "fail-closed-blob: the refusal is the fail-closed exit (2)"
+else
+  check
+  fail "fail-closed-blob: expected the fail-closed exit 2, got $rc"
+fi
+
+# --- 13. A STAGED DELETION IS NOT AN OFFENCE ---------------------------------
+# The fail-closed fix resolves the index entry first, so a path the diff names
+# but the index no longer carries (a staged deletion) has no entry and no
+# content. It must not be refused: refusing every deletion would block every
+# ordinary commit that removes a file.
+REPO="$WORK_DIR/deletion"
+make_repo "$REPO"
+printf 'base\n' >"$REPO/base.txt"
+git -C "$REPO" add base.txt
+git -C "$REPO" commit --quiet -m "base commit"
+printf 'gone\n' >"$REPO/gone.txt"
+git -C "$REPO" add gone.txt
+git -C "$REPO" commit --quiet -m "add gone.txt"
+git -C "$REPO" rm --quiet --cached gone.txt
+rc=0
+(cd "$REPO" && bash scripts/ops/publish-guard.sh --staged >/dev/null 2>&1) || rc=$?
+if [ "$rc" -eq 0 ]; then
+  check
+  pass "deletion: a staged deletion is not refused"
+else
+  check
+  fail "deletion: a staged deletion was refused (rc=$rc) - the fail-closed fix must not refuse ordinary deletions"
+fi
+
+# --- 14. MUTATION (the fail-closed decision) ---------------------------------
+# Prove the new test catches the defect: revert the unreadable-blob decision
+# to "clean" and the suite must go red.
+if [ "${PUBLISH_GUARD_FAILCLOSED_MUTATION_CHILD:-0}" != "1" ]; then
+  BROKEN_FAILCLOSED_GUARD="$WORK_DIR/broken-failclosed-publish-guard.sh"
+  sed 's|return 2 # unreadable-blob: fail closed|return 1 # MUTANT: fail open|' "$GUARD_SOURCE" >"$BROKEN_FAILCLOSED_GUARD"
+  chmod +x "$BROKEN_FAILCLOSED_GUARD"
+  if grep -q "MUTANT: fail open" "$BROKEN_FAILCLOSED_GUARD"; then
+    check
+    pass "mutation-fail-closed: the fail-closed decision was reverted in the guard copy"
+  else
+    check
+    fail "mutation-fail-closed: could not revert the fail-closed decision in the guard copy"
+  fi
+  if PUBLISH_GUARD_SOURCE="$BROKEN_FAILCLOSED_GUARD" PUBLISH_GUARD_MUTATION_CHILD=1 PUBLISH_GUARD_FAILCLOSED_MUTATION_CHILD=1 bash "$0" >/dev/null 2>&1; then
+    check
+    fail "mutation-fail-closed: the suite PASSED against a guard that fails open on an unreadable blob - the test does not prove the defect"
+  else
+    check
+    pass "mutation-fail-closed: the suite FAILS against a guard that fails open on an unreadable blob - the test proves the defect"
   fi
 fi
 
