@@ -23,6 +23,11 @@
 #   * WHOLE TREES. `.openclaw/foo` (outside `tmp/`) is exactly the case the
 #     pre-2026-12-30 `.gitignore` missed, and `memory/` was not covered at
 #     all. The prefixes are matched on path components, not on substrings.
+#   * CREDENTIAL CONTENT. A PEM PRIVATE KEY block is a credential and is
+#     refused WHEREVER it appears: the path rules above cannot see a key
+#     committed under any name, in any file type - which is how a live
+#     depot TLS private keypair reached this PUBLIC repo (605305c5). A
+#     CERTIFICATE is public material and is deliberately not matched.
 #   * FAIL CLOSED. An unreadable or unknown path set is a REFUSAL, not a
 #     pass. A guard that can be bypassed by making it unable to decide is not
 #     a guard.
@@ -78,6 +83,111 @@ done
 # The guarded path prefixes. Whole trees, matched on path components.
 GUARDED_PREFIXES=(".openclaw" "memory")
 
+# ---------------------------------------------------------------------------
+# Credential-shaped CONTENT (task c62e8f4e, AC3).
+#
+# The path rules above cannot see a credential. The 2026-12-15 publication
+# commit (605305c5) carried a LIVE depot TLS private keypair into this PUBLIC
+# repo; the key can be committed under ANY path, with ANY name, in ANY file
+# type, and a path rule has nothing to match on. So the guard also scans the
+# CONTENT that is about to be published.
+#
+# `-----BEGIN CERTIFICATE-----` is deliberately NOT matched: a certificate is
+# public material (the depot CA is published alongside its key), and refusing
+# every certificate would refuse the public half of a keypair and make the
+# guard unusable. Only PRIVATE KEY blocks are credentials.
+PEM_PRIVATE_KEY_RE='-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----'
+
+# content_carries_private_key <file>
+#   0  the file carries a PEM private-key block
+#   1  it does not
+#   2  it could not be decided (fail closed)
+# Binary files are scanned too: a key does not have to be stored as text to
+# be a credential.
+content_carries_private_key() {
+  local file="$1" rc=0
+  if [ ! -f "$file" ]; then
+    return 2
+  fi
+  grep -qE -e "$PEM_PRIVATE_KEY_RE" "$file" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    return 2
+  fi
+  if [ "$rc" -eq 0 ]; then
+    return 0
+  fi
+  return 1
+}
+
+# staged_blob_carries_private_key <path>
+#   0  the staged blob for <path> carries a PEM private-key block
+#   1  it does not (including: the path is not in the index as a blob)
+#   2  it could not be decided (fail closed)
+# The INDEX content is scanned, not the working tree: the index is what the
+# commit would carry, and `git add -f` does not change that.
+staged_blob_carries_private_key() {
+  local path="$1" tmp rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/publish-guard-blob.XXXXXX")" || return 2
+  if ! git cat-file blob ":$path" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  content_carries_private_key "$tmp" || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# range_blob_carries_private_key <range>
+#   0  a NEW blob carried by the range carries a PEM private-key block
+#      (prints "<object> <path>" for the offender on stdout)
+#   1  no new blob carries one
+#   2  it could not be decided (fail closed)
+# Only NEW objects are scanned: `rev-list --objects A..B` lists the objects
+# the range adds, so an object already published in the remote's history is
+# not re-read on every push.
+range_blob_carries_private_key() {
+  local range="$1" tmp_objects tmp_ids rc
+  tmp_objects="$(mktemp "${TMPDIR:-/tmp}/publish-guard-objects.XXXXXX")" || return 2
+  tmp_ids="$(mktemp "${TMPDIR:-/tmp}/publish-guard-blobs.XXXXXX")" || return 2
+
+  if ! git rev-list --objects "$range" >"$tmp_objects" 2>/dev/null; then
+    rm -f "$tmp_objects" "$tmp_ids"
+    return 2
+  fi
+
+  awk '{print $1}' "$tmp_objects" |
+    git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
+    awk '$2 == "blob" {print $1}' >"$tmp_ids"
+
+  if [ ! -s "$tmp_ids" ]; then
+    rm -f "$tmp_objects" "$tmp_ids"
+    return 1
+  fi
+
+  # One pass over every new blob decides whether to refuse; the second pass
+  # only runs when something matched, and names the offender.
+  if git cat-file --batch <"$tmp_ids" 2>/dev/null |
+    grep -qE -e "$PEM_PRIVATE_KEY_RE"; then
+    local line oid path
+    while IFS=' ' read -r oid path; do
+      [ -n "$oid" ] || continue
+      if [ "$(git cat-file -t "$oid" 2>/dev/null || true)" != "blob" ]; then
+        continue
+      fi
+      if git cat-file blob "$oid" 2>/dev/null | grep -qE -e "$PEM_PRIVATE_KEY_RE"; then
+        printf '%s %s\n' "$oid" "$path"
+        rm -f "$tmp_objects" "$tmp_ids"
+        return 0
+      fi
+    done <"$tmp_objects"
+    rm -f "$tmp_objects" "$tmp_ids"
+    return 2
+  fi
+
+  rm -f "$tmp_objects" "$tmp_ids"
+  return 1
+}
+
 # is_guarded_path <path> -> 0 when the path is inside a guarded tree.
 is_guarded_path() {
   local path="$1"
@@ -122,22 +232,51 @@ guard_staged() {
     fi
   done <"$tmp_paths"
 
-  if [ "${#offenders[@]}" -eq 0 ]; then
+  # Credential-shaped CONTENT, scanned over the same staged path set. A path
+  # rule cannot see a private key: it can be committed under any path, with
+  # any name, in any file type.
+  local credential_offenders=()
+  local rc
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] || continue
+    if staged_blob_carries_private_key "$path"; then
+      credential_offenders+=("$path")
+    else
+      rc=$?
+      if [ "$rc" -eq 2 ]; then
+        echo "publish-guard: could not read the staged content of $path - REFUSING (fail closed)" >&2
+        exit 2
+      fi
+    fi
+  done <"$tmp_paths"
+
+  if [ "${#offenders[@]}" -eq 0 ] && [ "${#credential_offenders[@]}" -eq 0 ]; then
     echo "publish-guard: no scratch or daily-memory path is staged (${MODE} mode)"
     exit 0
   fi
 
-  echo "publish-guard: REFUSING - ${#offenders[@]} guarded path(s) are staged:" >&2
-  for path in "${offenders[@]}"; do
-    echo "  $path" >&2
-  done
-  echo "  These paths carry local agent scratch and daily memory into a PUBLIC repo." >&2
-  echo "  They are being dropped from the index; nothing else is changed." >&2
+  if [ "${#credential_offenders[@]}" -ne 0 ]; then
+    echo "publish-guard: REFUSING - ${#credential_offenders[@]} staged file(s) carry a PEM private key:" >&2
+    for path in "${credential_offenders[@]}"; do
+      echo "  $path" >&2
+    done
+    echo "  A PEM private key is a credential. Publishing one hands it to everyone" >&2
+    echo "  who can read the repo - that is how the depot TLS keypair was exposed." >&2
+  fi
+
+  if [ "${#offenders[@]}" -ne 0 ]; then
+    echo "publish-guard: REFUSING - ${#offenders[@]} guarded path(s) are staged:" >&2
+    for path in "${offenders[@]}"; do
+      echo "  $path" >&2
+    done
+    echo "  These paths carry local agent scratch and daily memory into a PUBLIC repo." >&2
+  fi
+  echo "  The offending paths are being dropped from the index; nothing else is changed." >&2
 
   # Drop the offenders from the index so they cannot reach the commit. The
   # working tree is left untouched: the files stay on disk, untracked.
   local dropped=0
-  for path in "${offenders[@]}"; do
+  for path in "${offenders[@]}" "${credential_offenders[@]}"; do
     if git restore --staged -- "$path" 2>/dev/null; then
       dropped=1
     elif git reset -q HEAD -- "$path" 2>/dev/null; then
@@ -152,7 +291,7 @@ guard_staged() {
     exit 1
   fi
 
-  echo "publish-guard: dropped ${#offenders[@]} guarded path(s) from the index" >&2
+  echo "publish-guard: dropped ${#offenders[@]} guarded path(s) and ${#credential_offenders[@]} credential-bearing file(s) from the index" >&2
   exit 1
 }
 
@@ -247,6 +386,7 @@ guard_push() {
   fi
 
   local offenders=()
+  local credential_offenders=()
   local range
   for range in "${ranges[@]}"; do
     # `rev-list --objects` lists every object reachable from the range
@@ -266,18 +406,42 @@ guard_push() {
         offenders+=("$path")
       fi
     done <"$tmp_objects"
+
+    # Credential-shaped CONTENT in the same range: a new blob that carries a
+    # PEM private key, under any path.
+    local out="" scan_rc
+    if out="$(range_blob_carries_private_key "$range")"; then
+      credential_offenders+=("${out#* }")
+    else
+      scan_rc=$?
+      if [ "$scan_rc" -eq 2 ]; then
+        echo "publish-guard: could not read the pushed content in range $range - REFUSING (fail closed)" >&2
+        exit 2
+      fi
+    fi
   done
 
-  if [ "${#offenders[@]}" -eq 0 ]; then
+  if [ "${#offenders[@]}" -eq 0 ] && [ "${#credential_offenders[@]}" -eq 0 ]; then
     echo "publish-guard: no scratch or daily-memory path in the commits about to be pushed (range $range)"
     exit 0
   fi
 
-  echo "publish-guard: REFUSING the push - ${#offenders[@]} guarded path(s) in range $range:" >&2
-  for path in "${offenders[@]}"; do
-    echo "  $path" >&2
-  done
-  echo "  A PUBLIC repo must not carry local agent scratch or daily memory." >&2
+  if [ "${#credential_offenders[@]}" -ne 0 ]; then
+    echo "publish-guard: REFUSING the push - ${#credential_offenders[@]} file(s) in range $range carry a PEM private key:" >&2
+    for path in "${credential_offenders[@]}"; do
+      echo "  $path" >&2
+    done
+    echo "  A PEM private key is a credential. Publishing one hands it to everyone" >&2
+    echo "  who can read the repo - that is how the depot TLS keypair was exposed." >&2
+  fi
+
+  if [ "${#offenders[@]}" -ne 0 ]; then
+    echo "publish-guard: REFUSING the push - ${#offenders[@]} guarded path(s) in range $range:" >&2
+    for path in "${offenders[@]}"; do
+      echo "  $path" >&2
+    done
+    echo "  A PUBLIC repo must not carry local agent scratch or daily memory." >&2
+  fi
   echo "  Remove these paths from the pushed history before publishing." >&2
   exit 1
 }
