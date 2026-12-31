@@ -352,8 +352,13 @@ export function App() {
       });
       setNewTask({ title: '', expanded: false, description: '', priority: 'medium', assignee: '', dueAt: '', tagsText: '', blocked: false, taskType: '' });
       showToast('Task created', 'success');
-    } catch {
-      showToast('Failed to create task', 'error');
+    } catch (error) {
+      // Surface the API's own message. The Tasks API rejects a `code` or
+      // `feature` task whose description declares no acceptance criteria with
+      // `AC_SECTION_MISSING` (task 14c91c63), and the generic text hides the
+      // only actionable detail the server sent — the same reason the patch
+      // path below surfaces it.
+      showToast(error?.message || 'Failed to create task', 'error');
     }
   }
 
