@@ -183,6 +183,33 @@ See [Structured approval and authentication contract](#structured-approval-and-a
 
 **`qa_agent` human override (task `6e0bd691`).** A `qa_agent` row can also carry the fields of a Tom-requested human override: `qaGrantSource` (`attested` | `human_override`), `overrideRequestId`, `overrideRequestedBy`, `overrideRequestedAt`, and `overrideReason`. The request is filed by Tom from the Tasks UI (`POST /tasks/:id/approvals/qa_agent/override-requests`, body `{"reason":"..."}` — the requester is server-derived, never supplied by the client) and is sealed into a grant by the `feature_task_lobster` service identity against the task's live delivery PR (`POST /tasks/:id/approvals/qa_agent/override-requests/:requestId/fulfill`). The ordinary `POST /tasks/:id/approvals` grant path stays attestation-only for every caller, including Tom. A sealed override is a real grant with all three evidence pins, so it is revoked and re-routed by exactly the same drift check as an attested grant. See [`docs/systems/approvals.md` § Human override path](../systems/approvals.md#human-override-path-task-6e0bd691).
 
+#### Approval AC-section binding (task `7ef87027`)
+
+`TaskApproval.verifiedAcSectionDigest` carries a binding that names the acceptance-criteria section an approval certified. **Two families share the column** and the stored value alone tells them apart:
+
+| family | shape | written by | meaning |
+|---|---|---|---|
+| QA attestation | bare `sha256` hex | the Rust `feature-task` crate, from the PR body | the PR body the QA agent attested to |
+| AC-section binding | `taskac:v1:<sha256hex>` | the Tasks API, from the task description | the task AC section the approval certified |
+
+The binding is over the task description's acceptance-criteria **text** list (`acceptanceCriteriaText` — checkbox- and marker-independent), never over `specChecksum`: `specChecksum` is a relockable lock whose empty-list value `517f06ae…` is shared by nine unrelated live tasks, so it is not an identity. A task with no parseable ACs has **no** binding — the digest is `null`, and the empty-list hash is never written as one.
+
+**Write side.** `POST /tasks/:id/approvals` is the only route that writes an approval row. For `type: 'tech_design'` it selects the task `description` and computes `acSectionDigestForDescription(task.description)` server-side, on create and on update. A **re-approval refreshes the binding**, so re-approving is an actual re-certification of the task's current AC text, not a rubber stamp on the old one. The digest is server-derived — the request body cannot supply it, exactly like `owner`. The `qa_agent` lane is untouched: its digest is the bare-hex PR-body family.
+
+**Read side — the relock invalidation rule.** When a task's AC-section digest changes between its stored description and the next one, every **approved** row that certified the old text is revoked, with one audit comment per revoked row:
+
+| row | stored binding | on an AC-text change |
+|---|---|---|
+| `tech_design` | `taskac:v1:…` ≠ the task's current section | **revoked** |
+| `tech_design` | none (`null`, or the other family) | left alone — there is nothing to compare, and no binding is invented from an empty list |
+| `qa_agent` | bare hex | **revoked** — the PR body is not reachable from the API, so the task's AC change is what says the attestation is out of date |
+| `accepted` | none | **revoked** — Tom signed off on the delivery of the old AC text |
+| `spec` | — | unchanged behaviour: the existing `specChecksum`-driven revocation owns that row |
+
+Pending rows are never touched: a pending row has certified nothing. The trigger is **not** gated on `specChecksum` being non-null (the gap that let two live tasks change their ACs with no revocation at all), and it is built from the AC **text**, so a checkbox flip or a marker toggle does not fire it.
+
+**Consequence.** Editing the text of an acceptance criterion now revokes the task's `tech_design`, `qa_agent` and `accepted` approvals, not just its `spec` row. That is the point of the change, and it is a real cost: an AC edit sends the task back for design re-approval and QA re-attestation. The deliberate-revision path (`resyncSpecChecksum`, Tom/Quinn only) changes the AC text too, so it revokes as well — "revise the ACs and relock" now implies "re-approve the design". A rollback is the revert of the invalidation change; the write side can stay, because a populated binding that nothing reads is inert.
+
 ### TaskAttentionOwner
 
 Ordered role-slot table for the primary blocker/handoff and escalation stack. `position = 0` is the next actionable owner; later positions are dormant fallbacks. Quinn is the highest agent escalation. If Quinn cannot resolve a blocker, Quinn advances Tom to position 0. Tom at position 0 is terminal human action, requires no later owner, and has no escalation beyond him; Tom later in a tail is dormant. Free-form owners mirror `Task.assignee`. Repeated people are intentional within the attention tier (intra-tier repeats stay as separate ordered slots — that is the escalation shape) and are deduplicated across case-insensitive matches on every write. Task `91864257` ("Make attention-owner escalations deduplicated, explainable, and resolvable") closed the case-insensitive duplicate path; cross-tier repeats remain distinct rows on disk AND distinct avatars in the stacked avatar group on the task card — the ordered responsibility stack is the escalation surface and is never collapsed across tiers.
