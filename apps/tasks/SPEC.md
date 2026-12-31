@@ -29,7 +29,7 @@ A focused task management surface for Tom and the agent team. Supports capturing
 2. Title is required; priority, description, assignee, due date, and tags are optional
 3. Task appears in the backlog at the correct priority position immediately
 4. A toast confirms creation
-5. A `code` or `feature` task must declare its acceptance criteria: the Tasks API rejects a description that declares none with `AC_SECTION_MISSING`, and the create surfaces the API's own message in the error toast instead of a generic failure. `research`, `content` and untyped tasks are exempt (task `14c91c63`).
+5. A `code` or `feature` task must declare its acceptance criteria: the Tasks API rejects a description that declares none with `AC_SECTION_MISSING`, and the create surfaces the API's own message in the error toast instead of a generic failure. Leaving the description box empty on a `code`/`feature` task is the same rejection — the API treats an absent description as a task that declares no criteria. `research`, `content` and untyped tasks are exempt, and the create form's default type (untyped) is therefore unaffected (task `14c91c63`).
 
 ### 2. View and edit a task
 1. User clicks a task card to expand it inline (accordion)

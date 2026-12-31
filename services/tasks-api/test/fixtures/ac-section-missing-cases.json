@@ -1,5 +1,5 @@
 {
-  "$comment": "Regression fixture for task 14c91c63 (AC4): the acceptance-criteria COVERAGE requirement. A `code`/`feature` task whose description declares NO acceptance criteria is rejected with AC_SECTION_MISSING; the same description with one canonical `- [ ] AC1: ...` line is accepted; a `content`/`research` task with zero acceptance criteria is accepted (those types have no AC-coverage gate). The `expectedCode` field is the error code the API must surface for the case, or null when the description must be accepted.",
+  "$comment": "Regression fixture for task 14c91c63 (AC4): the acceptance-criteria COVERAGE requirement. A `code`/`feature` task whose description declares NO acceptance criteria is rejected with AC_SECTION_MISSING; the same description with one canonical `- [ ] AC1: ...` line is accepted; a `content`/`research` task with zero acceptance criteria is accepted (those types have no AC-coverage gate). The `expectedCode` field is the error code the API must surface for the case, or null when the description must be accepted. A `null` description is the ABSENCE case (Quinn review must-fix 1): a `code`/`feature` task with no description at all declares no acceptance criteria, so it carries the same code.",
   "cases": [
     {
       "id": "code-task-zero-acs-rejected",
@@ -36,6 +36,18 @@
       "taskType": null,
       "expectedCode": null,
       "description": "## Why this task exists\n\nAn untyped task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "code-task-no-description-at-all-rejected",
+      "taskType": "code",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": null
+    },
+    {
+      "id": "feature-task-no-description-at-all-rejected",
+      "taskType": "feature",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": null
     },
     {
       "id": "code-task-heading-without-criteria-uses-the-existing-code",

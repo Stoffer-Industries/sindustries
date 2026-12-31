@@ -973,15 +973,38 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     // Same acceptance-criteria format gate as POST /tasks (task 6bf6e9a4):
     // a task must not be able to be re-described into a shape the AC-coverage
     // gate cannot grade.
-    if (description !== undefined) {
-      // Task 14c91c63 AC2: the same rule applies to a re-description — a task
-      // must not be able to be re-described into a shape the AC-coverage gate
-      // cannot grade. The deciding type is the EFFECTIVE type (this PATCH may
-      // change it), computed here without reordering the existing validation.
-      const patchedTaskType = req.body?.taskType === undefined
-        ? existing.taskType
-        : (req.body.taskType || null);
-      const acFormatViolation = findAcFormatViolation(description, {
+    //
+    // Task 14c91c63 AC2 (Quinn review, must-fix 2): the gate is conditioned on
+    // the EFFECTIVE type requiring criteria, NOT on this request carrying a
+    // description. The old `if (description !== undefined)` wrapper meant a
+    // PATCH that changed ONLY the type never reached the gate, so a task could
+    // be flipped from `content` to `code` while carrying no criteria at all.
+    // Both inputs are therefore taken in their EFFECTIVE form:
+    //   - the effective type: this PATCH's `taskType` when supplied, else the
+    //     stored one;
+    //   - the effective description: this PATCH's `description` when supplied,
+    //     else the stored one.
+    //
+    // WHEN the gate runs: whenever this request can change the coverage
+    // RELEVANT state — it carries a description, or it carries a taskType.
+    // A request that carries neither (an attention-owner write, a workflow
+    // handoff, a status change) leaves the task's type and description
+    // exactly as they were, so the pre-existing shape of a legacy task is not
+    // this request's business; the gate fires the moment anyone touches
+    // either field. Running it unconditionally instead would reject EVERY
+    // write to a legacy `code`/`feature` task whose stored description is not
+    // gradeable — measured live, 11 of the 86 active `code`/`feature` tasks —
+    // and it broke 10 of the shipped route tests that PATCH a code task
+    // without touching its description (the Lobster's own attention-owner and
+    // workflow-handoff writes). One-line widening if that is still wanted.
+    const patchedTaskType = req.body?.taskType === undefined
+      ? existing.taskType
+      : (req.body.taskType || null);
+    const effectiveDescription = description === undefined
+      ? existing.description
+      : (description || null);
+    if (description !== undefined || req.body?.taskType !== undefined) {
+      const acFormatViolation = findAcFormatViolation(effectiveDescription, {
         requireAcSection: acCoverageRequiredForTaskType(patchedTaskType)
       });
       if (acFormatViolation) {
