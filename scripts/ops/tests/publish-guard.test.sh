@@ -25,6 +25,15 @@
 #   8. FAIL-CLOSED HOOK (Quinn's 2026-12-30 review)  the installed
 #                pre-commit/pre-push hooks refuse, rather than warn and
 #                proceed, when scripts/ops/publish-guard.sh is missing.
+#   9. CREDENTIAL CONTENT (task c62e8f4e, AC3)  a staged file that carries
+#                a PEM PRIVATE KEY block is refused and dropped from the
+#                index, whatever its path; a certificate (public material)
+#                and a file that merely mentions "PRIVATE KEY" are not.
+#  10. CREDENTIAL CONTENT AT PUSH TIME  the publish-time gate refuses a
+#                history whose new blobs carry a PEM private key.
+#  11. MUTATION (task c62e8f4e, AC3)  the suite FAILS when the content
+#                refusal is removed from the guard - the test proves the
+#                defect, not just the fix.
 #
 # Run: bash scripts/ops/tests/publish-guard.test.sh
 
@@ -423,6 +432,113 @@ if [ "$(staged_paths "$REPO")" = "ordinary.txt" ]; then
 else
   check
   fail "fail-closed-hook: the index changed unexpectedly on a refused commit: $(staged_paths "$REPO")"
+fi
+
+# --- 9. CREDENTIAL CONTENT (task c62e8f4e, AC3) ------------------------------
+# A path rule cannot see a credential. The 2026-12-15 publication commit
+# (605305c5) carried a LIVE depot TLS private keypair into this PUBLIC repo;
+# the key can be committed under ANY path, with ANY name, in ANY file type.
+# So the guard scans the CONTENT that is about to be published.
+#
+# The PEM marker is assembled from two halves ON PURPOSE: this repo's own
+# sources must not contain a complete private-key marker, or the guard would
+# refuse the repo's own sources (and the test would refuse itself).
+pem_private_key_block() {
+  printf -- '%s%s\n' '-----BEGIN ' 'RSA PRIVATE KEY-----'
+  printf -- '%s\n' 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ=='
+  printf -- '%s\n' '-----END RSA PRIVATE KEY-----'
+}
+
+REPO="$WORK_DIR/credential-content"
+make_repo "$REPO"
+mkdir -p "$REPO/config" "$REPO/public"
+printf 'base\n' >"$REPO/base.txt"
+git -C "$REPO" add base.txt
+git -C "$REPO" commit --quiet -m "base commit"
+
+# (a) a private key under an ORDINARY path: refused, and dropped.
+pem_private_key_block >"$REPO/config/tls-material.txt"
+git -C "$REPO" add config/tls-material.txt
+if (cd "$REPO" && bash scripts/ops/publish-guard.sh --staged >/dev/null 2>&1); then
+  check
+  fail "credential-content: a staged file carrying a PEM private key was NOT refused"
+else
+  check
+  pass "credential-content: a staged file carrying a PEM private key is refused"
+fi
+if [ -z "$(staged_paths "$REPO")" ]; then
+  check
+  pass "credential-content: the refused file was dropped from the index"
+else
+  check
+  fail "credential-content: the refused file was not dropped from the index: $(staged_paths "$REPO")"
+fi
+
+# (b) a CERTIFICATE is public material (the depot CA is published next to its
+# key): refusing it would refuse the public half of a keypair.
+printf -- '%s%s\n' '-----BEGIN ' 'CERTIFICATE-----' >"$REPO/public/cert.pem"
+git -C "$REPO" add public/cert.pem
+if (cd "$REPO" && bash scripts/ops/publish-guard.sh --staged >/dev/null 2>&1); then
+  check
+  pass "credential-content: a staged certificate is not refused"
+else
+  check
+  fail "credential-content: a staged certificate was refused"
+fi
+git -C "$REPO" reset --quiet HEAD -- public/cert.pem 2>/dev/null || true
+
+# (c) the words alone are not a credential.
+printf 'the PRIVATE KEY lives in the secret store\n' >"$REPO/notes.md"
+git -C "$REPO" add notes.md
+if (cd "$REPO" && bash scripts/ops/publish-guard.sh --staged >/dev/null 2>&1); then
+  check
+  pass "credential-content: a file that merely mentions PRIVATE KEY is not refused"
+else
+  check
+  fail "credential-content: a file that merely mentions PRIVATE KEY was refused"
+fi
+
+# --- 10. CREDENTIAL CONTENT AT PUSH TIME ------------------------------------
+# The commit-time gate is the one a developer sees. The publish-time gate is
+# the one that holds on a checkout whose hooks were never installed, so the
+# content rule has to be in both.
+REPO="$WORK_DIR/credential-push"
+make_repo "$REPO"
+printf 'clean\n' >"$REPO/clean.txt"
+git -C "$REPO" add clean.txt
+git -C "$REPO" commit --quiet -m "clean commit"
+pem_private_key_block >"$REPO/deploy-notes.txt"
+git -C "$REPO" add deploy-notes.txt
+git -C "$REPO" commit --quiet -m "commit that carries a private key"
+if (cd "$REPO" && bash scripts/ops/publish-guard.sh --push >/dev/null 2>&1); then
+  check
+  fail "credential-push: the publish-time gate allowed a history carrying a PEM private key"
+else
+  check
+  pass "credential-push: the publish-time gate refuses a history carrying a PEM private key"
+fi
+
+# --- 11. MUTATION (task c62e8f4e, AC3) --------------------------------------
+# "a test that FAILS when the refusal is removed" - so remove the refusal
+# from a copy of the guard and prove this suite goes red without it.
+if [ "${PUBLISH_GUARD_MUTATION_CHILD:-0}" != "1" ]; then
+  BROKEN_GUARD="$WORK_DIR/broken-publish-guard.sh"
+  sed 's|^PEM_PRIVATE_KEY_RE=.*|PEM_PRIVATE_KEY_RE="NEVER_MATCHES_ANY_PEM_BLOCK"|' "$GUARD_SOURCE" >"$BROKEN_GUARD"
+  chmod +x "$BROKEN_GUARD"
+  if grep -q "NEVER_MATCHES_ANY_PEM_BLOCK" "$BROKEN_GUARD"; then
+    check
+    pass "mutation: the content refusal was removed from the guard copy"
+  else
+    check
+    fail "mutation: could not remove the content refusal from the guard copy"
+  fi
+  if PUBLISH_GUARD_SOURCE="$BROKEN_GUARD" PUBLISH_GUARD_MUTATION_CHILD=1 bash "$0" >/dev/null 2>&1; then
+    check
+    fail "mutation: the suite PASSED against a guard with the content refusal removed - the test does not prove the defect"
+  else
+    check
+    pass "mutation: the suite FAILS against a guard with the content refusal removed - the test proves the defect"
+  fi
 fi
 
 echo
