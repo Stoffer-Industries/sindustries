@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
 import { authorizeApprovalRevocation, authorizeApprovalType, requireApprovalPrincipal, type ApprovalType } from '../middleware/approvalAuth.ts';
 import { parseTaskId } from './tasks/_validation.ts';
+import { acSectionDigestForDescription } from './tasks/_acBinding.ts';
 import { mapTaskApproval } from './tasks/_mapper.ts';
 import { validApprovalTypes } from './tasks/_constants.ts';
 import { loadRequiredApprovalsConfig, requiredApprovalsFor } from '../config/requiredApprovals.ts';
@@ -171,6 +172,7 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
           status: true,
           archivedAt: true,
           taskType: true,
+          description: true,
           workflowHandoffRoleId: true,
           workflowHandoffGate: true,
           workflowHandoffReason: true,
@@ -191,6 +193,19 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
         }
         return { kind: 'approval', approval: existing } as const;
       }
+      // D3 (tech design `7ef87027`, slice 2): the `tech_design` row binds to
+      // the acceptance-criteria section it certified. The digest is computed
+      // HERE, server-side, from the task description — the request body
+      // cannot supply it, exactly like `owner` is server-derived. A task with
+      // no parseable ACs gets `null`: no binding, never the retired empty-list
+      // `specChecksum` identity (AC3).
+      //
+      // The `qa_agent` lane is untouched: its digest is the bare-hex PR-body
+      // attestation family, a DIFFERENT family on the same column. Mixing the
+      // two silently would mass-revoke QA grants fleet-wide.
+      const acBindingFields = type === 'tech_design'
+        ? { verifiedAcSectionDigest: acSectionDigestForDescription(task.description) }
+        : {};
       const now = new Date();
       const approval = await tx.taskApproval.upsert({
         where: { taskId_type: { taskId: id, type } },
@@ -202,6 +217,7 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
           state: 'approved',
           approvedAt: now,
           ...evidencePins,
+          ...acBindingFields,
           ...(type === 'qa_agent' ? { qaGrantSource: qaOverrideFieldsForWrite.qaGrantSource } : {})
         },
         // A re-approval overwrites the pins with the freshly attested values.
@@ -217,6 +233,10 @@ taskApprovalsRouter.post('/tasks/:id/approvals', requireApprovalPrincipal, async
           approvedAt: now,
           revokedAt: null,
           ...(evidencePins ?? { verifiedPrNumber: null, verifiedPrHeadSha: null, verifiedAcSectionDigest: null }),
+          // A re-approval REFRESHES the binding: the row now certifies the
+          // task's CURRENT AC section, not the one it certified before. This
+          // is what makes a re-approval an actual re-certification.
+          ...acBindingFields,
           ...qaOverrideFieldsForWrite
         }
       });
