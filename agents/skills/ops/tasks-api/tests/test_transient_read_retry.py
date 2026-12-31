@@ -20,6 +20,7 @@ These tests pin the contract:
 import importlib.util
 import json
 import pathlib
+import socket
 import threading
 import time
 import unittest
@@ -104,7 +105,6 @@ class _StubServer:
 class TransientRetryTest(unittest.TestCase):
     def setUp(self):
         tasks_api_client._transient_exhausted = 0
-        tasks_api_client._last_transient_error = None
 
     def _fast_budget(self):
         """Shrink the budget so the bounded-retry tests run in milliseconds."""
@@ -217,10 +217,13 @@ class TransientRetryTest(unittest.TestCase):
             attempts_before = _StubServer.seen()
             with self.assertRaises(Exception) as caught:
                 tasks_api_client.conditional_get_json(base, "/tasks?limit=5", {}, fresh=True)
+        # After the limit the client still PROBES exactly once - that probe is
+        # what lets it notice a recovered API and reset the counter - and then
+        # fails fast instead of spending another full retry budget.
         self.assertEqual(
-            _StubServer.seen(),
-            attempts_before,
-            "a read after the limit must fail without touching the API",
+            _StubServer.seen() - attempts_before,
+            1,
+            "a read after the limit must probe exactly once, then fail fast",
         )
         self.assertIn("failing fast", str(caught.exception))
 
@@ -236,6 +239,55 @@ class TransientRetryTest(unittest.TestCase):
             )
         self.assertEqual(status, 200)
         self.assertEqual(tasks_api_client._transient_exhausted, 0)
+
+    def test_the_counter_resets_after_the_limit_once_the_api_recovers(self):
+        # The regression this pins: the fast-fail limit was checked BEFORE the
+        # first attempt, so once the counter reached the limit no request was
+        # ever made again and the reset inside the attempt loop became
+        # unreachable. The client stayed permanently blind to a recovered API
+        # and reported a stale "unreachable" reason forever -- which is exactly
+        # the long-outage case the fast-fail exists for, and the case where the
+        # content Lobster still writes its 0-byte capture.
+        #
+        # The limit must therefore be enforced AFTER an attempt fails: every
+        # read still probes once, so a recovered API is detected and the
+        # counter resets. The Rust half (api_retry.rs::with_transient_retry)
+        # makes the same check in the same place.
+        self._fast_budget()
+        with _StubServer(fail_status=502, failures=999) as base:
+            for _ in range(tasks_api_client.CONSECUTIVE_EXHAUSTED_LIMIT):
+                with self.assertRaises(urllib.error.HTTPError):
+                    tasks_api_client.conditional_get_json(
+                        base, "/tasks?limit=5", {}, fresh=True
+                    )
+        self.assertEqual(
+            tasks_api_client._transient_exhausted,
+            tasks_api_client.CONSECUTIVE_EXHAUSTED_LIMIT,
+        )
+
+        # The API is back: the next read MUST probe, succeed and reset.
+        with _StubServer(fail_status=502, failures=0) as base:
+            status, _body, _from_cache = tasks_api_client.conditional_get_json(
+                base, "/tasks?limit=5", {}, fresh=True
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(tasks_api_client._transient_exhausted, 0)
+
+    def test_a_body_read_timeout_is_retried(self):
+        # urllib wraps a CONNECT timeout in URLError, but a timeout raised
+        # while reading the response BODY escapes as socket.timeout (an
+        # OSError) because urllib's error wrapping covers the request phase
+        # only. Both are the same class of event as a dropped connection.
+        self.assertTrue(
+            tasks_api_client._is_transient_exception(socket.timeout("read timed out"))
+        )
+        self.assertTrue(tasks_api_client._is_transient_exception(TimeoutError()))
+        self.assertTrue(
+            tasks_api_client._is_transient_exception(urllib.error.URLError("connect"))
+        )
+        self.assertFalse(
+            tasks_api_client._is_transient_exception(ValueError("not transient"))
+        )
 
 
 class RetryContractConstantsTest(unittest.TestCase):
