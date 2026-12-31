@@ -1617,6 +1617,15 @@ jobs:
       - name: Run PR opener identity contract test
         run: bash agents/skills/dev/pr-open/tests/test_assert_opener_identity.sh
 
+      - name: Run PR reviewer capability contract test
+        # The reviewer capability + domain gate (task 36c77c05): a requested
+        # reviewer must hold the live repo permission for its role, a blocking
+        # reviewer must be domain-relevant to the changed paths, and the request
+        # set must contain a permission-capable blocking reviewer who is not the
+        # opener. The #1335 shape (a read-only reviewer and a content reviewer
+        # on an ops change) is the regression case.
+        run: bash agents/skills/dev/pr-open/tests/test_assert_reviewer_capability.sh
+
       - name: Run cloud database shared-helper contract test
         run: bash scripts/cloud/database/tests/common.test.sh
 
