@@ -74,7 +74,7 @@ cleanup_paths=""
 if [[ -z "${paths_file}" ]]; then
   cleanup_paths="$(mktemp)"
   paths_file="${cleanup_paths}"
-  git diff --name-only "${base}...HEAD" > "${paths_file}" || true
+  git diff --name-only "origin/${base}...HEAD" > "${paths_file}" || git diff --name-only "${base}...HEAD" > "${paths_file}" || true
 fi
 trap '[[ -n "${cleanup_paths}" ]] && rm -f "${cleanup_paths}"' EXIT
 
