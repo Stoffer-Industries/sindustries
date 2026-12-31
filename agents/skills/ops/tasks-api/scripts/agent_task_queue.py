@@ -615,14 +615,102 @@ def _blocking_reviewers(agent: str, pr: dict[str, Any], latest: dict[str, str]) 
     return sorted(login for login in considered if login != own_login)
 
 
-def _classify_delivery_pr(agent: str, pr: dict[str, Any]) -> tuple[str, str]:
+# A canonical acceptance-criteria checklist line: `- [ ] AC1: text` /
+# `- [x] AC1: text`. The label is the contract; the checkbox says whether
+# the delivery has closed it.
+AC_CHECKBOX_LINE_RE = re.compile(
+    r"^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:"
+)
+
+
+def _ac_labels(text: str) -> dict[str, bool]:
+    """Map every AC label in a checklist to whether it is ticked.
+
+    Reads a task description or a PR body. A label that is PRESENT but
+    unticked is a different state from a label that is ABSENT, and the two
+    have different owners: an unticked AC still names an open step, while an
+    absent AC was never carried by the delivery at all (task d668dcab).
+    """
+    labels: dict[str, bool] = {}
+    for line in (text or "").splitlines():
+        match = AC_CHECKBOX_LINE_RE.match(line)
+        if match:
+            labels[match.group(2)] = match.group(1).lower() == "x"
+    return labels
+
+
+def _classify_merged_delivery(
+    pr: dict[str, Any], task_acs: dict[str, bool] | None
+) -> tuple[str, str]:
+    """Classify a MERGED linked delivery PR by what its body says about the ACs.
+
+    The merged branch used to answer ACTIONABLE with the reason "waiting for
+    promotion is not a verified blocker" -- a reason that names no action the
+    assignee can take, so a merged, human-blocked task was re-surfaced as the
+    queue's top candidate on every pass (task c62e8f4e, fix task d668dcab).
+    The delivery PR's body says which state each acceptance criterion is in,
+    and the three states have three different next actions:
+
+      * present but UNTICKED -- the delivery still carries the AC as open, so
+        the remaining step is the one the AC names (a human operations step,
+        not code). WAITING_EXTERNAL, naming the PR and the uncovered labels.
+      * ABSENT from the body -- the delivery never carried the AC, so the
+        implementer still owes it. ACTIONABLE.
+      * ticked -- the delivery covers every AC, so the next step is to advance
+        the task; a fully covered task is NOT parked (task d668dcab AC2).
+    """
+    url = str(pr.get("html_url") or "")
+    body_acs = _ac_labels(str(pr.get("body") or ""))
+    known = task_acs or {}
+    if not known:
+        # This path cannot see the task's AC list (no description on the
+        # payload). The body's own checklist is the only evidence available:
+        # an open AC in it names a step, so it is not parked; anything else
+        # keeps the historical ACTIONABLE verdict.
+        unticked = sorted(label for label, ticked in body_acs.items() if not ticked)
+        if unticked:
+            return (
+                "WAITING_EXTERNAL",
+                f"linked implementation PR {url} is merged; {', '.join(unticked)} "
+                "are present but unticked in its body, so the remaining step is "
+                "the one the AC names, not code",
+            )
+        return (
+            "ACTIONABLE",
+            "linked implementation PR is already merged; the acceptance criteria "
+            "in its body are ticked, so the next step is to advance the task",
+        )
+    absent = sorted(label for label in known if label not in body_acs)
+    if absent:
+        return (
+            "ACTIONABLE",
+            f"linked implementation PR {url} is merged but {', '.join(absent)} "
+            "is absent from its body; add the AC with evidence in the delivery",
+        )
+    unticked = sorted(label for label in known if not body_acs.get(label))
+    if unticked:
+        return (
+            "WAITING_EXTERNAL",
+            f"linked implementation PR {url} is merged; {', '.join(unticked)} "
+            "are present but unticked in its body, so the remaining step is the "
+            "one the AC names, not code",
+        )
+    return (
+        "ACTIONABLE",
+        f"linked implementation PR {url} is merged and covers every acceptance "
+        "criterion in its body; the next step is to advance the task",
+    )
+
+
+def _classify_delivery_pr(
+    agent: str,
+    pr: dict[str, Any],
+    task_acs: dict[str, bool] | None = None,
+) -> tuple[str, str]:
     state = str(pr.get("state") or "").lower()
     if state != "open":
         if pr.get("merged_at") or pr.get("mergedAt"):
-            return (
-                "ACTIONABLE",
-                "linked implementation PR is already merged; waiting for promotion is not a verified blocker",
-            )
+            return _classify_merged_delivery(pr, task_acs)
         return "ACTIONABLE", "linked implementation PR is closed without merge; replacement PR required"
 
     if pr.get("draft"):
@@ -740,6 +828,11 @@ def classify_task(
         if not delivery_urls and facts["reportsMissingDelivery"]:
             return "ACTIONABLE", "progress checklist says implementer delivery is missing"
         if delivery_urls:
+            # The task's own AC labels. The merged-delivery verdict reads them
+            # so it can tell an AC that is present-but-unticked (a human
+            # operations step) from one that is absent from the delivery body
+            # (an implementer step) -- task d668dcab.
+            task_acs = _ac_labels(str(task.get("description") or ""))
             actionable_reasons: list[str] = []
             waiting_reasons: list[str] = []
             for url in delivery_urls:
@@ -749,7 +842,9 @@ def classify_task(
                         "implementer delivery is posted but live PR state is unavailable"
                     )
                     continue
-                classification, reason = _classify_delivery_pr(_task_agent(task), pr)
+                classification, reason = _classify_delivery_pr(
+                    _task_agent(task), pr, task_acs
+                )
                 if classification == "WAITING_EXTERNAL":
                     waiting_reasons.append(reason)
                 else:
