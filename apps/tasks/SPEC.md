@@ -1,6 +1,6 @@
 # Tasks App — Behavioural Spec
 
-**Last updated:** 2026-12-14 (cold-load card projection parity, task c09cd59f)
+**Last updated:** 2026-12-28 (board reload causes, resync diagnostics and by-id reconciliation, task 19690ed8)
 **Original design:** `docs/designs/tasks/SPEC.md` (Mowgli/Pulse v12)
 **System doc:** `docs/systems/tasks.md`
 
@@ -285,6 +285,69 @@ changed.
 9. The connection is closed when the board unmounts. The client holds at most
    one stream connection at a time; a reconnect never leaves a second
    connection open.
+10. Every reload the board performs is labelled with a **cause** — `initial`,
+    `mutation`, `poll`, `fallback-poll`, `window-focus`, `tab-visible`,
+    `stream-resync` or `stream-overflow` — and the `resync` frame's `reason`
+    and `cursor` are kept instead of being discarded. Before this, all six
+    reload call sites were indistinguishable from the viewer's seat and the
+    server's reason never left the frame, so "the board refreshes randomly"
+    could not be answered.
+11. The board keeps the last 50 reload events (timestamp, cause and detail)
+    and the **Copy diagnostics** button puts them on the clipboard as a
+    timestamped trace. The server logs every `resync` it sends with the same
+    reason and cursor, so the client trace and the server log correlate on
+    the cursor.
+12. A background catch-up reconciles **by id** over the rows already on the
+    board instead of replacing the whole task array. A row that is still on
+    the board keeps its position, so a write to an unrelated task cannot move
+    the card the viewer is reading; a card moves when its own content
+    changed. A row that is unchanged keeps its **object identity**, so it is
+    not re-created under the viewer. When nothing changed the previous array
+    is returned unchanged and the board does not re-render at all.
+13. A background catch-up also leaves the **reading position** alone. The
+    board anchors on the topmost card still visible in the viewport; if the
+    content above that card changed height (a card above was archived, or a
+    card above changed its own fields and moved column), the board scrolls
+    by the difference so the anchored card stays exactly where the viewer
+    left it. The anchor is only honoured while the viewer has not scrolled
+    since it was captured, and a user-initiated reload (the initial load, a
+    mutation) keeps its existing behaviour — including the deliberate scroll
+    to a task card after a save.
+14. The `resync` frame can be captured **on demand, without a viewer**.
+    `scripts/capture-resync-repro.mjs` connects to the stream the way the
+    board does — same endpoint, same `Last-Event-ID` resume header — and
+    records the first `resync` frame: the reason the server names, the
+    cursor it wants the client to resume from, and a timestamp. The capture
+    is the evidence a client-side trace cannot produce on its own: the board's
+    trace only records a cause *after* the server has sent a frame, so a
+    trigger that never reached the browser left no record at all.
+15. The **fallback-interval poll** — the other trigger AC1 names — is its
+    own labelled cause, and the stream's lifecycle is part of the trace.
+    When the stream cannot be established the board polls on the fallback
+    interval with **no server frame involved**, so the reload is recorded
+    as `fallback-poll` (with the interval that drove it and the stream
+    status at the time) instead of the ordinary `poll`. The trace also
+    records the stream's transitions (`stream-status`: `live`, `fallback`,
+    `idle`), so a trace of steady reloads says whether the stream was up.
+    The internal `connecting` retry state is not recorded: a fallback board
+    retries forever and the churn would push the reload events out of the
+    bounded trace.
+
+    That label holds for the whole time the stream is down, **including
+    while a reconnect attempt is in flight**. `connecting` is a retry state
+    INSIDE the fallback window, not a way out of it, so a poll that fires
+    during such an attempt is still the fallback-interval poll — the board
+    is polling because the stream is not live. The board latches the
+    fallback state, and the reload entry carries `streamDown` so a trace
+    says which of the two it was.
+
+Verification: `src/useTasks.diagnostics.test.js` (`useTasks board
+diagnostics`, `reconcileTaskRows`, `formatDiagnostics`) and
+`src/utils/scrollAnchor.test.js` (`pickAnchorCard`, `captureScrollAnchor`,
+`restoreScrollAnchor`) and `src/utils/resyncCapture.test.js`
+(`parseSseFrames`, `captureResyncFrame`) and
+`test/e2e/board-background-catch-up.spec.js` (the poll-triggered
+catch-up, on the running board).
 
 ### 13. Bounded list summary and conditional read
 
@@ -325,6 +388,12 @@ conditional read* (task `f597a4a3`).
    stream-fallback path polls at 30 seconds too (was 10 seconds).
 8. A list refresh never strips the fields the open editor needs: the detail
    of every opened task is cached and merged over the summary row.
+9. A hydrated detail may contain hundreds of Markdown comments, but opening it
+   must not eagerly parse and mount the entire history. The editor renders the
+   20 newest comments first, keeps the total comment count visible, and reveals
+   older comments in pages of 20 on request. Switching tasks resets the window
+   before the new task renders, so a previously expanded history cannot make the
+   next task pay an unbounded one-frame render cost.
 
 ### 14. Phone board layout: one status column per screen (3ce7d26e)
 At phone widths the Kanban board is a horizontal strip of status columns,

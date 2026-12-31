@@ -36,6 +36,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 # Bootstrap `agents.lib` so the shared Tasks API base-URL validator is
 # importable under a plain `python3 <this>.py` invocation. Walks up from
@@ -51,6 +52,16 @@ del _sys, _p, _w
 
 from agents.lib.tasks_api_base_url import validate_base_url
 
+# The feature-task binary freshness rule has exactly ONE implementation,
+# shared with the eval grader (agents/evals/graders.py), so the two cannot
+# answer "is this binary current?" differently (PR #1307 review). Aliased on
+# import so this module's own `feature_task_manifest`/`feature_task_binary`
+# keep their existing names and docstrings for every existing caller.
+from agents.lib.feature_task_binary import (
+    feature_task_binary as _shared_feature_task_binary,
+    feature_task_manifest as _shared_feature_task_manifest,
+)
+
 
 _SUPPORTED_AGENT_IDS = frozenset({"quinn", "rowan", "ash", "ivy", "lox", "vara"})
 
@@ -63,22 +74,51 @@ def feature_task_manifest() -> pathlib.Path:
     reimplement it in Python; it invokes the real thing and forwards the
     attestation it prints (design decision D1, task ad8346ee).
     """
-    # <repo>/agents/skills/ops/tasks-api/tasks_api_client.py -> <repo>
-    repo = pathlib.Path(__file__).resolve().parents[4]
-    return repo / "agents" / "workflows" / "feature-task" / "Cargo.toml"
+    return _shared_feature_task_manifest()
 
 
 def feature_task_binary() -> pathlib.Path | None:
-    """Path to a prebuilt ``feature-task`` release binary, if one exists.
+    """Path to a prebuilt ``feature-task`` release binary, if one exists AND is current.
 
     The mint path is the write path for a QA approval, so it should not pay a
     compile inside an approval write. ``cargo run`` blocks on the target-dir
     lock held by a concurrent feature-task build and does a full build on a
     cold cache, which is why the prebuilt binary is preferred when present.
+
+    BUT the preference is only safe while the binary is NEWER than the source
+    it was built from. Nothing in the fleet refreshes the release profile: the
+    Lobster builds the DEV profile on every run, and ``target/`` is gitignored,
+    so the release binary survives the Edge webhook's rewrite of the canonical
+    checkout and ages indefinitely. Measured 2026-12-23: the prebuilt binary
+    was dated 2026-12-18 while the crate's newest source commit was
+    2026-12-23T01:59:09Z, so the QA attestation path could attest against
+    stale logic — silently, because a stale binary still returns a
+    structurally valid attestation.
+
+    So the binary is used only when it is at least as new as the newest source
+    file. The freshness rule itself lives in the shared
+    ``agents/lib/feature_task_binary`` module, which this client and the eval
+    grader (``agents/evals/graders.py``) both call — a second implementation
+    here is exactly the drift that module exists to prevent (PR #1307
+    review). A stale binary falls back to ``cargo run --release``, which
+    rebuilds it: a slow build inside an approval write is the correct
+    outcome, and a wrong verdict is not.
     """
-    manifest = feature_task_manifest()
-    binary = manifest.parent / "target" / "release" / "feature-task"
-    return binary if binary.exists() else None
+
+    def _report_stale(binary: pathlib.Path, binary_mtime: float, source_mtime: float) -> None:
+        binary_iso = datetime.fromtimestamp(binary_mtime, tz=timezone.utc).isoformat()
+        source_iso = datetime.fromtimestamp(source_mtime, tz=timezone.utc).isoformat()
+        print(
+            "note: the prebuilt feature-task binary is stale "
+            f"(binary mtime {binary_iso} < newest source mtime {source_iso}); "
+            "rebuilding it rather than trusting it.",
+            file=sys.stderr,
+        )
+
+    return _shared_feature_task_binary(
+        feature_task_manifest().parent,
+        on_stale=_report_stale,
+    )
 
 
 # A prebuilt binary only does network calls, so it is bounded tightly. The
@@ -356,6 +396,22 @@ def normalized_list_path(params: dict) -> str:
     return "/tasks?" + urllib.parse.urlencode(sorted(params.items()))
 
 
+def _canonical_query_without_status(params: dict) -> str:
+    """The canonical server query, minus any status filter.
+
+    The server takes ONE status per query, so a multi-status read is
+    "this query, once per status" and a client-side status filter is
+    "this query, then keep the rows whose status matches". Folding the
+    statuses into the query string would describe a request the server
+    never received, and a reader who re-ran it would get a DIFFERENT
+    population — the three-incompatible-numbers disease AC2 exists to end.
+    The statuses are reported separately, with WHERE they were applied.
+    """
+    return normalized_list_path(
+        {k: v for k, v in (params or {}).items() if k != "status"}
+    ).removeprefix("/tasks?")
+
+
 @contextlib.contextmanager
 def _cache_lock(path: pathlib.Path, *, exclusive: bool):
     """Hold an advisory lock on the cache file for the duration of the block.
@@ -422,15 +478,119 @@ def _store_cache(path: pathlib.Path, cache: dict) -> None:
         raise
 
 
-def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> dict | None:
-    """Return the cached entry for one query, or ``None`` for a miss."""
+# ---------------------------------------------------------------------------
+# Batched cache writes (task d141bdf5)
+# ---------------------------------------------------------------------------
+#
+# The write path above re-serialises the WHOLE envelope for a single entry
+# update, so a hydration pass that conditionally reads N tasks writes N
+# whole cache files: on a real per-agent file of ~1.9 MB that is ~380 MB
+# written and fsynced for one audit run that changes a few hundred small
+# deltas.
+#
+# The fix keeps the atomicity and the lock discipline (the batch takes the
+# SAME exclusive lock, and still writes through a sibling temp file -> flush
+# -> fsync -> chmod 0600 -> os.replace) and changes only WHEN the whole-file
+# write happens: a batch collects the entry updates in memory and writes each
+# affected file ONCE when the pass ends.
+
+_NO_STAGED = object()
+
+
+class _CacheWriteBatch:
+    """Collect cache entry updates; write each cache file once on flush."""
+
+    def __init__(self) -> None:
+        self._pending: dict[pathlib.Path, dict[tuple[str, str, str], dict | None]] = {}
+
+    def stage(
+        self,
+        path: pathlib.Path,
+        origin: str,
+        scope: str,
+        key: str,
+        entry: dict | None,
+    ) -> None:
+        """Record one entry update (an eviction when ``entry`` is ``None``)."""
+        self._pending.setdefault(pathlib.Path(path), {})[(origin, scope, key)] = entry
+
+    def staged(self, path: pathlib.Path, origin: str, scope: str, key: str):
+        """Return the staged update for a key, or ``_NO_STAGED``."""
+        pending = self._pending.get(pathlib.Path(path))
+        if not pending:
+            return _NO_STAGED
+        return pending.get((origin, scope, key), _NO_STAGED)
+
+    def flush(self) -> None:
+        """Write every affected cache file exactly once."""
+        for path, updates in self._pending.items():
+            try:
+                with _cache_lock(path, exclusive=True):
+                    cache = _load_cache(path)
+                    origins = cache.get("origins")
+                    origins = dict(origins) if isinstance(origins, dict) else {}
+                    for (origin, scope, key), entry in updates.items():
+                        _apply_cache_entry(origins, origin, scope, key, entry)
+                    _store_cache(path, {"version": LIST_CACHE_VERSION, "origins": origins})
+            except OSError:
+                # A cache that cannot be written is not a reason to fail the pass.
+                continue
+
+
+_CACHE_BATCH: "_CacheWriteBatch | None" = None
+
+
+@contextlib.contextmanager
+def cache_write_batch():
+    """Hold cache writes until the end of a hydration pass.
+
+    A conditional read that returns a validator refreshes one cache entry.
+    Unbatched, each refresh re-serialises the WHOLE cache file, so a pass
+    that reads N tasks pays N whole-file writes. Inside this context the
+    updates are staged in memory and each affected file is written ONCE when
+    the outermost context exits -- including when the pass raises.
+
+    Reads inside the batch still see their own staged updates, so a batch
+    never replays a stale body for an entry it just wrote.
+    """
+    global _CACHE_BATCH
+    if _CACHE_BATCH is not None:
+        # A nested batch joins the outer one; the outermost scope owns the flush.
+        yield _CACHE_BATCH
+        return
+    batch = _CacheWriteBatch()
+    _CACHE_BATCH = batch
     try:
-        with _cache_lock(path, exclusive=False):
-            cache = _load_cache(path)
-    except OSError:
-        return None
-    scope_map = ((cache.get("origins") or {}).get(origin) or {}).get(scope) or {}
-    entry = scope_map.get(key)
+        yield batch
+    finally:
+        _CACHE_BATCH = None
+        batch.flush()
+
+
+def _apply_cache_entry(
+    origins: dict, origin: str, scope: str, key: str, entry: dict | None
+) -> None:
+    """Apply one entry update (or eviction) to the origins map in place."""
+    scope_map = origins.get(origin)
+    scope_map = dict(scope_map) if isinstance(scope_map, dict) else {}
+    inner = scope_map.get(scope)
+    inner = dict(inner) if isinstance(inner, dict) else {}
+    if entry is None:
+        inner.pop(key, None)
+    else:
+        inner[key] = entry
+    if inner:
+        scope_map[scope] = inner
+    else:
+        scope_map.pop(scope, None)
+    if scope_map:
+        origins[origin] = scope_map
+    else:
+        origins.pop(origin, None)
+
+
+def _reusable_entry(entry: object) -> dict | None:
+    """Return the replayable view of a cache entry, or ``None`` for a miss."""
     if not isinstance(entry, dict):
         return None
     etag = entry.get("etag")
@@ -444,6 +604,25 @@ def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> 
     return {"etag": etag, "body": body}
 
 
+def list_cache_lookup(path: pathlib.Path, origin: str, scope: str, key: str) -> dict | None:
+    """Return the cached entry for one query, or ``None`` for a miss."""
+    batch = _CACHE_BATCH
+    if batch is not None:
+        staged = batch.staged(path, origin, scope, key)
+        if staged is not _NO_STAGED:
+            if staged is None:
+                # Evicted inside the active batch: the entry is gone.
+                return None
+            return _reusable_entry(staged)
+    try:
+        with _cache_lock(path, exclusive=False):
+            cache = _load_cache(path)
+    except OSError:
+        return None
+    scope_map = ((cache.get("origins") or {}).get(origin) or {}).get(scope) or {}
+    return _reusable_entry(scope_map.get(key))
+
+
 def list_cache_store(
     path: pathlib.Path, origin: str, scope: str, key: str, entry: dict | None
 ) -> None:
@@ -453,26 +632,18 @@ def list_cache_store(
     validator: the response is live and correct, but it is not reusable, so
     the older entry for that query must not survive it.
     """
+    batch = _CACHE_BATCH
+    if batch is not None:
+        # Inside a batch the update is staged; the file is written once when
+        # the batch ends, not once per entry.
+        batch.stage(path, origin, scope, key, entry)
+        return
     try:
         with _cache_lock(path, exclusive=True):
             cache = _load_cache(path)
             origins = cache.get("origins") if isinstance(cache.get("origins"), dict) else {}
-            scope_map = origins.get(origin)
-            scope_map = dict(scope_map) if isinstance(scope_map, dict) else {}
-            inner = scope_map.get(scope)
-            inner = dict(inner) if isinstance(inner, dict) else {}
-            if entry is None:
-                inner.pop(key, None)
-            else:
-                inner[key] = entry
-            if inner:
-                scope_map[scope] = inner
-            else:
-                scope_map.pop(scope, None)
-            if scope_map:
-                origins[origin] = scope_map
-            else:
-                origins.pop(origin, None)
+            origins = dict(origins)
+            _apply_cache_entry(origins, origin, scope, key, entry)
             _store_cache(path, {"version": LIST_CACHE_VERSION, "origins": origins})
     except OSError:
         # A cache that cannot be written is not a reason to fail the read.
@@ -769,6 +940,46 @@ def list_tasks_envelope(
     return body if isinstance(body, dict) else {}
 
 
+# A client-side page budget. Hitting it makes the read PARTIAL and the
+# result says so; a partial read is never returned as a complete one.
+MAX_TASK_READ_PAGES = 50
+
+
+class TaskReadBudgetExceeded(RuntimeError):
+    """A filtered read would have handed back a partial population.
+
+    ``list_tasks`` answers with a bare list, so it has no way to say "this
+    is only part of the population" — the rows would look exactly like a
+    complete answer. A read that cannot be completed therefore RAISES
+    instead of returning a truncated list dressed as a complete one
+    (task ``1d2143a2`` AC6). Use ``list_tasks_with_census`` when the
+    caller wants the completeness facts instead of a bare list.
+    """
+
+
+class _ReadBudget:
+    """A page budget that is GLOBAL to one logical read.
+
+    ``list_tasks(status=[...])`` reads one status at a time and merges the
+    results, so a per-status budget would make the real ceiling
+    ``limit x len(statuses) x pages`` and nobody computes that number. One
+    budget, one read, one ``bounded`` flag.
+    """
+
+    def __init__(self, max_pages: int):
+        self.max_pages = max(1, int(max_pages))
+        self.pages_used = 0
+        self.exhausted = False
+
+    def take(self) -> bool:
+        """Consume one page of the budget; False once the budget is gone."""
+        if self.pages_used >= self.max_pages:
+            self.exhausted = True
+            return False
+        self.pages_used += 1
+        return True
+
+
 def list_tasks(
     limit: int = 20,
     status: str | list[str] | None = None,
@@ -783,28 +994,29 @@ def list_tasks(
     *,
     fresh: bool = False,
     token: str | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
     **extra_params,
 ) -> list:
     """List tasks with optional filters. Returns list of task dicts.
+
+    COMPLETE, or LOUD. The read follows ``page.nextCursor`` to exhaustion,
+    so a caller can never receive 20 rows and believe the population is 20
+    (task ``1d2143a2`` AC1). ``limit`` is the PAGE SIZE now, not a cap on
+    the population.
+
+    A read that cannot be completed inside the client page budget RAISES
+    ``TaskReadBudgetExceeded`` rather than returning a partial population
+    dressed as a complete one (AC6). ``list_tasks_with_census`` is the
+    same read without the bare-list shape: it returns the census (rows
+    read / distinct tasks / pages / exhausted / bounded / filter) so a
+    consumer can reconcile the numbers.
 
     The read is conditional: the client's durable cache holds the ETag and
     the last-good body for this exact query, so an unchanged board answers
     with a 304 instead of a full collection payload. ``fresh=True`` forces
     an unconditional read — that is the write-then-verify path.
     """
-    base = base_url or get_base_url()
-    # If multiple statuses requested, fan out one call per status and merge.
-    if isinstance(status, list):
-        results = []
-        for s in status:
-            results.extend(list_tasks(limit=limit, status=s, assignee=assignee,
-                                       blocked=blocked, ready=ready, priority=priority,
-                                       q=q, workflow_gate_owner=workflow_gate_owner,
-                                       attention_owner=attention_owner,
-                                       base_url=base_url, fresh=fresh, token=token,
-                                       **extra_params))
-        return results
-    envelope = list_tasks_envelope(
+    read = list_tasks_with_census(
         limit=limit,
         status=status,
         assignee=assignee,
@@ -817,10 +1029,379 @@ def list_tasks(
         base_url=base_url,
         fresh=fresh,
         token=token,
+        max_pages=max_pages,
         **extra_params,
     )
-    data = envelope.get("data")
-    return data if isinstance(data, list) else []
+    if read.bounded:
+        census = read.census()
+        sys.stderr.write(
+            "[tasks-api] ERROR: filtered task read is PARTIAL and cannot be "
+            f"returned as a complete population: {census}\n"
+        )
+        raise TaskReadBudgetExceeded(
+            "filtered task read was PARTIAL and cannot be returned as a "
+            f"complete population: {census}"
+        )
+    return read.rows
+
+
+def list_tasks_degraded(*args, **kwargs) -> list:
+    """Read a population and DEGRADE loudly instead of raising.
+
+    A workflow caller that cannot carry a census must not CRASH on a
+    bounded read — it must make the partialness visible. This reads
+    through the completeness-aware paginator, writes a loud stderr line
+    when the read was partial, and returns the rows that WERE read.
+
+    ``list_tasks`` is the strict variant: it RAISES, because a bare list
+    cannot say "this is partial". Use this one when the caller has a
+    pipeline to finish and degrading loudly beats crashing.
+    """
+    read = list_tasks_with_census(*args, **kwargs)
+    if read.bounded:
+        sys.stderr.write(
+            "[tasks-api] WARNING: PARTIAL task read — the population was NOT "
+            f"read to exhaustion: {read.census()}\n"
+        )
+    return read.rows
+
+
+def list_tasks_with_census(
+    limit: int = 20,
+    status: str | list[str] | None = None,
+    assignee: str | None = None,
+    blocked: bool | None = None,
+    ready: bool | None = None,
+    priority: str | None = None,
+    q: str | None = None,
+    workflow_gate_owner: str | None = None,
+    attention_owner: str | None = None,
+    base_url: str | None = None,
+    *,
+    fresh: bool = False,
+    token: str | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
+    **extra_params,
+) -> TaskReadResult:
+    """The completeness-aware read behind ``list_tasks``.
+
+    Same filter surface as ``list_tasks``, but the answer is a
+    ``TaskReadResult``: the rows AND the census (rows read, distinct tasks,
+    pages read, exhausted, bounded, the filter that was applied). A status
+    LIST is read one status at a time — the server takes a single status
+    per query — and merged under ONE global page budget.
+    """
+    base = (base_url or get_base_url()).rstrip("/")
+    headers = _auth_headers(token)
+    statuses = list(status) if isinstance(status, list) else ([status] if status else [])
+    budget = _ReadBudget(max_pages)
+
+    rows: list = []
+    seen: set[str] = set()
+    rows_read = 0
+    pages_read = 0
+    exhausted = True
+    bounded = False
+    # The canonical server query, WITHOUT the status. The server takes one
+    # status per query, so a multi-status read is "this query, once per
+    # status" — a query string that named every status would describe a
+    # request the server never received.
+    canonical_filters = _list_query_params(
+        limit=limit,
+        status=None,
+        assignee=assignee,
+        blocked=blocked,
+        ready=ready,
+        priority=priority,
+        q=q,
+        workflow_gate_owner=workflow_gate_owner,
+        attention_owner=attention_owner,
+        **extra_params,
+    )
+    server_filter = normalized_list_path(canonical_filters).removeprefix("/tasks?")
+
+    for one_status in statuses or [None]:
+        query_filters = dict(canonical_filters)
+        if one_status is not None:
+            query_filters["status"] = one_status
+        page_read = _read_population(
+            base,
+            limit=limit,
+            query_filters=query_filters,
+            headers=headers,
+            fresh=fresh,
+            budget=budget,
+        )
+        for row in page_read.rows:
+            task_id = row.get("id")
+            if task_id is not None:
+                if task_id in seen:
+                    continue
+                seen.add(task_id)
+            rows.append(row)
+        rows_read += page_read.rows_read
+        pages_read += page_read.pages_read
+        exhausted = exhausted and page_read.exhausted
+        bounded = bounded or page_read.bounded
+        if bounded:
+            break
+
+    return TaskReadResult(
+        rows=rows,
+        rows_read=rows_read,
+        distinct_tasks=len(rows),
+        pages_read=pages_read,
+        exhausted=exhausted,
+        bounded=bounded,
+        filter=server_filter,
+        truncated=rows_read != len(rows),
+        population_tasks=len(rows),
+        returned_tasks=len(rows),
+        status_filter=",".join(str(s) for s in statuses),
+        status_filter_applied="server" if statuses else "none",
+    )
+
+
+class TaskReadResult:
+    """What a filtered read actually did, so a census can be reconciled.
+
+    ``rows_read`` is every row the server handed back (the "573" number),
+    ``distinct_tasks`` is the number of unique task ids in the population
+    that was RETURNED (the "365" number). They differ when the server
+    re-emits a band of rows across pages, which is what the gate-narrowing
+    cursor does today.
+
+    Two populations are named, because one number cannot describe both:
+    ``population_tasks`` is the distinct task count of the population that
+    was READ (before any client-side status filter), ``returned_tasks`` is
+    the distinct task count of the rows the caller actually GOT (after it).
+    ``truncated`` says whether the returned rows still correspond to
+    everything that was read.
+
+    A plain class, not a dataclass: this module is also loaded by path
+    (importlib) by the tech-design scanner and its tests, and the dataclass
+    decorator needs the module registered in `sys.modules` to resolve string
+    annotations.
+    """
+
+    def __init__(
+        self,
+        rows: list,
+        rows_read: int = 0,
+        distinct_tasks: int = 0,
+        pages_read: int = 0,
+        exhausted: bool = False,
+        bounded: bool = False,
+        filter: str = "",
+        truncated: bool = False,
+        population_tasks: int | None = None,
+        returned_tasks: int | None = None,
+        status_filter: str = "",
+        status_filter_applied: str = "none",
+    ):
+        self.rows = rows
+        self.rows_read = rows_read
+        self.distinct_tasks = distinct_tasks
+        self.pages_read = pages_read
+        self.exhausted = exhausted
+        self.bounded = bounded
+        self.filter = filter
+        self.truncated = truncated
+        self.population_tasks = len(rows) if population_tasks is None else population_tasks
+        self.returned_tasks = len(rows) if returned_tasks is None else returned_tasks
+        self.status_filter = status_filter
+        self.status_filter_applied = status_filter_applied
+
+    def census(self) -> dict:
+        return {
+            "rowsRead": self.rows_read,
+            "populationTasks": self.population_tasks,
+            "returnedTasks": self.returned_tasks,
+            "distinctTasks": self.distinct_tasks,
+            "pagesRead": self.pages_read,
+            "exhausted": self.exhausted,
+            "bounded": self.bounded,
+            "filter": self.filter,
+            "statusFilter": self.status_filter,
+            "statusFilterApplied": self.status_filter_applied,
+            "truncated": self.truncated,
+        }
+
+
+def _read_population(
+    base: str,
+    *,
+    limit: int,
+    query_filters: dict,
+    headers: dict | None = None,
+    fresh: bool = False,
+    budget: "_ReadBudget | None" = None,
+    fetch=None,
+) -> TaskReadResult:
+    """Follow ``page.nextCursor`` to exhaustion, de-duplicating by task id.
+
+    ONE paginator for the whole client. A short page is NEVER a stop
+    condition — the gate-narrowing route returns short pages that still have
+    more to read (the server's batch bound). Only ``hasNextPage === false``
+    means the source is exhausted.
+
+    The no-progress guard (tech design D4) ends the read when a page adds
+    zero new distinct ids, or when the cursor repeats: fifty pages of a
+    stuck cursor is fifty wasted calls and a silently wrong population.
+
+    ``fetch(query) -> body`` is the transport seam. It defaults to this
+    module's conditional read (the same one the scanner uses), so there is
+    ONE paginator and ONE transport, not two.
+    """
+    budget = budget or _ReadBudget(MAX_TASK_READ_PAGES)
+
+    # The default transport is AUTHENTICATED. A caller that does not pass
+    # headers gets this module's resolved credential — not an anonymous
+    # read that only works because the server is lenient today.
+    if headers is None:
+        headers = _auth_headers(None)
+
+    if fetch is None:
+        def fetch(query: dict) -> dict:
+            path = normalized_list_path(query)
+            _status, body, _from_cache = conditional_get_json(
+                base, path, headers, fresh=fresh
+            )
+            return body or {}
+
+    rows_read = 0
+    pages_read = 0
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    exhausted = False
+    bounded = False
+    seen: dict = {}
+
+    while True:
+        if not budget.take():
+            bounded = True
+            break
+        query = dict(query_filters or {})
+        query.setdefault("limit", str(limit))
+        if cursor:
+            query["cursor"] = cursor
+        body = fetch(query) or {}
+        rows = body.get("data") if isinstance(body, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        meta = body.get("page") if isinstance(body, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+
+        pages_read += 1
+        rows_read += len(rows)
+        added = 0
+        for row in rows:
+            task_id = row.get("id")
+            if task_id is None:
+                continue
+            if task_id not in seen:
+                seen[task_id] = row
+                added += 1
+
+        has_next = bool(meta.get("hasNextPage"))
+        next_cursor = meta.get("nextCursor")
+        if not has_next:
+            exhausted = True
+            break
+        if not next_cursor:
+            # The server says there is more but gave no cursor to get it.
+            # The read is PARTIAL and must say so.
+            bounded = True
+            break
+        if added == 0 or next_cursor in seen_cursors:
+            # No-progress guard: the cursor is not advancing, so another
+            # page would read the same rows again.
+            bounded = True
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    population = list(seen.values())
+    status_filter = str((query_filters or {}).get("status") or "")
+    return TaskReadResult(
+        rows=population,
+        rows_read=rows_read,
+        distinct_tasks=len(population),
+        pages_read=pages_read,
+        exhausted=exhausted,
+        bounded=bounded,
+        filter=_canonical_query_without_status(query_filters),
+        truncated=rows_read != len(population),
+        population_tasks=len(population),
+        returned_tasks=len(population),
+        status_filter=status_filter,
+        status_filter_applied="server" if status_filter else "none",
+    )
+
+
+def list_tasks_complete(
+    base_url: str | None = None,
+    *,
+    limit: int = 100,
+    include_archived: bool | None = None,
+    statuses: list[str] | None = None,
+    max_pages: int = MAX_TASK_READ_PAGES,
+    fetch_page=None,
+    headers: dict | None = None,
+    **params,
+) -> TaskReadResult:
+    """Read the WHOLE population, or say loudly that it is partial.
+
+    Follows ``page.nextCursor`` until the server says ``hasNextPage`` is
+    false, de-duplicates by task id at the paginator boundary, and reports
+    rows read / distinct tasks / pages / exhausted / bounded / filter.
+
+    A short page is NEVER a stop condition: the gate-narrowing route returns
+    short pages that still have more to read (the server's batch bound).
+
+    ``fetch_page(query) -> body`` is the transport seam. It defaults to this
+    module's conditional read (the same one the scanner uses), so there is
+    ONE paginator and ONE transport, not two.
+    """
+    base = (base_url or get_base_url()).rstrip("/")
+
+    # The SERVER query. The status filter is NOT in it: the server takes one
+    # status per query, so the statuses are applied to the rows AFTER the
+    # read and are reported separately, with WHERE they were applied.
+    query_filters = dict(params)
+    query_filters["limit"] = str(limit)
+    if include_archived is not None:
+        query_filters["includeArchived"] = "true" if include_archived else "false"
+
+    read = _read_population(
+        base,
+        limit=limit,
+        query_filters=query_filters,
+        headers=headers,
+        budget=_ReadBudget(max_pages),
+        fetch=fetch_page,
+    )
+    population_tasks = read.population_tasks
+    if statuses:
+        allowed = set(statuses)
+        read.rows = [t for t in read.rows if (t.get("status") or "") in allowed]
+    returned_tasks = len(read.rows)
+
+    # Every count now names a POPULATION: the population that was read
+    # (pre-filter) and the rows that were returned (post-filter). One
+    # number cannot describe both, and a reader who cannot reconcile the
+    # two is exactly the reader AC2 was written for.
+    read.population_tasks = population_tasks
+    read.returned_tasks = returned_tasks
+    read.distinct_tasks = returned_tasks
+    read.status_filter = ",".join(str(s) for s in statuses) if statuses else ""
+    read.status_filter_applied = "client" if statuses else "none"
+    # `truncated` describes the RETURNED rows against everything that was
+    # read: a de-duplicated duplicate AND a client-side filter that dropped
+    # rows both mean the returned rows no longer correspond to the rows read.
+    read.truncated = (read.rows_read != population_tasks) or (
+        returned_tasks != population_tasks
+    )
+    return read
 
 
 def remove_self_from_attention_owners(
@@ -1002,11 +1583,28 @@ def cmd_list(args):
     fresh = bool(getattr(args, "fresh", False))
     # Heartbeat view: all Acceptance, Doing, Ready, plus 10 from Open
     if getattr(args, "heartbeat", False):
-        tasks = []
+        # `--limit` is a PAGE SIZE now, not a cap, so this view is the whole
+        # population. The census rides along with the rows: a reader can see
+        # whether the read was complete without asking the server again.
+        tasks: list = []
+        census: list[dict] = []
         for status in ["acceptance", "doing", "ready"]:
-            tasks.extend(list_tasks(limit=args.limit, status=status, base_url=base, fresh=fresh))
-        tasks.extend(list_tasks(limit=10, status="open", base_url=base, fresh=fresh))
-        print(json.dumps({"data": tasks}, indent=2))
+            read = list_tasks_with_census(
+                limit=args.limit, status=status, base_url=base, fresh=fresh
+            )
+            tasks.extend(read.rows)
+            census.append(read.census())
+        read = list_tasks_with_census(
+            limit=10, status="open", base_url=base, fresh=fresh
+        )
+        tasks.extend(read.rows)
+        census.append(read.census())
+        if any(bool(entry.get("bounded")) for entry in census):
+            sys.stderr.write(
+                "[tasks-api] ERROR: heartbeat read is PARTIAL — the population "
+                f"was NOT read to exhaustion: {census}\n"
+            )
+        print(json.dumps({"data": tasks, "readCompleteness": census}, indent=2))
         return
 
     filters: dict = {}
@@ -1295,7 +1893,13 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except TaskReadBudgetExceeded as exc:
+        # A bounded read is LOUD, not a traceback: the command says why it
+        # could not produce a complete population and exits non-zero.
+        sys.stderr.write(f"[tasks-api] ERROR: {exc}\n")
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

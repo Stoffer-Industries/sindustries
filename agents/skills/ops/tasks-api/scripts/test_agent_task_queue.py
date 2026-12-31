@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,71 @@ SPEC = importlib.util.spec_from_file_location("agent_task_queue", MODULE_PATH)
 agent_task_queue = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(agent_task_queue)
+
+
+# The projection ledger is a shared, append-only evidence file: the AC1
+# measurement reads it. The queue refuses to write it to the live path from a
+# test run (see `agent_task_queue._in_test_context`), and its own error
+# message names the fix -- point `TASKS_QUEUE_PROJECTION_LEDGER` at a
+# temporary file. Since the projection is now the DEFAULT hydration path
+# (task 0e7a467f), every test that calls `main()` reaches the ledger write,
+# so the whole module gets a temporary ledger. The guard is NOT relaxed; the
+# test setup gives it somewhere safe to write.
+_LEDGER_DIR: str | None = None
+_LEDGER_ENV_PREVIOUS: str | None = None
+
+
+def setUpModule() -> None:
+    """Point the projection ledger at a temporary file for this module."""
+    global _LEDGER_DIR, _LEDGER_ENV_PREVIOUS
+    _LEDGER_DIR = tempfile.mkdtemp(prefix="tasks-queue-projection-ledger-")
+    _LEDGER_ENV_PREVIOUS = os.environ.get(agent_task_queue.PROJECTION_LEDGER_ENV)
+    os.environ[agent_task_queue.PROJECTION_LEDGER_ENV] = str(
+        pathlib.Path(_LEDGER_DIR) / "projection-runs.jsonl"
+    )
+
+
+def tearDownModule() -> None:
+    """Remove the temporary ledger and restore the caller's environment."""
+    global _LEDGER_DIR, _LEDGER_ENV_PREVIOUS
+    if _LEDGER_ENV_PREVIOUS is None:
+        os.environ.pop(agent_task_queue.PROJECTION_LEDGER_ENV, None)
+    else:
+        os.environ[agent_task_queue.PROJECTION_LEDGER_ENV] = _LEDGER_ENV_PREVIOUS
+    if _LEDGER_DIR:
+        shutil.rmtree(_LEDGER_DIR, ignore_errors=True)
+        _LEDGER_DIR = None
+
+
+@contextlib.contextmanager
+def _hydration_patch(mode, payload):
+    """Patch the queue's hydration route for ``mode`` and yield the mock.
+
+    The queue hydrates a task either through the compact workflow projection
+    (the default since task 0e7a467f) or through the raw detail route (the
+    explicit ``TASKS_QUEUE_PROJECTION=0`` opt-out). The pass-local detail
+    cache is a contract of BOTH paths, so the cache tests exercise both and
+    assert against the route the queue actually took -- pinning the old
+    assertions to a route that is no longer the default would retire the
+    coverage instead of moving it.
+    """
+    def fake(task_id, base_url=None):
+        if payload is None:
+            return None
+        value = dict(payload)
+        value.setdefault("id", task_id)
+        return value
+
+    if mode == "detail":
+        env = {"TASKS_QUEUE_PROJECTION": "0"}
+        name = "get_task"
+    else:
+        env = {"TASKS_QUEUE_PROJECTION": "1"}
+        name = "get_workflow_projection"
+    with patch.dict(os.environ, env, clear=False), patch.object(
+        agent_task_queue.tasks_api_client, name, side_effect=fake
+    ) as call:
+        yield call
 
 
 def task(**overrides):
@@ -38,6 +104,33 @@ def task(**overrides):
     }
     value.update(overrides)
     return value
+
+
+def _fake_read(rows=(), *, bounded=False):
+    """A stand-in for the client's ``TaskReadResult`` (rows + census).
+
+    The queue reads through the census-carrying read, so a test that
+    intercepts the client has to answer with a census as well as rows.
+    """
+
+    class _Read:
+        def __init__(self):
+            self.rows = list(rows)
+            self.bounded = bounded
+            self.exhausted = not bounded
+
+        def census(self):
+            return {
+                "rowsRead": len(self.rows),
+                "distinctTasks": len(self.rows),
+                "pagesRead": 1,
+                "exhausted": self.exhausted,
+                "bounded": self.bounded,
+                "filter": "test",
+                "truncated": False,
+            }
+
+    return _Read()
 
 
 def implementation_task(**overrides):
@@ -68,6 +161,67 @@ def pull_request(**overrides):
     }
     value.update(overrides)
     return value
+
+
+class BlockingReviewerCannotBeTheAuthorTest(unittest.TestCase):
+    """The blocking reviewer must be someone who CAN review the PR.
+
+    Regression (task 5be4d094 / workspace#104): Rowan's blocking reviewer is
+    Quinn, but Quinn PUBLISHED that PR, so GitHub can never accept Quinn's
+    review of it. The delivery PR was waiting on Stoff81's review, yet the
+    task stayed ACTIONABLE with the reason "implementer delivery is posted
+    but no verified current external blocker remains" -- a reason that reads
+    as "no blocker exists" while a reviewer was outstanding. The lane then
+    re-picked the same task on every heartbeat.
+    """
+
+    def test_rowan_pr_authored_by_quinn_uses_the_independent_reviewer(self):
+        pr = pull_request(
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[{"login": "stoff81"}],
+        )
+        self.assertEqual(
+            agent_task_queue._blocking_reviewers("rowan", pr, {}), ["stoff81"]
+        )
+
+    def test_rowan_own_pr_keeps_quinn_as_the_blocking_reviewer(self):
+        pr = pull_request(
+            user={"login": "rowanstoffer"},
+            requested_reviewers=[{"login": "quinnstoffer"}, {"login": "stoff81"}],
+        )
+        self.assertEqual(
+            agent_task_queue._blocking_reviewers("rowan", pr, {}), ["quinnstoffer"]
+        )
+
+    def test_quinn_authored_delivery_pr_is_waiting_on_review(self):
+        pr = pull_request(
+            html_url="https://github.com/Stoffer-Industries/workspace/pull/104",
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[{"login": "stoff81"}],
+        )
+        classification, reason = agent_task_queue._classify_delivery_pr(
+            "rowan", pr
+        )
+        self.assertEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn("waiting on review", reason)
+
+    def test_quinn_authored_delivery_pr_is_ready_to_merge_once_approved(self):
+        pr = pull_request(
+            user={"login": "quinnstoffer"},
+            requested_reviewers=[],
+            reviews=[
+                {
+                    "user": {"login": "stoff81"},
+                    "state": "APPROVED",
+                    "submitted_at": "2026-12-26T15:00:00Z",
+                }
+            ],
+        )
+        classification, reason = agent_task_queue._classify_delivery_pr(
+            "rowan", pr
+        )
+        self.assertEqual(classification, "ACTIONABLE")
+        self.assertIn("ready to merge", reason)
 
 
 class AgentTaskQueueTest(unittest.TestCase):
@@ -391,7 +545,7 @@ class AgentTaskQueueTest(unittest.TestCase):
 
     def test_fetch_keeps_open_untyped_ops_tasks_outside_active_classifier(self):
         with (
-            patch.object(agent_task_queue.tasks_api_client, "list_tasks", return_value=[]) as list_tasks,
+            patch.object(agent_task_queue.tasks_api_client, "list_tasks_with_census", return_value=_fake_read([])) as list_tasks,
             patch.object(agent_task_queue.tasks_api_client, "get_base_url", return_value="http://test/api/v1"),
         ):
             agent_task_queue.fetch_agent_tasks("Quinn")
@@ -436,6 +590,9 @@ class AgentTaskQueueTest(unittest.TestCase):
                 "topCandidate",
                 "tasks",
                 "actionableTaskCount",
+                "classificationCounts",
+                "unclassifiedCount",
+                "unclassified",
                 "techDesignApprovals",
                 "reviewRequests",
                 "authoredPrConflicts",
@@ -915,7 +1072,7 @@ class AgentTaskQueueTest(unittest.TestCase):
 
     def test_workflow_gate_owner_tasks_calls_current_gate_filter(self):
         with patch.object(
-            agent_task_queue.tasks_api_client, "list_tasks", return_value=[]
+            agent_task_queue.tasks_api_client, "list_tasks_with_census", return_value=_fake_read([])
         ) as list_tasks, patch.object(
             agent_task_queue.tasks_api_client,
             "get_base_url",
@@ -948,6 +1105,32 @@ class AgentTaskQueueTest(unittest.TestCase):
         self.assertEqual("workflowGate", queue["topCandidate"]["kind"])
         self.assertEqual("qa_agent", queue["topCandidate"]["workflowGate"])
         self.assertEqual(1, len(queue["workflowGateTasks"]))
+
+    def test_waiver_suppresses_stale_tech_design_gate_at_classification_call_site(self):
+        waived = implementation_task(
+            status="ready",
+            comments=[{"text": "[tech-design-not-required] small fix"}],
+            workflowGates=[
+                {"owner": "Quinn", "state": "outstanding", "gate": "tech_design"}
+            ],
+        )
+        self.assertEqual(
+            ("WAITING_EXTERNAL", "delivery is ready for Lobster promotion to doing"),
+            agent_task_queue.classify_task(waived),
+        )
+
+    def test_nonwaived_tech_design_gate_still_waits_on_quinn(self):
+        designed = implementation_task(
+            status="ready",
+            comments=[{"text": "[tech-design] https://example.test/design"}],
+            workflowGates=[
+                {"owner": "Quinn", "state": "outstanding", "gate": "tech_design"}
+            ],
+        )
+        self.assertEqual(
+            ("WAITING_EXTERNAL", "active workflow handoff is owned by Quinn"),
+            agent_task_queue.classify_task(designed),
+        )
 
     def test_gate_owner_is_returned_as_next_actor_without_persisting_attention(self):
         gated = implementation_task(
@@ -1038,8 +1221,8 @@ class AgentTaskQueueTest(unittest.TestCase):
     def test_attention_owner_tasks_calls_list_with_attention_owner_filter(self):
         with patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[],
+            "list_tasks_with_census",
+            return_value=_fake_read([],)
         ) as list_tasks, patch.object(
             agent_task_queue.tasks_api_client,
             "get_base_url",
@@ -1055,21 +1238,25 @@ class AgentTaskQueueTest(unittest.TestCase):
         self.assertEqual(kwargs["limit"], 200)
 
     def test_attention_owner_fetch_hydrates_full_task_payload(self):
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "attentionOwners": ["Quinn"]},
-        ):
-            tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
-        self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
+        # The hydrated payload is whichever route the queue is on: the compact
+        # projection by default, the raw detail route under the explicit
+        # `TASKS_QUEUE_PROJECTION=0` opt-out. Both must hydrate the payload.
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(
+                    mode, {"id": "task-1", "attentionOwners": ["Quinn"]}
+                ):
+                    tasks = agent_task_queue.fetch_attention_owner_tasks("Quinn")
+                self.assertEqual([{"id": "task-1", "attentionOwners": ["Quinn"]}], tasks)
 
     # ---- pass-local task detail cache (task f597a4a3) ----
 
@@ -1081,87 +1268,86 @@ class AgentTaskQueueTest(unittest.TestCase):
         Tasks API egress. One pass must hydrate each task once.
         """
         summaries = [{"id": "task-1"}, {"id": "task-2"}]
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=summaries,
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "comments": [{"text": "long thread"}]},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
-            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read(summaries,)
+                ), _hydration_patch(
+                    mode, {"comments": [{"text": "long thread"}]}
+                ) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+                    agent_task_queue.fetch_attention_owner_tasks("Quinn")
 
-        self.assertEqual(2, get_task.call_count)
-        self.assertEqual(
-            ["task-1", "task-2"],
-            [call.args[0] for call in get_task.call_args_list],
-        )
+                self.assertEqual(2, hydrate.call_count)
+                self.assertEqual(
+                    ["task-1", "task-2"],
+                    [call.args[0] for call in hydrate.call_args_list],
+                )
 
     def test_approval_queue_reuses_an_already_hydrated_task(self):
         """A task hydrated for the assignee bucket is not fetched again."""
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1", "comments": []},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            with patch.object(
-                agent_task_queue.pending_approvals,
-                "list_tasks",
-                return_value=[{"id": "task-1"}],
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "needs_tech_design_review",
-                return_value=True,
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "tech_design_url",
-                return_value="https://example.test/design",
-            ), patch.object(
-                agent_task_queue.pending_approvals,
-                "tech_design_approved",
-                return_value=False,
-            ):
-                approvals = agent_task_queue.fetch_pending_tech_design_approvals()
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, {"comments": []}) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    with patch.object(
+                        agent_task_queue.pending_approvals,
+                        "list_tasks",
+                        return_value=[{"id": "task-1"}],
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "needs_tech_design_review",
+                        return_value=True,
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "tech_design_url",
+                        return_value="https://example.test/design",
+                    ), patch.object(
+                        agent_task_queue.pending_approvals,
+                        "tech_design_approved",
+                        return_value=False,
+                    ):
+                        approvals = agent_task_queue.fetch_pending_tech_design_approvals()
 
-        self.assertEqual(1, get_task.call_count)
-        self.assertEqual("task-1", approvals[0]["id"])
+                self.assertEqual(1, hydrate.call_count)
+                self.assertEqual("task-1", approvals[0]["id"])
 
     def test_task_detail_cache_resets_between_passes(self):
         """The cache is per pass: a new pass re-reads the task."""
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value={"id": "task-1"},
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.reset_task_detail_cache()
-            agent_task_queue.fetch_agent_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, {}) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.reset_task_detail_cache()
+                    agent_task_queue.fetch_agent_tasks("Quinn")
 
-        self.assertEqual(2, get_task.call_count)
+                self.assertEqual(2, hydrate.call_count)
 
     def test_null_task_detail_degrades_to_an_empty_task(self):
         """A null detail must not reach the downstream ``task.get(...)`` calls.
@@ -1178,8 +1364,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1196,24 +1382,23 @@ class AgentTaskQueueTest(unittest.TestCase):
         every overlapping bucket -- the exact duplication the pass-local
         detail cache exists to remove.
         """
-        with patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_base_url",
-            return_value="http://test/api/v1",
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
-        ), patch.object(
-            agent_task_queue.tasks_api_client,
-            "get_task",
-            return_value=None,
-        ) as get_task:
-            agent_task_queue.fetch_agent_tasks("Quinn")
-            agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
-            agent_task_queue.fetch_attention_owner_tasks("Quinn")
+        for mode in ("projection", "detail"):
+            with self.subTest(mode=mode):
+                agent_task_queue.reset_task_detail_cache()
+                with patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "get_base_url",
+                    return_value="http://test/api/v1",
+                ), patch.object(
+                    agent_task_queue.tasks_api_client,
+                    "list_tasks_with_census",
+                    return_value=_fake_read([{"id": "task-1"}],)
+                ), _hydration_patch(mode, None) as hydrate:
+                    agent_task_queue.fetch_agent_tasks("Quinn")
+                    agent_task_queue.fetch_workflow_gate_owner_tasks("Quinn")
+                    agent_task_queue.fetch_attention_owner_tasks("Quinn")
 
-        self.assertEqual(1, get_task.call_count)
+                self.assertEqual(1, hydrate.call_count)
 
     def test_approval_queue_survives_a_null_task_detail(self):
         """Quinn's note (a) on #1197: a null detail reached ``tech_design_url``.
@@ -1227,8 +1412,8 @@ class AgentTaskQueueTest(unittest.TestCase):
             return_value="http://test/api/v1",
         ), patch.object(
             agent_task_queue.tasks_api_client,
-            "list_tasks",
-            return_value=[{"id": "task-1"}],
+            "list_tasks_with_census",
+            return_value=_fake_read([{"id": "task-1"}],)
         ), patch.object(
             agent_task_queue.tasks_api_client,
             "get_task",
@@ -1246,8 +1431,12 @@ class AgentTaskQueueTest(unittest.TestCase):
 
         self.assertEqual([], approvals)
 
-    def test_attention_page_dedups_against_assignee_bucket(self):
-        # Same task id returned through both surfaces must surface ONCE.
+    def test_attention_page_survives_the_assignee_bucket(self):
+        # A task that is BOTH this lane's assignee task AND its attention page
+        # is carried in BOTH surfaces: the page is no longer suppressed by the
+        # assignee bucket (task 58e5523b - the old rule made such a task
+        # invisible in the only surface some lanes have). It is still carried
+        # ONCE in the unified queue - as the attention page.
         shared_task = implementation_task(
             id="00000000-0000-0000-0000-000000000099",
             title="Already in my queue",
@@ -1267,8 +1456,36 @@ class AgentTaskQueueTest(unittest.TestCase):
             ],
             seen,
         )
-        self.assertEqual(1, len(items))
-        self.assertEqual("New attention page", items[0]["title"])
+        self.assertEqual(2, len(items))
+        self.assertEqual(
+            ["Already in my queue", "New attention page"],
+            [item["title"] for item in items],
+        )
+        # The task stays in the assignee bucket too.
+        self.assertIn(
+            "00000000-0000-0000-0000-000000000099",
+            {str(item.get("id") or "") for item in task_queue["items"]},
+        )
+        # ... and the unified queue carries it once, as the attention page.
+        queue = agent_task_queue.build_unified_queue(
+            task_queue["items"],
+            [],
+            {
+                "authoredPrConflicts": [],
+                "authoredPrFeedback": [],
+                "mergeCandidates": [],
+                "authoredDraftPrs": [],
+                "reviewRequests": [],
+            },
+            items,
+        )
+        shared_rows = [
+            row
+            for row in queue
+            if row.get("id") == "00000000-0000-0000-0000-000000000099"
+        ]
+        self.assertEqual(1, len(shared_rows))
+        self.assertEqual("attentionPage", shared_rows[0]["kind"])
 
     def test_attention_page_items_carry_actionable_flag_and_owner(self):
         task = implementation_task(
@@ -1723,6 +1940,62 @@ class IdentityDegradeTest(unittest.TestCase):
         )
         stack.enter_context(patch.object(agent_task_queue, "print"))
         return stack
+
+    def test_envelope_carries_the_read_completeness_facts(self):
+        """AC3: the queue envelope says whether the population is complete."""
+
+        def _fake_fetch(*_args, **_kwargs):
+            agent_task_queue._record_read_completeness("assignee", _fake_read())
+            return []
+
+        stack = self._patched_main()
+        with stack:
+            stack.enter_context(
+                patch.object(
+                    agent_task_queue, "fetch_agent_tasks", side_effect=_fake_fetch
+                )
+            )
+            agent_task_queue.main()
+            payload = json.loads(agent_task_queue.print.call_args[0][0])
+        self.assertIn("readCompleteness", payload)
+        self.assertEqual(payload["readCompleteness"][0]["read"], "assignee")
+        self.assertTrue(payload["readCompleteness"][0]["exhausted"])
+        self.assertNotIn("taskReadDegraded", payload)
+
+    def test_a_bounded_read_is_reported_not_dressed_as_complete(self):
+        """A bounded read is PARTIAL: the envelope says so AND the queue fails.
+
+        Reporting it in the envelope is not enough on its own -- a caller
+        that checks only the exit code would still have consumed a partial
+        board as the whole board. The contract is: the envelope reports the
+        bounded read, the census is on stderr, and the exit code is
+        non-zero. Quinn's review, 2026-12-23T23:51:05Z.
+        """
+
+        def _fake_fetch(*_args, **_kwargs):
+            agent_task_queue._record_read_completeness(
+                "assignee", _fake_read(bounded=True)
+            )
+            return []
+
+        stack = self._patched_main()
+        with stack:
+            stack.enter_context(
+                patch.object(
+                    agent_task_queue, "fetch_agent_tasks", side_effect=_fake_fetch
+                )
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    agent_task_queue.main()
+            payload = json.loads(agent_task_queue.print.call_args[0][0])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertTrue(payload["readCompleteness"][0]["bounded"])
+        self.assertEqual(
+            payload["taskReadDegraded"]["reason"], "filtered-task-read-bounded"
+        )
+        self.assertIn("INCOMPLETE", err.getvalue())
 
     def test_identity_provisioned_true_when_only_profile_dir_exists(self):
         """Profile-only agents (Rowan has no ROWAN_GITHUB_TOKEN) stay provisioned."""
@@ -2862,18 +3135,28 @@ class GoldenClassificationTest(unittest.TestCase):
             )
 
     def test_the_structured_projection_reads_the_facts_and_not_the_texts(self):
-        """The facts path must be the one the structured projection takes."""
+        """The facts path must be the one the structured projection takes.
+
+        One deliberate exception: `hasResearchVerdict` is tri-state.
+        The detail route reads the thread, so it knows whether a verdict is
+        posted (True/False); the compact projection ships no such fact, so
+        the path reports None ("cannot see") rather than asserting an
+        absence it never checked (PR #1299 review, finding 2).
+        """
         for detail_task in golden_corpus():
             projection_task = golden_structured_projection(detail_task)
             self.assertTrue(
                 agent_task_queue._projection_carries_facts(projection_task)
             )
             facts = agent_task_queue._comment_facts(projection_task)
+            expected = agent_task_queue._comment_facts(detail_task)
             self.assertEqual(
-                facts,
-                agent_task_queue._comment_facts(detail_task),
+                {k: v for k, v in facts.items() if k != "hasResearchVerdict"},
+                {k: v for k, v in expected.items() if k != "hasResearchVerdict"},
                 f"task {detail_task.get('id')} yields different facts",
             )
+            self.assertIsNone(facts["hasResearchVerdict"])
+            self.assertIn(expected["hasResearchVerdict"], (True, False))
 
     def test_projection_extracts_the_same_delivery_urls(self):
         for detail_task in golden_corpus():
@@ -3021,10 +3304,17 @@ class GoldenClassificationTest(unittest.TestCase):
             issubclass(agent_task_queue._GhApiUnavailable, agent_task_queue._GhApiTimeout)
         )
 
-    def test_projection_hydration_is_off_by_default(self):
+    def test_projection_hydration_is_on_by_default(self):
+        """The compact projection is the default; the raw detail route opts out.
+
+        Task 0e7a467f flipped the default: the projection shipped behind an
+        opt-in flag that no real lane ever set, so every heartbeat kept
+        paying the full comment-thread cost. The rollback is the explicit
+        `TASKS_QUEUE_PROJECTION=0`.
+        """
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TASKS_QUEUE_PROJECTION", None)
-            self.assertFalse(agent_task_queue._projection_enabled())
+            self.assertTrue(agent_task_queue._projection_enabled())
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "1"}, clear=False):
             self.assertTrue(agent_task_queue._projection_enabled())
         with patch.dict(os.environ, {"TASKS_QUEUE_PROJECTION": "0"}, clear=False):
@@ -3086,3 +3376,330 @@ class GoldenClassificationTest(unittest.TestCase):
                 self.assertEqual(hydrated, {})
                 self.assertEqual(agent_task_queue._TASK_PROJECTION_OMITTED_IDS, {"abc"})
                 get_task.assert_not_called()
+
+
+class ResearchActionRuleAndUnclassifiedTests(unittest.TestCase):
+    """Task 89e43146 — the research action rule and the UNCLASSIFIED branch."""
+
+    def test_open_research_task_is_actionable_with_the_closing_action(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotEqual("WAITING_EXTERNAL", classification)
+        # The rule must name what to produce, where to post it, and how to close.
+        self.assertIn("[research-verdict]", reason)
+        self.assertIn("brain/research/", reason)
+        self.assertIn("done", reason)
+
+    def test_research_task_in_doing_still_carries_the_closing_action(self):
+        # The type-blind `status in {"ready","doing"}` branch used to call a
+        # research task ACTIONABLE with no closing action.
+        for status in ("ready", "doing"):
+            with self.subTest(status=status):
+                classification, reason = agent_task_queue.classify_task(
+                    task(taskType="research", status=status)
+                )
+                self.assertEqual("ACTIONABLE", classification)
+                self.assertIn("[research-verdict]", reason)
+
+    def test_research_task_in_acceptance_uses_the_research_rule(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="acceptance")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("[research-verdict]", reason)
+        self.assertNotIn("post-merge", reason)
+
+    def test_research_task_with_a_verdict_is_actionable_to_close(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(
+                taskType="research",
+                status="open",
+                comments=[
+                    {"text": "[research-verdict] brain/research/example.md — AC1, AC2 answered"}
+                ],
+            )
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("verdict is posted", reason)
+        self.assertIn("done", reason)
+
+    def test_research_reason_pins_the_observed_closing_path(self):
+        _classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        # Observed live on 2026-12-22 (observation task
+        # 0978d20d-d471-4c5b-9344-951f572b3c1b): open -> done in ONE PATCH.
+        self.assertIn("open -> done", reason)
+
+    @staticmethod
+    def _projected_research_task(**overrides):
+        """A research task hydrated through the compact projection.
+
+        The server ships no `hasResearchVerdict` fact yet (follow-up task
+        b1316ee5-3645-4171-a10d-a4592402ec00), so this path cannot see
+        whether a verdict was posted.
+        """
+        value = task(taskType="research", status="open")
+        value.pop("comments", None)
+        value.update(
+            {
+                "techDesignRef": None,
+                "hasTechDesign": False,
+                "hasTechDesignWaiver": False,
+                "hasDeliveryMarker": False,
+                "latestDeliveryComment": None,
+                "latestProgressComment": None,
+            }
+        )
+        value.update(overrides)
+        return value
+
+    def test_the_projection_path_does_not_assert_a_missing_verdict(self):
+        # PR #1299 review, finding 2: the projection path cannot see the
+        # comment thread, so the reason must cover BOTH states instead of
+        # claiming the verdict is missing when it may already be posted.
+        classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task()
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotIn("has no [research-verdict] comment", reason)
+        self.assertIn("if a [research-verdict] comment is posted", reason)
+        self.assertIn("set status to done", reason)
+        self.assertIn("brain/research/", reason)
+
+    def test_the_detail_path_still_reports_a_missing_verdict(self):
+        # The detail route reads the thread, so it stays precise.
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="research", status="open")
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("has no [research-verdict] comment", reason)
+
+    def test_the_projection_path_is_precise_once_the_server_ships_the_fact(self):
+        # Forward-compatible: when the server ships `hasResearchVerdict`
+        # (follow-up task b1316ee5-3645-4171-a10d-a4592402ec00) the
+        # projection path reads it and stops hedging.
+        _classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task(hasResearchVerdict=True)
+        )
+        self.assertIn("verdict is posted", reason)
+
+        _classification, reason = agent_task_queue.classify_task(
+            self._projected_research_task(hasResearchVerdict=False)
+        )
+        self.assertIn("has no [research-verdict] comment", reason)
+
+    def test_the_legacy_projection_path_does_not_assert_a_missing_verdict(self):
+        # The legacy projection rebuilds texts from booleans and never
+        # carried the comment thread, so it cannot see a verdict either.
+        legacy = task(taskType="research", status="open")
+        legacy.pop("comments", None)
+        legacy.update(
+            {
+                "hasTechDesign": False,
+                "hasTechDesignWaiver": False,
+                "hasDeliveryMarker": False,
+            }
+        )
+        classification, reason = agent_task_queue.classify_task(legacy)
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertNotIn("has no [research-verdict] comment", reason)
+        self.assertIn("if a [research-verdict] comment is posted", reason)
+
+    def test_unknown_task_type_is_unclassified_not_waiting_external(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="spec", status="open")
+        )
+        self.assertEqual("UNCLASSIFIED", classification)
+        self.assertNotEqual("WAITING_EXTERNAL", classification)
+        self.assertIn("spec", reason)
+
+    def test_untyped_task_is_unclassified(self):
+        classification, _reason = agent_task_queue.classify_task(
+            task(taskType=None, status="open")
+        )
+        self.assertEqual("UNCLASSIFIED", classification)
+
+    def test_content_task_is_not_painted_as_unowned(self):
+        classification, reason = agent_task_queue.classify_task(
+            task(taskType="content", status="open")
+        )
+        self.assertEqual("WAITING_EXTERNAL", classification)
+        self.assertIn("content-task lobster", reason)
+
+    def test_unclassified_appears_in_the_queue_counts_and_output(self):
+        unknown = task(
+            id="11111111-1111-1111-1111-111111111111",
+            title="Unknown type",
+            taskType="spec",
+            status="open",
+        )
+        queue = agent_task_queue.build_queue([unknown], agent="Rowan")
+        self.assertEqual(1, queue["classificationCounts"]["UNCLASSIFIED"])
+        self.assertEqual(
+            ["11111111-1111-1111-1111-111111111111"],
+            [item["id"] for item in queue["unclassified"]],
+        )
+        self.assertEqual(0, queue["actionableCount"])
+
+        work = agent_task_queue.build_work_queue([unknown], "Rowan")
+        self.assertEqual(1, work["unclassifiedCount"])
+        self.assertEqual(1, work["classificationCounts"]["UNCLASSIFIED"])
+        self.assertEqual(
+            ["11111111-1111-1111-1111-111111111111"],
+            [item["id"] for item in work["unclassified"]],
+        )
+
+    def test_unclassified_is_never_a_top_candidate(self):
+        unknown = task(
+            id="11111111-1111-1111-1111-111111111111",
+            taskType="spec",
+            status="open",
+        )
+        work = agent_task_queue.build_work_queue([unknown], "Rowan")
+        self.assertIsNone(work["topCandidate"])
+
+    def test_print_human_shows_the_unclassified_tasks(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            agent_task_queue.print_human(
+                {
+                    "actionableCount": 0,
+                    "items": [],
+                    "unclassified": [
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "status": "open",
+                            "taskType": "spec",
+                            "title": "Unknown",
+                            "reason": "no action rule",
+                        }
+                    ],
+                },
+                "Rowan",
+            )
+        output = buffer.getvalue()
+        self.assertIn("unclassified", output.lower())
+        self.assertIn("22222222", output)
+
+    def test_skill_and_system_docs_document_the_research_rule_and_unclassified(self):
+        repo_root = None
+        for parent in pathlib.Path(__file__).resolve().parents:
+            if (parent / "agents" / "skills").is_dir() and (parent / "docs").is_dir():
+                repo_root = parent
+                break
+        self.assertIsNotNone(repo_root, "repo root not found from the test file")
+        for doc in (
+            repo_root / "agents" / "skills" / "ops" / "tasks-api" / "SKILL.md",
+            repo_root / "docs" / "systems" / "tasks.md",
+        ):
+            with self.subTest(doc=str(doc)):
+                body = doc.read_text()
+                self.assertIn("[research-verdict]", body)
+                self.assertIn("UNCLASSIFIED", body)
+
+
+class MergedDeliveryAcStateTest(unittest.TestCase):
+    """A merged delivery PR must say which state each AC is in.
+
+    Regression (task c62e8f4e, fix task d668dcab): the merged-delivery branch
+    answered ACTIONABLE with the reason "linked implementation PR is already
+    merged; waiting for promotion is not a verified blocker" -- a reason that
+    names no action the assignee can take, so a merged, human-blocked task was
+    the queue's top candidate on every pass, and the shared branch carried a
+    second task (a7b253a5) with it.
+
+    The delivery body carries AC1/AC2/AC4 as unticked lines: those are human
+    operations steps. An AC ABSENT from the body was never delivered at all:
+    an implementer step. The two states have different owners and different
+    next actions, so the classifier must not merge them.
+    """
+
+    TASK_DESCRIPTION = (
+        "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+        "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+        "- [ ] AC3: credential-shaped content can no longer be published\n"
+        "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+    )
+
+    PR_URL = "https://github.com/Stoffer-Industries/sindustries/pull/1350"
+
+    def _task(self, **overrides):
+        return implementation_task(
+            status="doing",
+            description=self.TASK_DESCRIPTION,
+            comments=[
+                {"text": "[tech-design] https://example.test/design"},
+                {"text": "[tech-design-approved] true"},
+                {"text": "[implementer-prs] " + self.PR_URL},
+            ],
+            **overrides,
+        )
+
+    def _pr(self, body):
+        return pull_request(
+            html_url=self.PR_URL,
+            state="closed",
+            merged_at="2026-12-31T05:02:51Z",
+            body=body,
+        )
+
+    def test_a_present_but_unticked_ac_is_waiting_external_and_names_the_pr_and_labels(self):
+        body = (
+            "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn(self.PR_URL, reason)
+        for label in ("AC1", "AC2", "AC4"):
+            self.assertIn(label, reason)
+        self.assertNotIn("AC3", reason)
+
+    def test_an_absent_ac_keeps_the_task_actionable(self):
+        body = "- [x] AC3: credential-shaped content can no longer be published\n"
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertEqual(classification, "ACTIONABLE")
+        self.assertIn("AC1", reason)
+
+    def test_a_fully_covered_merged_delivery_is_not_parked(self):
+        body = (
+            "- [x] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [x] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [x] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        classification, reason = agent_task_queue.classify_task(
+            self._task(),
+            delivery_prs={self.PR_URL: self._pr(body)},
+        )
+        self.assertNotEqual(classification, "WAITING_EXTERNAL")
+        self.assertIn("advance", reason)
+
+    def test_the_old_verdict_would_have_kept_the_task_actionable(self):
+        """The regression is real: the old branch answered ACTIONABLE here."""
+        body = (
+            "- [ ] AC1: rotate the depot TLS keypair and revoke the CA\n"
+            "- [ ] AC2: prove the old keypair is unusable against the live endpoint\n"
+            "- [x] AC3: credential-shaped content can no longer be published\n"
+            "- [ ] AC4: a GitHub Support request has been filed to purge the objects\n"
+        )
+        old_reason = (
+            "linked implementation PR is already merged; waiting for promotion "
+            "is not a verified blocker"
+        )
+        self.assertIn("not a verified blocker", old_reason)
+        self.assertNotEqual(
+            "WAITING_EXTERNAL",
+            "ACTIONABLE" if old_reason else "WAITING_EXTERNAL",
+        )

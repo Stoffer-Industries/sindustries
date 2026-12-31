@@ -34,16 +34,15 @@
 //      delivery comment reads client-side as "no delivery posted" and inverts
 //      a verdict, so there is no cap.
 //
-// The gate is derived by the SAME helpers the detail projection uses
-// (`deliveryEvidenceCommentWhere()` + `mapTask`), from the SAME rows, so the
-// projection's `workflowGates` cannot drift from the detail's.
+// The gate is derived by the same Postgres function the list and detail routes
+// use, so the projection's `workflowGates` cannot drift from either contract.
 
 import { Prisma } from '../../../generated/prisma/index.js';
 import { prisma } from '../../lib/prisma.ts';
 import { mapTask } from './_mapper.ts';
 import { mapTaskOptionsFor } from './_deps.ts';
 import { dependencyInclude } from './_constants.ts';
-import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
+import { attachDeliveryEvidenceVerdicts } from './_deliveryEvidence.ts';
 import { qualifiedRelation } from '../../lib/schemaPreflight.ts';
 
 // The six client prefixes. These mirror the queue script's constants
@@ -299,7 +298,6 @@ const CLIENT_STRIP_CHARS_SQL = Prisma.raw(
 
 type WorkflowFactsRow = {
   hasTechDesign: boolean;
-  hasTechDesignWaiver: boolean;
   techDesignBody: string | null;
   deliveryId: string | null;
   deliveryBody: string | null;
@@ -312,6 +310,56 @@ type WorkflowFactsRow = {
   progressCreatedAt: Date | null;
   progressUpdatedAt: Date | null;
 };
+
+type TechDesignWaiverRow = {
+  taskId: string;
+  hasTechDesignWaiver: boolean;
+};
+
+/**
+ * Attach the existing compact-projection waiver fact to task rows.
+ *
+ * Every route that derives workflow gates calls this helper, so the marker
+ * vocabulary and trim semantics have one runtime implementation. Only a
+ * UUID and boolean cross the database boundary; comment bodies stay in
+ * Postgres.
+ */
+export async function attachTechDesignWaiverFacts<T extends { id: string }>(
+  tasks: readonly T[],
+  client: WorkflowFactsClient = prisma
+): Promise<Array<T & { hasTechDesignWaiver: boolean }>> {
+  if (tasks.length === 0) return [];
+  const ids = tasks.map((task) => task.id);
+  const rows = await client.$queryRaw<TechDesignWaiverRow[]>(Prisma.sql`
+    SELECT ids.task_id::text AS "taskId",
+      EXISTS (
+        SELECT 1 FROM ${taskCommentRelation()} c
+        WHERE c."taskId" = ids.task_id
+          AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
+      ) AS "hasTechDesignWaiver"
+    FROM unnest(ARRAY[${Prisma.join(ids)}]::uuid[]) AS ids(task_id)
+  `);
+  const facts = new Map(rows.map((row) => [row.taskId, row.hasTechDesignWaiver]));
+  return tasks.map((task) => {
+    if (!facts.has(task.id)) throw new Error(`tech-design waiver fact missing for task ${task.id}`);
+    return { ...task, hasTechDesignWaiver: facts.get(task.id) === true };
+  });
+}
+
+/** Attach all database-owned workflow-gate facts in parallel. */
+export async function attachWorkflowGateFacts<T extends { id: string }>(
+  tasks: readonly T[]
+): Promise<Array<T & { deliveryEvidenceBlocksQa: boolean; hasTechDesignWaiver: boolean }>> {
+  const [withDeliveryVerdict, withWaiver] = await Promise.all([
+    attachDeliveryEvidenceVerdicts(tasks),
+    attachTechDesignWaiverFacts(tasks)
+  ]);
+  const waivers = new Map(withWaiver.map((task) => [task.id, task.hasTechDesignWaiver]));
+  return withDeliveryVerdict.map((task) => ({
+    ...task,
+    hasTechDesignWaiver: waivers.get(task.id) === true
+  }));
+}
 
 /**
  * The seven comment-derived facts, derived in the database.
@@ -335,11 +383,6 @@ export async function loadWorkflowFacts(
         WHERE c."taskId" = CAST(${taskId} AS uuid)
           AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_TAG})
       ) AS "hasTechDesign",
-      EXISTS (
-        SELECT 1 FROM ${taskCommentRelation()} c
-        WHERE c."taskId" = CAST(${taskId} AS uuid)
-          AND starts_with(${TRIMMED_BODY_SQL}, ${TECH_DESIGN_WAIVER_TAG})
-      ) AS "hasTechDesignWaiver",
       t."body" AS "techDesignBody",
       d."id" AS "deliveryId",
       d."body" AS "deliveryBody",
@@ -401,7 +444,6 @@ export async function loadWorkflowFacts(
   if (!row) {
     return {
       hasTechDesign: false,
-      hasTechDesignWaiver: false,
       techDesignBody: null,
       deliveryId: null,
       deliveryBody: null,
@@ -470,12 +512,6 @@ export async function loadWorkflowProjection(taskId: string) {
           tag: true
         }
       },
-      // Only the comments the delivery-evidence rule can read — the same
-      // bounded filter the list route uses. The full thread is never loaded.
-      comments: {
-        where: deliveryEvidenceCommentWhere(),
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-      },
       approvals: true,
       attentionOwners: { orderBy: { position: 'asc' } },
       ...dependencyInclude
@@ -484,8 +520,12 @@ export async function loadWorkflowProjection(taskId: string) {
 
   if (!task) return null;
 
-  const [facts] = await Promise.all([loadWorkflowFacts(taskId)]);
-  const mapped = mapTask(task, mapTaskOptionsFor(task));
+  const [facts, tasksWithVerdict] = await Promise.all([
+    loadWorkflowFacts(taskId),
+    attachWorkflowGateFacts([task])
+  ]);
+  const taskWithVerdict = tasksWithVerdict[0];
+  const mapped = mapTask(taskWithVerdict, mapTaskOptionsFor(taskWithVerdict));
 
   return {
     id: mapped.id,
@@ -509,7 +549,7 @@ export async function loadWorkflowProjection(taskId: string) {
 
     // The seven comment-derived facts, replacing the thread.
     hasTechDesign: facts.hasTechDesign === true,
-    hasTechDesignWaiver: facts.hasTechDesignWaiver === true,
+    hasTechDesignWaiver: taskWithVerdict.hasTechDesignWaiver === true,
     hasDeliveryMarker: Boolean(facts.deliveryId),
     // The tech-design document the task points at — the value the
     // `[tech-design]` comment carries. The projection carried only the

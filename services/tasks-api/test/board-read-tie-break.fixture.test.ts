@@ -32,7 +32,8 @@ const prismaMock = {
     create: vi.fn(),
     update: vi.fn()
   },
-  taskListRevision: { findUnique: vi.fn() }
+  taskListRevision: { findUnique: vi.fn() },
+  $queryRaw: vi.fn()
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -91,6 +92,10 @@ async function readAllPages(findMany: (args: FindManyArgs) => Promise<unknown[]>
 describe('board read id tie-break (e1fb80f5, M3 — R5)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 3n });
   });
 

@@ -19,7 +19,9 @@ Read and follow: `agents/skills/dev/pr-open/SKILL.md`
 
 Read and follow: `agents/skills/dev/pr-review/SKILL.md`
 
-**After completing your review:** submit approve or request-changes via `gh pr review`. Do not merge — the assignee merges.
+**After completing your review:** submit approve or request-changes via `gh pr review`.
+
+**Never run `gh pr merge` on a PR you reviewed — and never enqueue it.** Not with `--auto`, not with `--rebase`, not to "just check the queue", not even when your own approval is the last thing the PR was waiting for. The reviewer never merges; the assignee merges. `gh pr merge` and the merge-queue enqueue are assignee-only actions — stop at `gh pr review` and leave the merge to the assignee.
 
 For code-garden PRs, the single question is: **does this change observable behavior or any spec/API contract?** If yes, request changes. If no, approve. The audit already assessed risk — trust it.
 
@@ -35,7 +37,33 @@ Do not approve with failing CI. Leave one clear review comment per PR.
 
 Read and follow: `agents/skills/dev/pr-address-feedback/SKILL.md`
 
+### Keeping the task workstream fresh
+
+A PR action is not complete until the task's workstream `Branch:`/`PR:` lines carry it. The
+mechanical script does the write: it resolves the task from the branch name, rewrites only
+those two lines through `PATCH /tasks/:id/workstreams`, and reads the record back to prove
+the write landed. Run it at every PR-action moment, with the PR state that the action
+produced:
+
+```bash
+# draft → ready-for-review
+agents/skills/dev/pr-open/scripts/set-task-workstream.sh \
+  --branch "<branch>" --pr "<pr-url>" --pr-state ready_for_review
+
+# after the merge lands
+agents/skills/dev/pr-open/scripts/set-task-workstream.sh \
+  --branch "<branch>" --pr "<pr-url>" --pr-state merged
+```
+
+The script exits non-zero when the write does not land. **Do not swallow that failure, and do
+not hand-edit the task description to compensate.** A failed workstream write is a failed PR
+action, and a hand-edit is the manual path this mechanism replaces.
+
 ### Merging after approval
+
+**Role gate — assignee only.** Everything in this section applies ONLY when the acting agent is the PR's **assignee** (`gh pr view <number> --json assignees` names you). If you are acting as the **reviewer**, stop after `gh pr review`: do not run `gh pr merge`, do not enqueue the PR, do not pass `--auto`.
+
+Every precondition in this section — `approvedBy` populated, `reviewDecision: APPROVED`, `mergeStateStatus: CLEAN`, CI green — describes **the PR's state, not who is allowed to merge it.** An approval is permission for the assignee to merge; it is never a trigger for the reviewer to merge.
 
 Poll for review state in your heartbeat. If a PR appears in the unified queue's
 `mergeCandidates`, its designated blocking reviewers have **already approved** —
@@ -52,9 +80,10 @@ gh pr view <number> --repo Stoffer-Industries/sindustries \
 
 Avoid `--json reviews,reviewRequests`: those identity/team fields require
 `read:org` / `read:discussion`, which repo-only agent tokens intentionally do not
-have. Merge when the queue confirms the required approval(s) are in
-(`approvedBy` populated), `reviewDecision` is `APPROVED`, `mergeStateStatus` is
-`CLEAN`, and CI passes:
+have. Merge when **you are the assignee** and the queue confirms the required
+approval(s) are in (`approvedBy` populated), `reviewDecision` is `APPROVED`,
+`mergeStateStatus` is `CLEAN`, and CI passes. Those four readings are the PR's
+state: they authorise the assignee to merge, and they authorise nobody else —
 
 ```bash
 gh pr merge <number> --repo Stoffer-Industries/sindustries --auto
@@ -89,7 +118,19 @@ notice). Two facts about the command output:
 **Wait for the queue entry, not for the PR state.** After enqueueing, the PR
 keeps reading `state: OPEN` with `mergedAt: null` for the whole queue window
 (~4 minutes on this repo, `AWAITING_CHECKS` while the queue rebuilds and
-re-checks the PR). Poll the entry instead:
+re-checks the PR).
+
+**An open PR is NOT evidence that nobody queued it.** `state: OPEN` with
+`mergedAt: null` is exactly what a queued PR looks like for the whole queue
+window, so reading "the PR is still open" as "the PR was not merged" reports a
+false negative while the queue is merging it. Before asserting that a PR was
+not merged, check the two facts that actually carry it: the **merge-queue
+entry** (`mergeQueueEntry { position state }` — a live entry means it is queued
+or already merging) and the **landed commit** (`mergeCommit.oid` — a non-null
+OID together with `mergedAt` means it landed). Only when both are absent may
+you state that the PR was not merged.
+
+Poll the entry instead:
 
 ```bash
 gh api graphql -f query='query {
@@ -154,6 +195,10 @@ gh api user --jq '.login'
 
 **Never use another agent's token to work around a scope error.** Borrowing credentials changes the PR author, breaks reviewer assignment, and corrupts the audit trail. If your token lacks a required scope, escalate — do not improvise.
 
+**Open PRs through `agents/skills/dev/pr-open/scripts/open-pr.sh`.** It runs the opener-identity check, the reviewer capability + domain check, and the `requested_reviewers` postcondition, and it refuses to create a PR whose reviewer set cannot reach the merge gate. A bare `gh pr create` bypasses all three (task `36c77c05`, measured on PR #1335). Every step fails closed: an unresolvable or empty changed-path set is refused with the failed resolutions named, and a PR that GitHub records no requested reviewer for is closed instead of left open.
+
+**A reviewer that holds `read` cannot satisfy the merge gate.** `ashstoffer` holds `read` on `sindustries` (measured 2026-12-31), so her APPROVE never counts toward `required_approving_review_count: 1`, and `loxstoffer` holds `read` too. Both are registered as *visibility* reviewers in `agents/skills/dev/pr-open/reviewer-routing.json`: a PR that requests them must ALSO request a `write`-capable, domain-relevant blocking reviewer. Being a collaborator is not being capable — read-only IS a collaborator.
+
 ---
 
 ## PR Labels
@@ -206,6 +251,8 @@ up with one fewer reviewer than instructed and no error to show for it. The
 `gh pr list --json reviewDecision` is not (it reflects branch protection, not assignment).
 
 Use the real account logins: `quinnstoffer`, `rowanstoffer`, `ivystoffer`, `ashstoffer`, `Stoff81`.
+
+**A requested reviewer must be able to satisfy the merge gate and be relevant to the change.** `agents/skills/dev/pr-open/scripts/assert-reviewer-capability.py` enforces this against the live GitHub permission and `agents/skills/dev/pr-open/reviewer-routing.json`: a `blocking` reviewer needs `write` or better and a registered domain that covers the changed paths; a `visibility` reviewer (`ashstoffer`, `loxstoffer`, `Stoff81`) needs `read` and is exempt from the domain rule; and the request set must contain at least one permission-capable, domain-relevant blocking reviewer who is not the PR opener.
 
 Two consequences worth knowing before you pick a reviewer:
 

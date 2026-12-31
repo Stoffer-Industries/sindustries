@@ -12,6 +12,7 @@ description: "Open a pull request in the Sindustries repository. Covers branch s
 - **Never open a PR without a designated reviewer in `--reviewer`.** If the reviewer is not stated by the invoking skill, task, or workflow, stop and ask/escalate — do **not** guess a default reviewer.
 - **Never retry `gh pr create` with another agent's token to work around a scope error.** That makes the PR unreviewable by that agent and breaks the opener-reviewer-merge split. Fix the opener's GitHub token/config or escalate.
 - **Never treat PR-open as complete until the `requested_reviewers` REST check returns non-zero.** Applies at both `gh pr create` time AND at the draft→ready-for-review conversion (`gh pr ready`). The latter is a second "opening" event.
+- **Never treat a PR action as complete until the task workstream write has succeeded.** The `Branch:`/`PR:` lines must be refreshed by `agents/skills/dev/pr-open/scripts/set-task-workstream.sh` in the SAME action that opens, flips or merges the PR. The script exits non-zero when the write does not land, and that failure must fail the sequence: do not swallow it, do not hand-edit the task description instead, and do not fall back to `tasks_api_client.py patch` (which sends the whole description back and can trip spec drift). The manual prose step this replaced was the defect — it was the step that got dropped under time pressure, and the record was allowed to lie for six days and 29 merged PRs because nothing checked it.
 - **Never use `gh pr view --json reviewRequests` for the postcondition check.** Resolving reviewer/team identity fields requires scopes the agent token intentionally does not have (`read:org` / `read:discussion`). Use the REST endpoint instead. Do not rely on `gh pr list`'s `reviewDecision`/`mergeStateStatus` (`REVIEW_REQUIRED`) as evidence a reviewer was actually requested — that field reflects branch-protection policy, not assignment; a PR can sit `REVIEW_REQUIRED` with `requested_reviewers` empty indefinitely.
 - **Never nest parentheses more than one level deep inside AC evidence annotations.** The lobster's evidence parser allows one level of nested parentheses in an annotation body, so a test name that contains a single parenthetical is fine as written: `(🧪 testID: real client header set (no Bearer, no cookie))` parses correctly. Two levels do not parse, and the annotation is then not recognised as evidence at all:
   - **Breaks:** `AC1: Calendar renders 10 columns labelled by date. (🧪 testID: cal-render (desktop (wide)))` — two levels deep, so the capture stops early and the AC is reported as missing evidence.
@@ -22,6 +23,8 @@ description: "Open a pull request in the Sindustries repository. Covers branch s
 - **Never omit AC checkboxes from a feature-task PR body.** Use `- [x]` (the lobster's only parseable form), not bullet, not `- [ ]`, not `✅` emoji, not plain prose. Every task AC must appear in the PR body, with the original task AC sentence copied verbatim before the evidence annotation.
 - **Never paraphrase or shorten the AC sentence text.** The lobster ignores Markdown code-span markers and line-wrapping whitespace, but it rejects omitted clauses, paraphrases, or shortened sentences. Copy the task AC sentence exactly.
 - **Never append implementation commentary to the verbatim AC sentence outside the recognised trailing evidence annotation.** A suffix such as `— implemented by ...` is parsed as part of the criterion and fails the Lobster's full-text comparison. Put concise evidence inside the final `(testID|not tested|not code|pr|sign-off: ...)` annotation, or move additional explanation to a separate paragraph outside the AC checkbox line.
+- **Never open a PR whose reviewer set cannot reach the merge gate.** A reviewer holding `read` on the repo can approve, but the approval does not count toward `required_approving_review_count`; a reviewer with no domain relevance to the changed paths cannot review the change. `agents/skills/dev/pr-open/scripts/assert-reviewer-capability.py` checks both against the LIVE GitHub permission and the registry in `agents/skills/dev/pr-open/reviewer-routing.json`, and it refuses the request set naming the offending login. A non-empty `requested_reviewers` list is NOT evidence that a PR is reviewable, and being a collaborator is not being capable — read-only IS a collaborator (measured on PR #1335, task `36c77c05`).
+- **Never create a PR with a bare `gh pr create`.** Use `agents/skills/dev/pr-open/scripts/open-pr.sh`: it runs the opener-identity check, the reviewer capability + domain check, and the `requested_reviewers` postcondition, and it refuses to create a PR that would be unreviewable. A bare `gh pr create` bypasses all three — that bypass is the defect the script exists to remove (PR #1335). Every step fails closed: an unresolvable or empty changed-path set is refused with the failed resolutions named (a domain check with nothing to check against would degrade the gate to permission-only), and if GitHub records no requested reviewer the PR that was already created is closed rather than left open.
 - **Never use `file:` as an AC evidence annotation.** It has been removed; use `testID` or record a substantive reason in `not tested`.
 - **Never set `--assignee` to anyone other than the implementation owner/opener.** The reviewer must not open the implementer's PR on their own account.
 - **Never create an implementation PR from a different agent's GitHub identity.** The task implementer/assignee is the intended opener; commit authorship and branch ownership are not substitutes for authenticated identity.
@@ -37,7 +40,8 @@ description: "Open a pull request in the Sindustries repository. Covers branch s
 - Branch is pushed to `origin` (verify with `git ls-remote origin <branch>` or a `git push` step earlier in the work).
 - All tests pass locally on the implementation branch.
 - Commits follow the project convention: `<type>(<scope>): <what>`.
-- Open on the agent's own GitHub identity — immediately before `gh pr create`, run `agents/skills/dev/pr-open/scripts/assert-opener-identity.sh <intended-opener-login>`. For a task implementation PR, `<intended-opener-login>` is the task implementer's GitHub login; for a Quinn-owned workflow-garden/direct-ask PR, it is `quinnstoffer`. If the check fails, stop and fix the agent environment or escalate. Never retry with another agent's token.
+- Open on the agent's own GitHub identity — immediately before `gh pr create`, run `agents/skills/dev/pr-open/scripts/assert-opener-identity.sh <intended-opener-login>`. For a task implementation PR, `<intended-opener-login>` is the task implementer's GitHub login; for a Quinn-owned workflow-garden/direct-ask PR, it is `quinnstoffer`. If the check fails, stop and fix the agent environment or escalate. Never retry with another agent's token. The check also refuses another agent's `gh-<agent>` profile, because a shared profile can hold the same login.
+- **Create the PR through `agents/skills/dev/pr-open/scripts/open-pr.sh`** (see §3). It runs the identity check, the reviewer capability + domain check, and the postcondition, in that order, and refuses to open a PR whose reviewer set cannot reach the merge gate.
 - (Rust workflow PRs only) If the PR touches `agents/workflows/feature-task/**`, run the quality gates in `agents/workflows/feature-task/WORKFLOW.md` and confirm clippy + tests are green. Note that fact in the PR test plan; do **not** paste the full `cargo` command lines into every PR body. Content / doc / non-Rust PRs skip this step.
 
 ### 2. Compose the PR body
@@ -107,30 +111,36 @@ gh pr edit <number> --repo Stoffer-Industries/sindustries --add-reviewer <review
 
 Re-run the REST `requested_reviewers` check and confirm it is non-zero before considering the PR opened.
 
-> **Draft → ready conversion is also a "second opening" event.** Before `gh pr ready <number>`, rerun `assert-opener-identity.sh <intended-opener-login>` so an ambient token cannot change the PR's operating identity mid-lifecycle. Then add the reviewer(s) immediately (`gh pr edit <number> --add-reviewer <login>`) and re-run the REST check. The zero-reviewer state at `gh pr create --draft` time is expected and fine — but the conversion to ready-for-review must end with a non-zero `requested_reviewers` count.
+Then assert the requested reviewers can actually reach the merge gate and are domain-relevant to what changed:
 
-### 5. Update task workstreams
+```bash
+python3 agents/skills/dev/pr-open/scripts/assert-reviewer-capability.py \
+  --repo Stoffer-Industries/sindustries \
+  --reviewer <login> [--reviewer <login> ...] \
+  --paths-file <file with one changed path per line> \
+  --opener <opener-login>
+```
+
+It reads each reviewer's LIVE repo permission, compares it against the minimum for the reviewer's registered role (`write` for a blocking reviewer, `read` for a visibility reviewer), checks that a blocking reviewer's registered domains cover the domain of the changed paths, and requires that the request set contains at least one permission-capable, domain-relevant blocking reviewer who is not the PR opener. A refusal names the offending login.
+
+> **Draft → ready conversion is also a "second opening" event.** Before `gh pr ready <number>`, rerun `assert-opener-identity.sh <intended-opener-login>` so an ambient token cannot change the PR's operating identity mid-lifecycle. Then add the reviewer(s) immediately (`gh pr edit <number> --add-reviewer <login>`) and re-run the REST check. The zero-reviewer state at `gh pr create --draft` time is expected and fine — but the conversion to ready-for-review must end with a non-zero `requested_reviewers` count. The conversion is also a PR-action event, so refresh the task workstream with `--pr-state ready_for_review` (see §5).
+
+### 5. Update task workstreams — part of the PR action, not a trailing step
 
 For feature-task PRs, post `[implementer-prs] <url>` as a task comment when the PR is ready for review. Existing `[rowan-prs]` comments are treated as a legacy alias only; new work should use `[implementer-prs]`.
 
-Then PATCH the task description to fill in the workstream `Branch:` and `PR:` lines. The task ID prefix is the first 8 chars of the branch name (`task-{8chars}-...`):
+Then refresh the task's workstream `Branch:` and `PR:` lines with the mechanical script. This step is **part of the same command sequence** as `gh pr create` / `gh pr ready` — not an optional trailing step. The script resolves the task from the branch name (`task-{first-8-chars}-{slug}`), writes through the narrow server-side endpoint `PATCH /tasks/:id/workstreams` (which rewrites ONLY those two lines, so it can never alter acceptance-criteria text, trip spec drift or revoke an approval), and reads the task back to prove the record is already fresh.
 
 ```bash
-set -a
-[ -f "$HOME/.openclaw/.env" ] && . "$HOME/.openclaw/.env"
-set +a
-TASK_ID_PREFIX="<first-8-chars>"
-TASK=$(TASKS_API_BASE_URL="${TASKS_API_BASE_URL:?load TASKS_API_BASE_URL from ~/.openclaw/.env}" \
-  python3 agents/skills/ops/tasks-api/tasks_api_client.py list | \
-  python3 -c "import json,sys; tasks=json.load(sys.stdin)['data']; \
-    t=next((t for t in tasks if t['id'].startswith('$TASK_ID_PREFIX')), None); \
-    print(t['id'], t['description']) if t else print('NOT FOUND')")
-
-TASKS_API_BASE_URL="${TASKS_API_BASE_URL:?load TASKS_API_BASE_URL from ~/.openclaw/.env}" \
-  python3 agents/skills/ops/tasks-api/tasks_api_client.py patch \
-    --id <full-task-id> \
-    --description '<updated description with Branch and PR filled in>'
+agents/skills/dev/pr-open/scripts/set-task-workstream.sh \
+  --branch "<branch>" \
+  --pr "https://github.com/Stoffer-Industries/sindustries/pull/<number>" \
+  --pr-state opened
 ```
+
+Use `--pr-state ready_for_review` for the draft→ready conversion and `--pr-state merged` after the merge lands (see `agents/skills/dev/pr-process/SKILL.md`). The script derives the PR state itself when `--pr-state` is omitted, and `--dry-run` resolves the task and prints the payload without writing.
+
+**The script exits non-zero when the write does not land, and that failure must fail the sequence.** Do not swallow it, do not hand-edit the task description to compensate, and do not fall back to `tasks_api_client.py patch` — that path sends the whole description back and can trip spec drift. A hand-edited description is the defect this step exists to remove.
 
 If this PR covers only a subset of ACs, add a new workstream entry for the remaining ACs (still `Branch: (pending)`, `PR: (pending)`) so the task description reflects what is still outstanding.
 

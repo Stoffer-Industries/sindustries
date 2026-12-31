@@ -42,8 +42,8 @@
         },
         "status": {
           "type": "string",
-          "enum": ["watching", "escalated", "resolved", "false_positive", "archived"],
-          "description": "Current state of the incident. `watching` = under observation, `escalated` = needs human attention, `resolved` = fixed, `false_positive` = turned out not to be a real issue, `archived` = retained historical record excluded from the active queue."
+          "enum": ["watching", "escalated", "resolved", "false_positive", "archived", "decided"],
+          "description": "Current state of the incident. `watching` = under observation, `escalated` = needs human attention, `resolved` = fixed, `false_positive` = turned out not to be a real issue, `archived` = retained historical record excluded from the active queue, `decided` = the finding is TRUE and an operator has consciously decided not to act on it, so no further re-measure or re-arm is required. `decided` is a terminal state distinct from `resolved` (the condition was fixed), `false_positive` (the condition was not true) and `archived` (the record was retired)."
         },
         "scope": {
           "type": "string",

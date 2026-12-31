@@ -33,7 +33,8 @@ const prismaMock = {
     create: vi.fn(),
     update: vi.fn()
   },
-  taskListRevision: { findUnique: vi.fn() }
+  taskListRevision: { findUnique: vi.fn() },
+  $queryRaw: vi.fn()
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -73,6 +74,10 @@ function gateFindMany(rows: Array<Record<string, unknown>>) {
 describe('gate-narrowing read completeness (e1fb80f5, M2 / M7)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 3n });
   });
 

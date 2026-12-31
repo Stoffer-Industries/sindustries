@@ -46,8 +46,11 @@ reads the last 7 days of files.
 ```markdown
 # Retro Notes — YYYY-MM-DD
 
-<!-- agents append here -->
+<!-- agents appends here -->
 ```
+
+Rows are appended at **EOF** in the order they were written. The marker is a header
+comment for humans — it is NOT an append anchor (see "Append a note" below).
 
 ---
 
@@ -75,10 +78,10 @@ multiple observations (e.g. `patch-field-drift`, `bearer-token-auth-resilience`)
 **Append snippet** (substitute values before running):
 
 ```python
-import datetime, pathlib
+import datetime, os, pathlib, shutil
 
 WORKSPACE = pathlib.Path("/Users/quinnstoffer/.openclaw/workspace")
-TEMPLATE = "# Retro Notes — {date}\n\n<!-- agents append here -->\n"
+TEMPLATE = "# Retro Notes — {date}\n\n<!-- agents appends here -->\n"
 
 note_text = "<formatted row as above>"
 today = datetime.date.today()
@@ -88,13 +91,57 @@ notes_path.parent.mkdir(parents=True, exist_ok=True)
 if not notes_path.exists():
     notes_path.write_text(TEMPLATE.format(date=today))
 
-content = notes_path.read_text()
-notes_path.write_text(content.replace(
-    "<!-- agents append here -->",
-    f"<!-- agents append here -->\n{note_text}"
-))
-print(f"Appended note to {notes_path}")
+# APPEND AT EOF, ATOMICALLY. Do not read-modify-write this file.
+#
+# Why: today's ledger is shared by every agent, and a whole-file read-modify-write
+# erases every row another writer appended between your read and your write. A
+# marker needle is not a safe anchor either: str.replace() on a needle that is not
+# present returns the file UNCHANGED, so the append silently writes NOTHING while
+# still printing "Appended note to ...".
+#
+# One O_APPEND write cannot clobber a concurrent appender and does not depend on
+# any marker, so the row lands after whatever is already there.
+#
+# The .bak keeps one generation of the ledger: brain/ is an iCloud symlink outside
+# any git repo, so this file has NO history to diff and no commit to blame.
+
+before = notes_path.stat().st_size
+shutil.copy2(notes_path, notes_path.with_suffix(notes_path.suffix + ".bak"))
+
+data = (note_text.rstrip("\n") + "\n").encode("utf-8")
+
+# Terminate the previous row so the new row starts on its own line. The file may
+# not end with "\n" — a previous writer may have appended a row with no terminator —
+# and O_APPEND does not add one.
+prefix = b""
+if before > 0:
+    with open(notes_path, "rb") as f:
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) != b"\n":
+            prefix = b"\n"
+data = prefix + data
+
+# 0o600 explicitly: os.open's mode default is 0o777, and under this host's umask
+# 077 a ledger created here would land 0o700 instead of 0o600.
+fd = os.open(notes_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+try:
+    written = os.write(fd, data)
+finally:
+    os.close(fd)
+if written != len(data):
+    raise RuntimeError(f"partial append: wrote {written} of {len(data)} bytes")
+
+after = notes_path.stat().st_size
+print(f"Appended note to {notes_path} ({before} -> {after} B, +{after - before} B)")
 ```
+
+**Why the old snippet is gone:** it read the whole file, `str.replace()`d a marker, and
+wrote the whole file back. That is a race with every other agent writing today's file,
+and on 2026-12-24 it destroyed >=5 rows with no audit trail. The marker text also
+drifted — the live files say `<!-- agents appends here -->` while this skill searched
+for `<!-- agents append here -->` — so the snippet could not match its own target and
+no-op'd silently. The byte sizes printed above are the receipt: a row that is not in
+the file was never appended.
 
 ---
 

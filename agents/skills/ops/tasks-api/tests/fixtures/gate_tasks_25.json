@@ -1,0 +1,267 @@
+{
+  "_comment": "Fixture for task 1d2143a2. 25 distinct gate tasks served over 4 pages; page 3 re-emits 3 rows from page 2 (the sibling cursor defect's band) and page 2 is SHORT while still reporting hasNextPage=true. The test asserts the COMPLETENESS RULE, never a live count.",
+  "distinctTaskCount": 25,
+  "rowsReadAcrossPages": 28,
+  "pages": [
+    {
+      "data": [
+        {
+          "id": "gate-task-000",
+          "title": "Fixture gate task 000",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-01T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-001",
+          "title": "Fixture gate task 001",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-02T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-002",
+          "title": "Fixture gate task 002",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-03T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-003",
+          "title": "Fixture gate task 003",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-04T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-004",
+          "title": "Fixture gate task 004",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-05T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-005",
+          "title": "Fixture gate task 005",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-06T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-006",
+          "title": "Fixture gate task 006",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-07T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-007",
+          "title": "Fixture gate task 007",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-08T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-008",
+          "title": "Fixture gate task 008",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-09T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-009",
+          "title": "Fixture gate task 009",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-10T00:00:00.000Z"
+        }
+      ],
+      "page": {
+        "limit": 10,
+        "nextCursor": "c1",
+        "hasNextPage": true
+      }
+    },
+    {
+      "data": [
+        {
+          "id": "gate-task-010",
+          "title": "Fixture gate task 010",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-11T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-011",
+          "title": "Fixture gate task 011",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-12T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-012",
+          "title": "Fixture gate task 012",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-13T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-013",
+          "title": "Fixture gate task 013",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-14T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-014",
+          "title": "Fixture gate task 014",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-15T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-015",
+          "title": "Fixture gate task 015",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-16T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-016",
+          "title": "Fixture gate task 016",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-17T00:00:00.000Z"
+        }
+      ],
+      "page": {
+        "limit": 10,
+        "nextCursor": "c2",
+        "hasNextPage": true
+      }
+    },
+    {
+      "data": [
+        {
+          "id": "gate-task-014",
+          "title": "Fixture gate task 014",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-15T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-015",
+          "title": "Fixture gate task 015",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-16T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-016",
+          "title": "Fixture gate task 016",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-17T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-017",
+          "title": "Fixture gate task 017",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-18T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-018",
+          "title": "Fixture gate task 018",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-19T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-019",
+          "title": "Fixture gate task 019",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-20T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-020",
+          "title": "Fixture gate task 020",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-21T00:00:00.000Z"
+        }
+      ],
+      "page": {
+        "limit": 10,
+        "nextCursor": "c3",
+        "hasNextPage": true
+      }
+    },
+    {
+      "data": [
+        {
+          "id": "gate-task-021",
+          "title": "Fixture gate task 021",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-22T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-022",
+          "title": "Fixture gate task 022",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-23T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-023",
+          "title": "Fixture gate task 023",
+          "status": "doing",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-24T00:00:00.000Z"
+        },
+        {
+          "id": "gate-task-024",
+          "title": "Fixture gate task 024",
+          "status": "open",
+          "assignee": "Tom",
+          "priority": "high",
+          "createdAt": "2026-12-25T00:00:00.000Z"
+        }
+      ],
+      "page": {
+        "limit": 10,
+        "nextCursor": null,
+        "hasNextPage": false
+      }
+    }
+  ]
+}

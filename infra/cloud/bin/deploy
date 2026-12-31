@@ -231,12 +231,26 @@ else
     GIT_COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
   fi
 fi
-if [[ -n "$GIT_COMMIT_SHA" ]]; then
-  if [[ ! "$GIT_COMMIT_SHA" =~ ^[0-9a-f]{7,64}$ ]]; then
-    fail "resolved GIT_COMMIT_SHA '$GIT_COMMIT_SHA' is not a valid hex SHA; refusing to deploy without a version signal" 1
-  fi
-  info "deploying with GIT_COMMIT_SHA=$GIT_COMMIT_SHA"
+# A MISSING version signal is the case this guard was written for, and
+# the case it could not reach: the malformed-SHA check used to live
+# INSIDE `if [[ -n "$GIT_COMMIT_SHA" ]]`, so a build context that
+# resolved no SHA at all (a non-git export directory) skipped the whole
+# block and deployed with no GIT_COMMIT_SHA. The served /health then
+# reports "version": null and nothing downstream can tell a stale image
+# from a fresh one -- incident
+# tasks-api-production-serving-stale-non-git-export-image-2026-12-15.
+#
+# So the two cases are separated, and the exit codes stay asymmetric on
+# purpose: a MISSING signal is a preflight failure (exit 2, like the
+# dirty-worktree refusal), while a MALFORMED signal keeps its existing
+# contract (exit 1, a usage error). Neither can reach `flyctl deploy`.
+if [[ -z "$GIT_COMMIT_SHA" ]]; then
+  fail "resolved no version signal for this deploy (a source deploy needs a git tree at $REPO_ROOT; an image deploy needs a pinned, non-empty tag); refusing to deploy without a version signal" 2
 fi
+if [[ ! "$GIT_COMMIT_SHA" =~ ^[0-9a-f]{7,64}$ ]]; then
+  fail "resolved GIT_COMMIT_SHA '$GIT_COMMIT_SHA' is not a valid hex SHA; refusing to deploy without a version signal" 1
+fi
+info "deploying with GIT_COMMIT_SHA=$GIT_COMMIT_SHA"
 
 DEPLOY_ARGS=(
   deploy

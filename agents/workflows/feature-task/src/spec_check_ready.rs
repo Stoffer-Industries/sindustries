@@ -60,11 +60,12 @@
 
 use anyhow::Result;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 
 use crate::task_approvals;
 use crate::{
     api_client, brain_spec_lifecycle, brain_spec_reconcile, lobster_state, product_spec_parsing,
-    ActiveWorkflowHandoff, Envelope, StageArgs, Task,
+    ActiveWorkflowHandoff, Envelope, LobsterState, StageArgs, Task,
 };
 
 /// `open -> ready` stage handler for feature tasks.
@@ -220,7 +221,7 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         failures.push("Missing task comment `[tech-design] <url>`.".to_string());
     }
     if !product_spec_parsing::tech_design_approved_structured(&env.task) {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
     let implementer = lobster_state::task_implementer(&env.task);
     if implementer.is_none() {
@@ -232,23 +233,29 @@ pub(crate) fn ready_checks(args: StageArgs) -> Result<Envelope> {
         lobster_state::list_all_active_tasks(&args.base_url),
     ) {
         let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
+        let (counted, warnings) = lobster_state::resolve_delivery_state(
+            |task_id| api_client::api_get_task(&args.base_url, task_id),
             &tasks,
+            implementer,
+            current_id,
+        );
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+        failures.extend(lobster_state::implementer_doing_capacity_failures(
+            &counted,
             current_id,
             implementer,
         ));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "doing",
         "ready_checks",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[feature-task-progress-checklist]",
         "Feature task workflow moved task to `doing`.",
     )
@@ -323,22 +330,78 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
                 .to_string(),
         );
     } else if has_tech_design && !has_tech_design_approved && !has_waiver {
-        failures.push("Structured `tech_design` approval is missing or not approved.".to_string());
+        failures.push(tech_design_gate_failure(&env.task));
     }
+    let tech_design_handoff = tech_design_gate_handoff(&env.task);
     transition_or_block(
         &args,
         env,
         "ready",
         "code_task_tech_design_check",
         failures,
-        Some(workflow_handoff(
-            "tech_design_approver",
-            "tech_design",
-            "Tech design approval is required",
-        )),
+        tech_design_handoff,
         "[code-task-tech-design-checklist]",
         "Code task workflow moved task to `ready`.",
     )
+}
+
+/// Whether the implementer-doing-capacity gate applies to the current task.
+///
+/// The gate governs STARTING implementation work (task `e3a3f373` D1): it
+/// exists to stop an implementer from opening a third concurrent
+/// implementation. A task whose implementation work has already landed — a
+/// delivery-marker line naming a PR — is not starting new work, so the
+/// gate's question does not apply to it.
+///
+/// "Delivered" is decided by the crate's EXISTING marker rule
+/// ([`lobster_state::is_delivered`]): one source of truth, no new GitHub
+/// dependency in the gate. Merged-ness stays with `code-task-verify-delivery`,
+/// the stage that already owns it — if the marker names an unmerged PR,
+/// verify-delivery blocks the task with an accurate fingerprint instead of
+/// the wrong capacity string (task `e3a3f373` D3).
+pub(crate) fn capacity_gate_applies(task: &Task) -> bool {
+    !lobster_state::is_delivered(task)
+}
+
+/// Where the implementer-doing-capacity gate reads its candidate set.
+///
+/// Production reads it from the Tasks API. [`CapacityGateCandidates::Recorded`]
+/// is the test seam (task `e3a3f373` AC5): it hands the stage a recorded
+/// candidate set — the list rows AND the per-candidate detail rows — so the
+/// gate is genuinely evaluated inside the contract test.
+///
+/// The seam exists because the previous contract test could not fail for the
+/// reason it existed to check: with an unreachable base URL the list read
+/// errored, the gate block never ran, and `criteria_met` was true whatever
+/// the fix did. Driving the stage with a recorded candidate set at the
+/// capacity limit makes the test able to fail against the pre-fix gate.
+// The `Recorded` variant is constructed only by the test target; the
+// production binary never builds it, so `dead_code` would fire on it there.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum CapacityGateCandidates {
+    /// Read the candidate set from the live Tasks API (production path).
+    Live,
+    /// A recorded candidate set (test seam).
+    Recorded {
+        /// The list rows the capacity gate would have read.
+        tasks: Vec<Task>,
+        /// The detail rows the per-candidate delivery read would have fetched.
+        detail: Vec<Task>,
+    },
+}
+
+/// Retire a stale `failureFingerprint` from a [`LobsterState`].
+///
+/// Returns `true` when a fingerprint was present and has been cleared.
+///
+/// `transition_or_block` clears the fingerprint only when it actually
+/// transitions, so the "no transition needed" path used to leave a stale
+/// blocker standing: the latest `[lobster-state]` comment kept advertising a
+/// failure the stage had already decided does not apply, and the Tasks API's
+/// `delivery_evidence_blocks_qa` read that fingerprint and suppressed the
+/// `qa_agent` row (task `e3a3f373` AC3).
+pub(crate) fn retire_stale_fingerprint(state: &mut LobsterState) -> bool {
+    state.failure_fingerprint.take().is_some()
 }
 
 /// `ready -> doing` stage handler for `taskType: code` tasks.
@@ -348,10 +411,35 @@ pub(crate) fn code_task_tech_design_check(args: StageArgs) -> Result<Envelope> {
 ///   2. Pin `LobsterState.workflow` to `code-task-workflow`.
 ///   3. Manual-block guard.
 ///   4. Implementer-required gate.
-///   5. Implementer-doing-capacity gate.
+///   5. Implementer-doing-capacity gate — skipped when the current task's
+///      implementation has already been delivered (task `e3a3f373` D1).
 ///   6. Transition to `doing` when satisfied.
 pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
-    let mut env = api_client::read_envelope()?;
+    let env = api_client::read_envelope()?;
+    code_task_ready_checks_with_envelope(args, env, CapacityGateCandidates::Live)
+}
+
+/// The `code_task_ready_checks` body, with the envelope supplied by the
+/// caller instead of read from stdin.
+///
+/// The CLI wrapper (`code_task_ready_checks`) reads the previous stage's
+/// envelope from stdin; this seam lets the contract test drive the very same
+/// body with a hand-built envelope, so the stage can be exercised end to end
+/// without a live Tasks API (task `e3a3f373` AC5). The behaviour of the
+/// stage is identical either way — the seam only moves where the envelope
+/// comes from.
+///
+/// `candidates` is the second seam: it says where the capacity gate reads
+/// its candidate set. [`CapacityGateCandidates::Live`] is the production
+/// path; the recorded variant lets the contract test drive the gate with a
+/// candidate set that is genuinely at the capacity limit, so the test can
+/// fail against the pre-fix gate instead of passing because the gate never
+/// ran.
+pub(crate) fn code_task_ready_checks_with_envelope(
+    args: StageArgs,
+    mut env: Envelope,
+    candidates: CapacityGateCandidates,
+) -> Result<Envelope> {
     reconcile_workflow_attention(&args, &mut env)?;
     env.lobster_state.workflow = lobster_state::workflow_for_task(&env.task);
     let manual_failures = brain_spec_lifecycle::manual_block_failures(&env.task);
@@ -368,6 +456,33 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         env.already_past = true;
         env.criteria_met = true;
         env.action_taken = "already_past_ready".to_string();
+        // M2 (AC3, task `e3a3f373`): the "no transition needed" path must
+        // still retire a stale failure fingerprint. `transition_or_block`
+        // clears it only when it actually transitions, so a task that is
+        // already past `ready` keeps advertising a blocker the stage has
+        // just decided does not apply — and the Tasks API's
+        // `delivery_evidence_blocks_qa` reads that fingerprint off the
+        // latest `[lobster-state]` comment and suppresses the `qa_agent`
+        // row. Write only when a fingerprint is actually being retired, so
+        // the steady state stays silent.
+        if retire_stale_fingerprint(&mut env.lobster_state) && !args.dry_run {
+            if let Err(err) = lobster_state::write_state(
+                &args.base_url,
+                &env.task.id,
+                &env.lobster_state,
+                Some(
+                    "Retired a stale failure fingerprint: this stage concluded that no transition was needed.",
+                ),
+            ) {
+                if let Some(message) = api_client::spec_checksum_mismatch_message(&err) {
+                    env.criteria_met = false;
+                    env.action_taken = "code_task_ready_checks_blocked_spec_drift".to_string();
+                    env.failures = vec![message];
+                    return Ok(env);
+                }
+                return Err(err);
+            }
+        }
         return Ok(env);
     }
     let mut failures = Vec::new();
@@ -378,16 +493,58 @@ pub(crate) fn code_task_ready_checks(args: StageArgs) -> Result<Envelope> {
         failures
             .push("Task must have an assignee/implementer before moving to `doing`.".to_string());
     }
-    if let (Some(implementer), Ok(tasks)) = (
-        implementer.as_deref(),
-        lobster_state::list_all_active_tasks(&args.base_url),
-    ) {
-        let current_id = &env.task.id;
-        failures.extend(lobster_state::implementer_doing_capacity_failures(
-            &tasks,
-            current_id,
-            implementer,
-        ));
+    // M1 (AC1 + AC2, task `e3a3f373`): the capacity gate is a START-work
+    // gate. A task whose implementation work has already landed — a
+    // delivery marker naming a PR — is not starting new implementation
+    // work, so the gate's question does not apply to it. Evaluating it
+    // anyway strands the task behind a gate that guards a transition it no
+    // longer needs: `code-task-verify-delivery` is gated on this stage's
+    // `criteriaMet`, so a delivered task can never be verified or closed
+    // while the gate fails. The counted set for OTHER tasks is untouched.
+    if capacity_gate_applies(&env.task) {
+        if let Some(implementer) = implementer.as_deref() {
+            let current_id = &env.task.id;
+            let (counted, warnings) = match &candidates {
+                CapacityGateCandidates::Live => {
+                    // A failing list read leaves the gate silent, exactly as
+                    // before the seam was introduced: the gate fails open on
+                    // a transport error. The seam must not change that.
+                    match lobster_state::list_all_active_tasks(&args.base_url) {
+                        Ok(tasks) => lobster_state::resolve_delivery_state(
+                            |task_id| api_client::api_get_task(&args.base_url, task_id),
+                            &tasks,
+                            implementer,
+                            current_id,
+                        ),
+                        Err(_) => (Vec::new(), Vec::new()),
+                    }
+                }
+                CapacityGateCandidates::Recorded { tasks, detail } => {
+                    lobster_state::resolve_delivery_state(
+                        |task_id| {
+                            detail
+                                .iter()
+                                .find(|row| row.id == task_id)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("no recorded detail row for {task_id}")
+                                })
+                        },
+                        tasks,
+                        implementer,
+                        current_id,
+                    )
+                }
+            };
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+            failures.extend(lobster_state::implementer_doing_capacity_failures(
+                &counted,
+                current_id,
+                implementer,
+            ));
+        }
     }
     transition_or_block(
         &args,
@@ -455,7 +612,33 @@ pub(crate) fn workflow_attention_owner(task: &Task) -> Option<String> {
             if !product_spec_parsing::tech_design_approved_structured(task)
                 && !product_spec_parsing::tech_design_waived(task) =>
         {
-            Some("Quinn".to_string())
+            if product_spec_parsing::tech_design_approval_revoked(task) {
+                // A revoked approval is a design the reviewer cannot grant:
+                // the implementer owes a FRESH design, so Quinn must not hold
+                // the head (task `3870f532`). Resolving to `None` would not
+                // clear her row -- the removal branch needs a positive
+                // predicate and none holds for a `ready` task with a
+                // revoked row -- so the delivery owner owns the head and
+                // the persisted note names the fresh design owed.
+                task.assignee.clone()
+            } else if product_spec_parsing::tech_design_url(task).is_none() {
+                // The gate INPUT is missing: there is no `[tech-design] <url>`
+                // comment and no `[tech-design-not-required]` waiver, so the
+                // `tech_design` gate is outstanding only because nobody has
+                // produced a design to certify. The approver cannot approve
+                // a design that does not exist, so routing to the approver
+                // pages the wrong actor -- and pages her again on every
+                // sweep, because the gate stays outstanding until the input
+                // arrives (task `221d02ad`: four identical re-adds).
+                //
+                // The actor who owes the input is the delivery owner, so the
+                // head goes there instead. This mirrors the revoked-approval
+                // arm above: a gate the reviewer cannot act on is owned by
+                // the actor who owes it.
+                task.assignee.clone()
+            } else {
+                Some("Quinn".to_string())
+            }
         }
         "doing"
             if !product_spec_parsing::implementer_pr_urls(task).is_empty()
@@ -665,6 +848,124 @@ pub(crate) fn managed_owner_reason_satisfied(task: &Task, owner: &str) -> bool {
     }
 }
 
+// ---- AC2 (task `8399197b`): a cleared gate-owner row needs a NEW trigger ----
+//
+// `POST /tasks/:id/attention-owners/reconcile` DELETEs a row it removes
+// (`tx.taskAttentionOwner.delete`), so a cleared row leaves no tombstone in
+// `attention_owner_details`: the comment trail is the only surviving
+// evidence. Two comment forms record a row's lifecycle:
+//
+//   * the API's own audit, written in the same transaction as the insert:
+//     `Attention owner "<owner>" added at position <n> by <actor>: <note>`;
+//   * the clearing agent's own record of the clear:
+//     `[attention-owner-unblock] <owner> held attention position <n> ...`.
+//
+// A re-add therefore requires a NEW trigger: a still-missing-input
+// checklist posted after that lifecycle comment.
+
+/// The owner named in the API's add audit, if the comment is one.
+fn attention_row_audit_owner(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix("Attention owner \"")?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+/// Does this comment name `owner` as a whole word?
+fn comment_names_owner(text: &str, owner: &str) -> bool {
+    text.split(|character: char| !character.is_alphanumeric() && character != '_')
+        .any(|word| word.eq_ignore_ascii_case(owner))
+}
+
+/// Is this comment a lifecycle record for a row belonging to `owner`?
+fn is_attention_row_lifecycle_comment(text: &str, owner: &str) -> bool {
+    if let Some(audited) = attention_row_audit_owner(text) {
+        return audited.eq_ignore_ascii_case(owner);
+    }
+    text.trim_start().starts_with("[attention-owner-unblock]") && comment_names_owner(text, owner)
+}
+
+/// Is this comment a still-missing-input checklist?
+///
+/// The gate's missing-input form is "Missing task comment `[tech-design]
+/// <url>`." -- a checklist that names an input the task still lacks. A
+/// delivery-pending checklist ("Delivery evidence is incomplete.") carries
+/// no such line and must not re-arm a gate row.
+fn is_still_missing_input_checklist(text: &str) -> bool {
+    text.trim_start()
+        .starts_with("[feature-task-progress-checklist]")
+        && text.contains("Missing task comment `[tech-design")
+}
+
+/// Order two comments by index: timestamps decide when both carry one,
+/// otherwise the comment list order decides (the API returns comments oldest
+/// first). Same rule as the QA-marker comparison.
+fn compare_comment_indexes(task: &Task, left: usize, right: usize) -> Ordering {
+    let left_at = task.comments[left].created_at.as_deref();
+    let right_at = task.comments[right].created_at.as_deref();
+    match (left_at, right_at) {
+        (Some(left_at), Some(right_at)) => {
+            let ordering = task_approvals::compare_timestamps(left_at, right_at);
+            if ordering == Ordering::Equal {
+                left.cmp(&right)
+            } else {
+                ordering
+            }
+        }
+        _ => left.cmp(&right),
+    }
+}
+
+/// The index of the newest comment matching `predicate`.
+fn latest_matching_comment_index(task: &Task, predicate: impl Fn(&str) -> bool) -> Option<usize> {
+    task.comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| predicate(lobster_state::comment_text(comment)))
+        .map(|(index, _)| index)
+        .max_by(|left, right| compare_comment_indexes(task, *left, *right))
+}
+
+/// Is `owner` a gate owner rather than the delivery owner?
+///
+/// AC2 covers GATE-owner rows: the approver of an outstanding gate. The
+/// delivery owner is routed by AC3 instead, and that routing is not gated on
+/// a trigger -- an input that is still missing is a reason to route the
+/// actor who owes it, on every sweep.
+fn is_gate_owner(task: &Task, owner: &str) -> bool {
+    matches!(owner, "Quinn" | "Ash" | "Tom")
+        && !task
+            .assignee
+            .as_deref()
+            .is_some_and(|assignee| assignee.eq_ignore_ascii_case(owner))
+}
+
+/// May a gate-owner row for `owner` be created on this sweep?
+///
+/// A row an agent cleared must not come back with the same note on the next
+/// sweep: that is a scheduled re-page, not a routing signal (task
+/// `221d02ad`, where Quinn's cleared `tech_design` row was re-added four
+/// times with an identical note). A re-add requires a NEW trigger -- a
+/// still-missing-input checklist posted after the row's last lifecycle
+/// comment. Without one the workflow leaves the stack empty and the derived
+/// gate fallback routes the task.
+fn gate_owner_row_creation_is_triggered(task: &Task, owner: &str) -> bool {
+    let Some(lifecycle) =
+        latest_matching_comment_index(task, |text| is_attention_row_lifecycle_comment(text, owner))
+    else {
+        // No row for this owner was ever created or cleared: this is a first
+        // routing, not a re-add.
+        return true;
+    };
+    let Some(checklist) = latest_matching_comment_index(task, is_still_missing_input_checklist)
+    else {
+        // The row was cleared and nothing has been said about what is still
+        // missing since: re-adding it would page the owner again with no new
+        // information.
+        return false;
+    };
+    compare_comment_indexes(task, checklist, lifecycle) == Ordering::Greater
+}
+
 /// Reconcile only the workflow-owned head slot. Tail entries (including
 /// duplicate names) are copied byte-for-byte; when an unrelated head is
 /// present the managed owner is prepended rather than overwriting it.
@@ -711,6 +1012,12 @@ pub(crate) fn reconciled_attention_owners(task: &Task) -> Vec<String> {
             enforce_tom_acceptance_only(task, &mut owners);
             return owners;
         }
+        // A gate-owner row an agent cleared must not come back with the same
+        // note on the next sweep (AC2, task `8399197b`). The delivery owner is
+        // NOT gated here: an input that is still missing is a reason to route
+        // the actor who owes it on every sweep (AC3).
+        let gate_row_blocked =
+            is_gate_owner(task, &desired) && !gate_owner_row_creation_is_triggered(task, &desired);
         if owners
             .first()
             .is_some_and(|owner| is_managed_attention_owner(task, owner))
@@ -721,10 +1028,15 @@ pub(crate) fn reconciled_attention_owners(task: &Task) -> Vec<String> {
                 // duplicate, and the derived `workflowGates` fallback already
                 // routes Tom.
                 owners.remove(0);
+            } else if gate_row_blocked {
+                // The head stays as it is: a cleared gate-owner row comes back
+                // only when a NEW trigger arrives.
             } else {
                 owners[0] = desired.to_string();
             }
-        } else if !owners.is_empty() || !is_baseline_tom_acceptance_gate(task, &desired) {
+        } else if (!owners.is_empty() || !is_baseline_tom_acceptance_gate(task, &desired))
+            && !gate_row_blocked
+        {
             owners.insert(0, desired.to_string());
         }
         // An unresolved deferred QA verdict is an OpenClaw handoff to Quinn.
@@ -747,7 +1059,31 @@ pub(crate) fn reconciled_attention_owners(task: &Task) -> Vec<String> {
         owners.remove(0);
     }
     enforce_tom_acceptance_only(task, &mut owners);
+    if task.status == "ready" && product_spec_parsing::tech_design_approval_revoked(task) {
+        if let Some(delivery_owner) = task.assignee.as_deref() {
+            dedupe_owner(&mut owners, delivery_owner);
+        }
+    }
     owners
+}
+
+/// De-duplicate one managed owner (case-insensitive, first occurrence wins).
+///
+/// Replacing a stale Quinn head with the delivery owner can collide with an
+/// existing delivery-owner tail. Remove only that collision: unrelated tail
+/// slots are copied byte-for-byte by contract, including repeated names.
+fn dedupe_owner(owners: &mut Vec<String>, target: &str) {
+    let mut seen = false;
+    owners.retain(|owner| {
+        if !owner.eq_ignore_ascii_case(target) {
+            true
+        } else if seen {
+            false
+        } else {
+            seen = true;
+            true
+        }
+    });
 }
 
 /// Older sweeps represented an ordinary delivery checklist as a Rowan
@@ -798,6 +1134,39 @@ fn is_managed_attention_owner(task: &Task, owner: &str) -> bool {
 /// note is persisted on any automated row created or repaired by Lobster so
 /// an escalation is never a silent `addedBy = null, note = null` mutation.
 pub(crate) fn workflow_attention_reason(task: &Task, owner: &str) -> String {
+    // A revoked tech-design approval is a different reason from a pending
+    // one, and the delivery owner owes a fresh design rather than an
+    // approval. The guard is narrow on purpose: only a `ready` task whose
+    // tech-design row is revoked, and only the delivery owner. Every other
+    // note (including the delivery-evidence note below, whose string
+    // `automated_delivery_checklist_slot` matches on) is untouched.
+    if task.status == "ready"
+        && product_spec_parsing::tech_design_approval_revoked(task)
+        && task
+            .assignee
+            .as_deref()
+            .is_some_and(|assignee| owner.eq_ignore_ascii_case(assignee))
+    {
+        return "The tech design approval was revoked; the implementer owes a fresh tech design before delivery can proceed."
+            .to_string();
+    }
+    // A `ready` task whose design-gate INPUT is missing owes that input to
+    // the delivery owner. The note must name the specific input that is
+    // still missing rather than the generic delivery-evidence note, so a
+    // reader of the attention row can tell WHICH input is owed (task
+    // `221d02ad`).
+    if task.status == "ready"
+        && !product_spec_parsing::tech_design_approved_structured(task)
+        && !product_spec_parsing::tech_design_waived(task)
+        && product_spec_parsing::tech_design_url(task).is_none()
+        && task
+            .assignee
+            .as_deref()
+            .is_some_and(|assignee| owner.eq_ignore_ascii_case(assignee))
+    {
+        return "No tech design is posted: the delivery owner owes a `[tech-design] <url>` comment or a `[tech-design-not-required]` waiver before the design gate can be reviewed."
+            .to_string();
+    }
     match owner.to_ascii_lowercase().as_str() {
         "quinn" if task.status == "ready" => {
             "Tech design approval is required before delivery can proceed.".to_string()
@@ -999,6 +1368,43 @@ pub(crate) fn workflow_handoff(role_id: &str, gate: &str, reason: &str) -> Activ
     }
 }
 
+/// The `tech_design` gate failure text for a task whose structured approval
+/// row is not `approved`.
+///
+/// A revoked approval is a design the reviewer CANNOT grant: the implementer
+/// owes a FRESH design. The gate must therefore not collapse `revoked` into
+/// "missing or not approved" — that text reads as "Quinn has an approval to
+/// give" and points the next actor at a review that cannot happen
+/// (task `14d96fa1`).
+pub(crate) fn tech_design_gate_failure(task: &Task) -> String {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        let owner = lobster_state::task_implementer(task)
+            .unwrap_or_else(|| "the delivery owner".to_string());
+        return format!(
+            "Structured `tech_design` approval was revoked; a fresh tech design is owed by the delivery owner ({owner})."
+        );
+    }
+    "Structured `tech_design` approval is missing or not approved.".to_string()
+}
+
+/// The `tech_design_approver` handoff for the tech-design gate, or `None`
+/// when the design was revoked.
+///
+/// On a revoked design there is nothing for the reviewer to approve, so the
+/// gate must NOT hand the transition to the `tech_design_approver` role
+/// (Quinn). `None` also clears any previously persisted handoff through the
+/// existing `{"workflowHandoff": null}` patch path (task `14d96fa1`).
+pub(crate) fn tech_design_gate_handoff(task: &Task) -> Option<ActiveWorkflowHandoff> {
+    if product_spec_parsing::tech_design_approval_revoked(task) {
+        return None;
+    }
+    Some(workflow_handoff(
+        "tech_design_approver",
+        "tech_design",
+        "Tech design approval is required",
+    ))
+}
+
 /// `comment_tag` is the bracket tag written on the progress-checklist
 /// comment when failures are present (e.g. `[feature-task-progress-checklist]`
 /// or `[code-task-progress-checklist]`). `move_message` is the human prose
@@ -1129,6 +1535,57 @@ mod tests {
             status: status.to_string(),
             ..Default::default()
         }
+    }
+
+    // ---- capacity gate on an already-delivered task (task e3a3f373) ----
+
+    fn task_with_delivery_marker() -> Task {
+        Task {
+            comments: vec![crate::TaskComment {
+                text: Some(
+                    "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1303"
+                        .to_string(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delivered_task_is_not_blocked_by_capacity_gate() {
+        // AC1: the capacity gate is a start-work gate. A task whose
+        // implementation already landed is not starting new work, so the
+        // gate must not apply to it.
+        assert!(!capacity_gate_applies(&task_with_delivery_marker()));
+        // An undelivered task keeps the gate.
+        assert!(capacity_gate_applies(&Task::default()));
+        // A marker with no PR URL is an intent, not a delivery.
+        let marker_only = Task {
+            comments: vec![crate::TaskComment {
+                text: Some("[implementer-prs] implementation started".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(capacity_gate_applies(&marker_only));
+    }
+
+    #[test]
+    fn stale_fingerprint_is_retired_when_no_transition_is_needed() {
+        // AC3: the no-transition path must clear the fingerprint so the
+        // latest `[lobster-state]` no longer suppresses the `qa_agent` row.
+        let mut state = LobsterState {
+            failure_fingerprint: Some(
+                "Implementer `Rowan` already has 2 active task(s) in `doing` (limit 2).".to_string(),
+            ),
+            ..LobsterState::default()
+        };
+        assert!(retire_stale_fingerprint(&mut state));
+        assert!(state.failure_fingerprint.is_none());
+        // Nothing to retire -> no state write is due (the steady state stays
+        // silent).
+        assert!(!retire_stale_fingerprint(&mut state));
     }
 
     #[test]
@@ -1275,6 +1732,105 @@ mod tests {
         task.attention_owners = vec!["Rowan".to_string()];
         assert_eq!(reconciled_attention_owners(&task), vec!["Rowan"]);
     }
+// ---- AC2 (task `8399197b`): a cleared gate-owner row needs a NEW trigger ----
+
+    /// A `ready` task whose tech design IS posted and whose `tech_design`
+    /// approval is still pending: the approver (Quinn) owns the gate, so the
+    /// gate owner is the approver rather than the delivery owner.
+    fn gate_owner_task() -> Task {
+        let mut task = routing_task("ready", &[]);
+        task.comments.push(TaskComment {
+            author: Some("Rowan".to_string()),
+            text: Some("[tech-design] https://example.com/design.md".to_string()),
+            created_at: Some("2026-12-29T04:52:00.000Z".to_string()),
+            ..Default::default()
+        });
+        task.approvals = vec![TaskApproval {
+            approval_type: "tech_design".to_string(),
+            state: "pending".to_string(),
+            ..Default::default()
+        }];
+        task
+    }
+
+    /// The `221d02ad` trail: the API's add audit, the still-missing-input
+    /// checklist, and the clearing agent's own record of the clear.
+    fn cleared_gate_owner_trail() -> Vec<TaskComment> {
+        vec![
+            TaskComment {
+                author: Some("Quinn".to_string()),
+                text: Some(
+                    "Attention owner \"Quinn\" added at position 0 by Quinn: Tech design approval is required before delivery can proceed."
+                        .to_string(),
+                ),
+                created_at: Some("2026-12-29T04:52:41.849Z".to_string()),
+                ..Default::default()
+            },
+            TaskComment {
+                author: Some("feature_task_lobster".to_string()),
+                text: Some(
+                    "[feature-task-progress-checklist]\nMissing task comment `[tech-design] <url>`.\nStructured `tech_design` approval is missing or not approved."
+                        .to_string(),
+                ),
+                created_at: Some("2026-12-29T04:52:45.827Z".to_string()),
+                ..Default::default()
+            },
+            TaskComment {
+                author: Some("Quinn".to_string()),
+                text: Some(
+                    "[attention-owner-unblock] Quinn held attention position 0 on this task with the reason 'Tech design approval is required before delivery can proceed.' Live check this pass: there is NO tech design to approve."
+                        .to_string(),
+                ),
+                created_at: Some("2026-12-29T05:21:46.540Z".to_string()),
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn a_cleared_gate_owner_row_is_not_re_added_without_a_new_trigger() {
+        // Task `221d02ad`: Quinn cleared the `tech_design` row herself and the
+        // next sweep re-created it with the IDENTICAL note (four times). A
+        // re-add requires a NEW trigger, so the cleared row stays cleared and
+        // the derived gate fallback routes the task instead.
+        let mut task = gate_owner_task();
+        task.comments.extend(cleared_gate_owner_trail());
+        assert_eq!(workflow_attention_owner(&task), Some("Quinn".to_string()));
+        assert_eq!(reconciled_attention_owners(&task), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cleared_gate_owner_row_returns_after_a_new_still_missing_input_checklist() {
+        // The other half of the rule: a still-missing-input checklist posted
+        // AFTER the clear is a new trigger, so the row may come back.
+        let mut task = gate_owner_task();
+        task.comments.extend(cleared_gate_owner_trail());
+        task.comments.push(TaskComment {
+            author: Some("feature_task_lobster".to_string()),
+            text: Some(
+                "[feature-task-progress-checklist]\nMissing task comment `[tech-design] <url>`."
+                    .to_string(),
+            ),
+            created_at: Some("2026-12-29T06:00:00.000Z".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(
+            reconciled_attention_owners(&task),
+            vec!["Quinn".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_first_gate_owner_row_is_created_without_a_prior_lifecycle_comment() {
+        // Nothing was ever created or cleared for this owner, so this is a
+        // first routing and not a re-add: the row is created.
+        let task = gate_owner_task();
+        assert_eq!(
+            reconciled_attention_owners(&task),
+            vec!["Quinn".to_string()]
+        );
+    }
+
     fn approval_row(kind: &str, state: &str) -> crate::TaskApproval {
         crate::TaskApproval {
             approval_type: kind.into(),
@@ -1291,6 +1847,216 @@ mod tests {
             attention_owners: owner.iter().map(|value| (*value).to_string()).collect(),
             ..Task::default()
         }
+    }
+
+    // --- AC1-AC4: a revoked tech_design approval must not keep Quinn at the
+    // attention head of a `ready` task (task 3870f532) ---
+
+    /// A `ready` task whose structured `tech_design` approval row is
+    /// `revoked`: the reviewer cannot grant that design again, so a fresh
+    /// one is owed by the delivery owner.
+    fn revoked_tech_design_task() -> Task {
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "revoked")];
+        task
+    }
+
+    #[test]
+    fn tech_design_approval_state_reports_the_row_state() {
+        // AC1: the resolver reads the row STATE, not a derived boolean.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("pending")
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(&task));
+
+        task.approvals = vec![approval_row("tech_design", "revoked")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("revoked")
+        );
+        assert!(product_spec_parsing::tech_design_approval_revoked(&task));
+
+        task.approvals = vec![approval_row("tech_design", "approved")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&task),
+            Some("approved")
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(&task));
+
+        let mut other_type = routing_task("ready", &[]);
+        other_type.approvals = vec![approval_row("qa_agent", "approved")];
+        assert_eq!(
+            product_spec_parsing::tech_design_approval_state(&other_type),
+            None
+        );
+        assert!(!product_spec_parsing::tech_design_approval_revoked(
+            &other_type
+        ));
+    }
+
+    #[test]
+    fn revoked_tech_design_resolves_to_the_delivery_owner_not_quinn() {
+        // AC2: the head is the delivery owner, never Quinn.
+        let task = revoked_tech_design_task();
+        assert_eq!(
+            workflow_attention_owner(&task),
+            Some("Rowan".to_string())
+        );
+    }
+
+    #[test]
+    fn revoked_tech_design_note_names_the_fresh_design() {
+        // AC2: the persisted note names the fresh design the implementer
+        // owes, not "Tech design approval is required before delivery can
+        // proceed."
+        let task = revoked_tech_design_task();
+        assert_eq!(
+            workflow_attention_reason(&task, "Rowan"),
+            "The tech design approval was revoked; the implementer owes a fresh tech design before delivery can proceed."
+        );
+    }
+
+    #[test]
+    fn revoked_tech_design_never_yields_quinn_and_pending_still_does() {
+        // AC3: the fix and the preserved behaviour, asserted together.
+        let revoked = revoked_tech_design_task();
+        assert_ne!(
+            workflow_attention_owner(&revoked),
+            Some("Quinn".to_string())
+        );
+
+        let mut pending = routing_task("ready", &[]);
+        pending.approvals = vec![approval_row("tech_design", "pending")];
+        // The approver owns the gate only once there is a design to certify:
+        // a posted `[tech-design]` comment is the gate's input.
+        pending.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
+        assert_eq!(
+            workflow_attention_owner(&pending),
+            Some("Quinn".to_string())
+        );
+        assert_eq!(
+            workflow_attention_reason(&pending, "Quinn"),
+            "Tech design approval is required before delivery can proceed."
+        );
+    }
+
+    // --- AC1-AC4: a cleared gate-owner row must not be re-added when the
+    // design-gate INPUT is missing (task 221d02ad) ---
+
+    #[test]
+    fn a_cleared_gate_owner_row_is_not_readded_when_the_design_input_is_missing() {
+        // AC4: the `221d02ad` sequence -- outstanding gate, no input, agent
+        // clear, next sweep. The approver's row must not come back with an
+        // identical note on the next sweep.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        // The agent cleared the approver's slot: the stack is empty.
+        task.attention_owners = vec![];
+        task.attention_owner_details = vec![];
+        assert!(product_spec_parsing::tech_design_url(&task).is_none());
+        assert!(!product_spec_parsing::tech_design_waived(&task));
+
+        let reconciled = reconciled_attention_owners(&task);
+        assert!(
+            !reconciled
+                .iter()
+                .any(|owner| owner.eq_ignore_ascii_case("Quinn")),
+            "the approver must not be re-paged: {reconciled:?}"
+        );
+        // AC3: the actor who owes the input is routed instead.
+        assert_eq!(reconciled, vec!["Rowan".to_string()]);
+        // AC2: the note names the specific input that is still missing.
+        let note = workflow_attention_reason(&task, "Rowan");
+        assert!(note.contains("tech design"), "{note}");
+        assert!(note.contains("[tech-design]"), "{note}");
+    }
+
+    #[test]
+    fn the_gate_owner_is_still_routed_once_a_design_is_posted() {
+        // Negative control for the conditional above: with the gate input in
+        // place the approver still owns the gate.
+        let mut task = routing_task("ready", &[]);
+        task.approvals = vec![approval_row("tech_design", "pending")];
+        task.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
+        assert_eq!(
+            workflow_attention_owner(&task),
+            Some("Quinn".to_string())
+        );
+        assert_eq!(
+            reconciled_attention_owners(&task),
+            vec!["Quinn".to_string()]
+        );
+    }
+
+    // --- AC1-AC2: the tech-design gate must not blame the reviewer for a
+    // revoked design (task 14d96fa1) ---
+
+    #[test]
+    fn revoked_tech_design_gate_failure_names_the_delivery_owner() {
+        // AC1: the failure text distinguishes `revoked` from missing/pending
+        // and names the implementer (a fresh design is owed), not the
+        // reviewer.
+        let task = revoked_tech_design_task();
+        let failure = tech_design_gate_failure(&task);
+        assert!(failure.contains("revoked"), "{failure}");
+        assert!(failure.contains("fresh tech design"), "{failure}");
+        assert!(failure.contains("Rowan"), "{failure}");
+        assert!(!failure.contains("missing or not approved"), "{failure}");
+    }
+
+    #[test]
+    fn revoked_tech_design_gate_handoff_is_none_while_pending_keeps_quinn() {
+        // AC1: a revoked design hands the gate to NOBODY — the reviewer has
+        // no approval left to give.
+        let revoked = revoked_tech_design_task();
+        assert!(tech_design_gate_handoff(&revoked).is_none());
+
+        // Negative control: the pending gate keeps today's text and today's
+        // `tech_design_approver` handoff.
+        let mut pending = routing_task("ready", &[]);
+        pending.approvals = vec![approval_row("tech_design", "pending")];
+        let handoff = tech_design_gate_handoff(&pending).expect("pending keeps the handoff");
+        assert_eq!(handoff.role_id, "tech_design_approver");
+        assert_eq!(handoff.gate.as_deref(), Some("tech_design"));
+        assert_eq!(
+            tech_design_gate_failure(&pending),
+            "Structured `tech_design` approval is missing or not approved."
+        );
+
+        // A task with no approval row at all is unchanged too.
+        let missing = routing_task("ready", &[]);
+        assert!(tech_design_gate_handoff(&missing).is_some());
+        assert_eq!(
+            tech_design_gate_failure(&missing),
+            "Structured `tech_design` approval is missing or not approved."
+        );
+    }
+
+    #[test]
+    fn reconciled_attention_owners_does_not_duplicate_the_delivery_owner() {
+        // AC4: no duplicate managed row for the same owner.
+        let mut task = revoked_tech_design_task();
+        task.attention_owners = vec!["Quinn".to_string(), "Rowan".to_string()];
+        assert_eq!(reconciled_attention_owners(&task), vec!["Rowan"]);
+
+        let mut already = revoked_tech_design_task();
+        already.attention_owners = vec!["Rowan".to_string()];
+        assert_eq!(reconciled_attention_owners(&already), vec!["Rowan"]);
     }
 
     // --- AC1-AC4: attention_stack_after_qa_revocation (task 7ae48b33) ---
@@ -2199,11 +2965,21 @@ mod tests {
     }
 
     /// The baseline-acceptance suppression is specific to Tom's gate; Quinn
-    /// paging into an empty stack at `ready` (tech design) must be
-    /// unaffected.
+    /// paging into an empty stack at `ready` (tech design) must still
+    /// happen -- but only once the gate's INPUT exists. With no
+    /// `[tech-design]` comment and no `[tech-design-not-required]` waiver the
+    /// approver has nothing to certify, so the delivery owner -- who owes
+    /// the input -- is routed instead (task `221d02ad`).
     #[test]
     fn routing_still_pages_quinn_into_empty_stack_at_ready() {
-        let task = routing_task("ready", &[]);
+        let mut task = routing_task("ready", &[]);
+        task.comments = vec![crate::TaskComment {
+            text: Some(
+                "[tech-design] https://github.com/Stoffer-Industries/sindustries/blob/main/docs/specs/task-8399197b-tech-design.md"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
         assert_eq!(
             crate::spec_check_ready::reconciled_attention_owners(&task),
             vec!["Quinn"]

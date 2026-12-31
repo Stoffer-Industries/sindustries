@@ -84,6 +84,10 @@ describe('POST /api/v1/akahu/sync', () => {
     vi.clearAllMocks();
     vi.restoreAllMocks();
     vi.setSystemTime(new Date('2026-05-12T00:00:00.000Z'));
+    process.env.NODE_ENV = 'test';
+    delete process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN;
+    delete process.env.AKAHU_PERSONAL_USER_EMAIL;
+    delete process.env.AKAHU_CLIENT_ID;
     process.env.AKAHU_DEV_USER_ACCESS_TOKEN = '';
 
     mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1' });
@@ -148,6 +152,81 @@ describe('POST /api/v1/akahu/sync', () => {
       confidence: 0.8,
       source: 'model'
     });
+  });
+
+  it('returns personal mode before OAuth when both modes are configured', async () => {
+    mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1', email: 'tom@example.com' });
+    process.env.NODE_ENV = 'production';
+    process.env.AKAHU_CLIENT_ID = 'oauth-or-personal-app-id';
+    process.env.AKAHU_REDIRECT_URI = 'nz.co.sindustries.budgetmobile://callback';
+    process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN = 'personal-user-token';
+    process.env.AKAHU_PERSONAL_USER_EMAIL = 'tom@example.com';
+
+    await request(createApp())
+      .get('/api/v1/akahu/authorize-url?userId=ignored')
+      .set('Authorization', 'Bearer test-token-1')
+      .expect(200)
+      .expect({ mode: 'personal' });
+  });
+
+  it('auto-links the scoped personal-app token in production', async () => {
+    mocks.prisma.akahuConnection.findUnique.mockResolvedValue(null);
+    mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1', email: 'tom@example.com' });
+    process.env.NODE_ENV = 'production';
+    process.env.AKAHU_CLIENT_ID = 'personal-app-id';
+    process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN = 'personal-user-token';
+    process.env.AKAHU_PERSONAL_USER_EMAIL = 'tom@example.com';
+
+    await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(mocks.prisma.akahuConnection.upsert).toHaveBeenCalled();
+    expect(mocks.akahuGetAccounts).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: 'personal-user-token' })
+    );
+  });
+
+  it('rejects a session user whose email is not the configured personal-app user', async () => {
+    mocks.prisma.akahuConnection.findUnique.mockResolvedValue(null);
+    mocks.prisma.user.findUnique.mockResolvedValue({ id: 'user_1', email: 'someone-else@example.com' });
+    process.env.NODE_ENV = 'production';
+    process.env.AKAHU_PERSONAL_USER_ACCESS_TOKEN = 'personal-user-token';
+    process.env.AKAHU_PERSONAL_USER_EMAIL = 'tom@example.com';
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(401);
+
+    expect(res.body).toEqual({
+      error: { code: 'UNAUTHORIZED', message: 'Akahu not linked for this user' }
+    });
+    // The personal token is scoped to one configured user: a different
+    // session user must not get an auto-linked Akahu connection.
+    expect(mocks.prisma.akahuConnection.upsert).not.toHaveBeenCalled();
+    expect(mocks.akahuGetAccounts).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to the dev user token outside development', async () => {
+    mocks.prisma.akahuConnection.findUnique.mockResolvedValue(null);
+    process.env.NODE_ENV = 'production';
+    process.env.AKAHU_DEV_USER_ACCESS_TOKEN = 'dev-only-token';
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(401);
+
+    expect(res.body).toEqual({
+      error: { code: 'UNAUTHORIZED', message: 'Akahu not linked for this user' }
+    });
+    expect(mocks.prisma.akahuConnection.upsert).not.toHaveBeenCalled();
+    expect(mocks.akahuGetAccounts).not.toHaveBeenCalled();
   });
 
   it('force-refreshes Akahu and rebuilds pending transactions', async () => {
@@ -395,5 +474,48 @@ describe('POST /api/v1/akahu/sync', () => {
       id: 'txn_1',
       pending: true
     });
+  });
+
+  it('reports the accounts that need a reconnect and does not report a clean complete sync', async () => {
+    // Akahu keeps a connection whose status is not ACTIVE alive with its
+    // last known snapshot: the sync fetches no new rows and still succeeds.
+    // The response has to say so instead of looking like a clean "Sync
+    // complete" (task c92b31a0, AC1 + AC3).
+    mocks.akahuGetAccounts.mockResolvedValue([
+      { _id: 'acc_1', name: 'Credit card', status: 'ACTIVE' },
+      { _id: 'acc_2', name: 'Airpoints Visa Platinum', status: 'INACTIVE' }
+    ]);
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(res.body.accountsNeedingReauth).toEqual([
+      { id: 'acc_2', name: 'Airpoints Visa Platinum', status: 'INACTIVE' }
+    ]);
+    expect(res.body.reauthRequired).toBe(true);
+    // Not a clean sync: the caller must not be told "Sync complete".
+    expect(res.body.complete).toBe(false);
+    // The checkpoint must not advance, so the same window is re-requested
+    // after the user reconnects instead of skipping the outage.
+    expect(res.body.checkpointAdvanced).toBe(false);
+    expect(mocks.prisma.akahuConnection.update).not.toHaveBeenCalled();
+  });
+
+  it('reports a clean complete sync when every account is ACTIVE', async () => {
+    mocks.akahuGetAccounts.mockResolvedValue([{ _id: 'acc_1', name: 'Credit card', status: 'ACTIVE' }]);
+
+    const res = await request(createApp())
+      .post('/api/v1/akahu/sync')
+      .set('Authorization', 'Bearer test-token-1')
+      .send({})
+      .expect(200);
+
+    expect(res.body.accountsNeedingReauth).toEqual([]);
+    expect(res.body.reauthRequired).toBe(false);
+    expect(res.body.complete).toBe(true);
+    expect(res.body.checkpointAdvanced).toBe(true);
   });
 });

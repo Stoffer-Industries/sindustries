@@ -83,6 +83,7 @@ describe('SseConnection', () => {
 
   it('emits a resync instead of growing without bound when the pending map overflows', () => {
     const chunks: string[] = [];
+    const resyncs: { reason: string; cursor: string }[] = [];
     const connection = new SseConnection({
       write: (chunk) => {
         chunks.push(chunk);
@@ -91,7 +92,8 @@ describe('SseConnection', () => {
       minIntervalMs: 500,
       maxIdsPerEvent: 200,
       maxPendingIds: 2,
-      lagGraceMs: 10_000
+      lagGraceMs: 10_000,
+      onResync: (info) => resyncs.push(info)
     });
 
     connection.push({ taskId: 'task-a', kind: 'updated', seq: 1n });
@@ -102,6 +104,10 @@ describe('SseConnection', () => {
     expect(frames).toHaveLength(1);
     expect(frames[0].event).toBe('resync');
     expect(frames[0].data.reason).toBe('pending_overflow');
+    // The server's own half of the evidence: the reason and the cursor the
+    // client was reset to. Without it, this reason exists only in the frame
+    // the client happens to see (task 19690ed8, tech design 1d).
+    expect(resyncs).toEqual([{ reason: 'pending_overflow', cursor: '0' }]);
   });
 
   it('splits a frame that carries more ids than the per-frame limit', () => {
@@ -135,6 +141,7 @@ describe('SseConnection', () => {
       let now = 1_000;
       const chunks: string[] = [];
       const closed: string[] = [];
+      const resyncs: { reason: string; cursor: string }[] = [];
       const connection = new SseConnection({
         write: (chunk) => {
           chunks.push(chunk);
@@ -145,7 +152,8 @@ describe('SseConnection', () => {
         maxPendingIds: 500,
         lagGraceMs: 10_000,
         now: () => now,
-        onClose: (reason) => closed.push(reason)
+        onClose: (reason) => closed.push(reason),
+        onResync: (info) => resyncs.push(info)
       });
 
       connection.writeFrame('hello', { cursor: '1' });
@@ -160,6 +168,8 @@ describe('SseConnection', () => {
       const resync = frames.find((frame) => frame.event === 'resync');
       expect(resync).toBeDefined();
       expect(resync!.data.reason).toBe('lag_timeout');
+      // The server's own half of the evidence, for this reason too.
+      expect(resyncs).toEqual([{ reason: 'lag_timeout', cursor: '0' }]);
     } finally {
       vi.useRealTimers();
     }
@@ -268,6 +278,10 @@ describe('GET /api/v1/tasks/stream', () => {
   });
 
   it('answers an expired cursor with a resync instead of a replay', async () => {
+    // The server's own record of WHY it asked the client to reload: the
+    // reason and the cursor, so the board's trace and the server log can be
+    // correlated (task 19690ed8, tech design 1d).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const source = makeSource([makeRow(100n, 'task-a')]);
     const hub = new ChangeHub(source, { tickMs: 10_000, batchSize: 100, retentionMs: 60_000 });
     const app = express();
@@ -304,6 +318,13 @@ describe('GET /api/v1/tasks/stream', () => {
     // so the client can reset its resume point instead of re-entering the
     // expiry path on every reconnect.
     expect(resync!.id).toBe('100');
+
+    // ... and the log line carries the reason and the cursor, so the two
+    // sides can be tied together by the cursor alone.
+    const logLine = warn.mock.calls.find((call) => call[0] === '[tasks-api] task stream resync');
+    expect(logLine).toBeDefined();
+    expect(logLine![1]).toMatchObject({ reason: 'cursor_expired', cursor: '100' });
+    warn.mockRestore();
   });
 });
 

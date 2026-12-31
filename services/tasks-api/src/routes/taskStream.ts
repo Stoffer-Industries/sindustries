@@ -88,12 +88,31 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
       res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
+      // The client's resume cursor. It is parsed after the connection is
+      // built, but the connection's resync log needs it, so it is declared
+      // here and filled in below.
+      let lastEventId: bigint | null = null;
+
       const connection = new SseConnection({
         write: (chunk: string) => res.write(chunk),
         minIntervalMs: config.TASKS_API_SSE_MIN_INTERVAL_MS,
         maxIdsPerEvent: config.TASKS_API_SSE_MAX_IDS_PER_EVENT,
         maxPendingIds: config.TASKS_API_SSE_MAX_PENDING_IDS,
-        lagGraceMs: config.TASKS_API_SSE_LAG_GRACE_MS
+        lagGraceMs: config.TASKS_API_SSE_LAG_GRACE_MS,
+        // The connection gives up on an incremental catch-up in two ways the
+        // route cannot see - the pending map overflows, or the socket stops
+        // draining. Both tell the client to reload, so both have to be
+        // logged HERE, in the same shape as the route's own resync log:
+        // otherwise two of the four resync reasons exist only in the frame
+        // the client sees and never in the server's own record of why
+        // (task 19690ed8, tech design 1d).
+        onResync: ({ reason, cursor }) => {
+          console.warn('[tasks-api] task stream resync', {
+            reason,
+            cursor,
+            lastEventId: lastEventId === null ? null : lastEventId.toString()
+          });
+        }
       });
       connections.add(connection);
 
@@ -132,12 +151,22 @@ export function createTaskStreamRouter(deps: TaskStreamDeps = { hub: changeHub, 
       // Catch-up path: the client resumes from the durable cursor. A cursor
       // older than the retention window cannot be replayed, so the client is
       // told to reload instead.
-      const lastEventId = parseSeq(req.headers['last-event-id']);
+      lastEventId = parseSeq(req.headers['last-event-id']);
       let replayCursor = lastEventId;
       let resyncSent = false;
       const sendResync = (reason: string, cursorValue: bigint) => {
         if (resyncSent) return;
         resyncSent = true;
+        // The client is told WHY it cannot catch up incrementally, but the
+        // reason used to exist only in that one frame. Log it here as well:
+        // the board's own trace and the server log can then be correlated by
+        // cursor, which is what turns "the board jumped" into a cause
+        // (task 19690ed8).
+        console.warn('[tasks-api] task stream resync', {
+          reason,
+          cursor: cursorValue.toString(),
+          lastEventId: lastEventId === null ? null : lastEventId.toString()
+        });
         // The resync frame carries the server's current cursor as its SSE
         // id, so the client can RESET its resume point instead of
         // re-entering the same path on every reconnect.

@@ -292,6 +292,7 @@ duplicate them here. Content/doc/non-Rust PRs are exempt.
 
 When Rowan opens a PR:
 - immediately before `gh pr create` and again before `gh pr ready`, run `agents/skills/dev/pr-open/scripts/assert-opener-identity.sh rowanstoffer`; abort if it reports any identity other than `rowanstoffer`
+- open every PR through `agents/skills/dev/pr-open/scripts/open-pr.sh` — it runs the opener-identity check, the reviewer capability + domain check (`assert-reviewer-capability.py` against `reviewer-routing.json`), and the `requested_reviewers` postcondition, and refuses a PR whose reviewer set cannot reach the merge gate. A bare `gh pr create` bypasses all three (task `36c77c05`, PR #1335)
 - open as **draft** with **no assignee** — this signals the PR is not yet ready for Tom's attention
 - include clear description of changes and full AC checklist (with `- [ ]` placeholders until each AC is done)
 - include validation evidence

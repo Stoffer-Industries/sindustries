@@ -102,6 +102,20 @@ model LinkedCard {
   balanceCurrency       String?
   balanceOverdrawn      Boolean?
   balanceUpdatedAt      DateTime?
+
+  // Set when this row was re-pointed from a previous provider account id
+  // because the provider migrated the account (Akahu issues a new id for the
+  // same physical account and re-serves the history under new transaction
+  // ids). The marker has to live on the row, because the re-point overwrites
+  // the id the predecessor was found by — without it the content rule stops
+  // applying on the next sync and the re-served history comes back.
+  providerCardMigratedFrom String?
+  // The instant the migration was detected. It is the migration boundary:
+  // transactions at or before it are re-serves of what is already stored,
+  // transactions after it are new activity and are always written. It is
+  // persisted so the boundary does not drift forward with every sync.
+  providerCardMigratedAt   DateTime?
+
   createdAt      DateTime @default(now())
 
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)

@@ -165,11 +165,89 @@ pub(crate) fn parse_ac_entries(section: &str) -> Vec<(String, String)> {
     parse_ac_entries_filtered(section, false)
 }
 
+/// The canonical acceptance-criteria line form: `- [ ] ACn: text`.
+const CANONICAL_AC_LINE_RE: &str =
+    r"^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:\s*(.*)$";
+
+/// The prose acceptance-criteria line forms: `- ACn. text`, `- ACn: text`
+/// (no checkbox at all) and the checkbox-with-dash form `- [x] ACn - text`.
+///
+/// A task description or PR body written in one of these shapes used to
+/// parse as ZERO ACs. That is worse than a wrong parse: the coverage gate
+/// then had nothing to check and returned `failures: []`, so a delivery
+/// passed *vacuously* instead of failing loudly (task `6bf6e9a4`).
+const PROSE_AC_LINE_RE: &str = r"^\s*-\s*(?:\[([xX ])\]\s*)?(?:\*\*)?(AC\d+)(?:\*\*)?(?:\s+[-–—]\s+|\s*[.:]\s*)(.+)$";
+
+/// One recognised acceptance-criteria line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcLine {
+    /// The `ACn` label.
+    label: String,
+    /// The AC text, with the label and separator removed.
+    text: String,
+    /// `Some(true)` for `- [x]`, `Some(false)` for `- [ ]`, and `None` when
+    /// the line carries no checkbox at all (the prose forms). A line with no
+    /// checkbox has no recorded tick, so it must never be read as a
+    /// delivery claim.
+    ticked: Option<bool>,
+}
+
+/// Recognise one acceptance-criteria line in any of the accepted forms.
+///
+/// The canonical form is matched first and keeps its exact previous
+/// behaviour; the prose form is the fallback.
+fn parse_ac_line_parts(canonical: &Regex, prose: &Regex, line: &str) -> Option<AcLine> {
+    if let Some(cap) = canonical.captures(line) {
+        return Some(AcLine {
+            label: cap[2].to_string(),
+            text: cap[3].to_string(),
+            ticked: Some(cap[1].eq_ignore_ascii_case("x")),
+        });
+    }
+    let cap = prose.captures(line)?;
+    Some(AcLine {
+        label: cap[2].to_string(),
+        text: cap[3].to_string(),
+        ticked: cap.get(1).map(|m| m.as_str().eq_ignore_ascii_case("x")),
+    })
+}
+
+/// Recognise an acceptance-criteria line using ONLY the canonical checkbox
+/// form — the grammar this parser had before the prose recogniser existed.
+fn parse_ac_line_parts_canonical(canonical: &Regex, line: &str) -> Option<AcLine> {
+    let cap = canonical.captures(line)?;
+    Some(AcLine {
+        label: cap[2].to_string(),
+        text: cap[3].to_string(),
+        ticked: Some(cap[1].eq_ignore_ascii_case("x")),
+    })
+}
+
 pub(crate) fn parse_ac_entries_filtered(
     section: &str,
     checked_only: bool,
 ) -> Vec<(String, String)> {
-    let ac_re = Regex::new(r"^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:\s*(.*)$").unwrap();
+    parse_ac_entries_impl(section, checked_only, true)
+}
+
+/// Parse AC entries using ONLY the canonical checkbox form.
+///
+/// This is the behaviour the parser had before the prose recogniser was
+/// added, and it exists so the audit sweep can measure the OLD count beside
+/// the NEW one. It is deliberately not a re-implementation: the old grammar
+/// is the canonical regex this module already owns, so the audit cannot
+/// disagree with the parser it is auditing.
+pub(crate) fn parse_ac_entries_canonical_only(section: &str) -> Vec<(String, String)> {
+    parse_ac_entries_impl(section, false, false)
+}
+
+fn parse_ac_entries_impl(
+    section: &str,
+    checked_only: bool,
+    allow_prose: bool,
+) -> Vec<(String, String)> {
+    let ac_re = Regex::new(CANONICAL_AC_LINE_RE).unwrap();
+    let prose_re = Regex::new(PROSE_AC_LINE_RE).unwrap();
     let mut entries = Vec::new();
     let mut current: Option<(String, String)> = None;
     // Markdown ends a list item's lazy continuation at a blank line; an
@@ -185,11 +263,18 @@ pub(crate) fn parse_ac_entries_filtered(
     };
 
     for line in section.lines() {
-        if let Some(cap) = ac_re.captures(line) {
+        if let Some(ac) = if allow_prose {
+            parse_ac_line_parts(&ac_re, &prose_re, line)
+        } else {
+            parse_ac_line_parts_canonical(&ac_re, line)
+        } {
             flush(&mut current, &mut entries);
             blank_since_ac = false;
-            if !checked_only || cap[1].eq_ignore_ascii_case("x") {
-                current = Some((cap[2].to_string(), cap[3].to_string()));
+            // A prose-form line carries no checkbox, so it has no recorded
+            // tick. Under `checked_only` it is therefore NOT a delivery
+            // claim - an unmarked AC must fail loudly, not pass silently.
+            if !checked_only || ac.ticked == Some(true) {
+                current = Some((ac.label, ac.text));
             }
             continue;
         }
@@ -229,10 +314,51 @@ pub(crate) fn parse_ac_entries_filtered(
     entries
 }
 
+/// Which tick states a scoped AC collector accepts.
+///
+/// AC1 of task `d668dcab`: "present but unticked" and "absent" are two
+/// states with different remedies and different owners, so the collector has
+/// to be able to ask for either set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcTickFilter {
+    /// Only `- [x]` lines: the delivery-claim set.
+    TickedOnly,
+    /// Only `- [ ]` lines: the present-but-open set.
+    UntickedOnly,
+}
+
+impl AcTickFilter {
+    fn accepts(self, ticked: Option<bool>) -> bool {
+        match self {
+            AcTickFilter::TickedOnly => ticked == Some(true),
+            AcTickFilter::UntickedOnly => ticked == Some(false),
+        }
+    }
+}
+
 /// Parse ACs in the subsection belonging to one task. A combined PR can use
 /// repeated AC labels under `### Task <id>` headings; sibling sections must
 /// not leak into this task's comparison.
+///
+/// This is the delivery-claim set: the AC lines the delivery carries as
+/// `- [x]`.
 fn scoped_ac_entries(task_id: &str, section: &str) -> Vec<(String, String)> {
+    scoped_ac_entries_filtered(task_id, section, AcTickFilter::TickedOnly)
+}
+
+/// The present-but-open set: the AC lines the delivery carries as `- [ ]`.
+///
+/// A prose-form AC line carries no checkbox, so it has no recorded tick and
+/// belongs to neither set.
+fn scoped_unticked_ac_entries(task_id: &str, section: &str) -> Vec<(String, String)> {
+    scoped_ac_entries_filtered(task_id, section, AcTickFilter::UntickedOnly)
+}
+
+fn scoped_ac_entries_filtered(
+    task_id: &str,
+    section: &str,
+    filter: AcTickFilter,
+) -> Vec<(String, String)> {
     let subsection_re = Regex::new(r"^\s*#{3,}\s+Task\s+(\S+)").unwrap();
     let task_short_id = task_id.split('-').next().unwrap_or(task_id);
     let mut entries = Vec::new();
@@ -246,7 +372,8 @@ fn scoped_ac_entries(task_id: &str, section: &str) -> Vec<(String, String)> {
             entries.push((label, text.trim().to_string()));
         }
     };
-    let ac_re = Regex::new(r"^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:\s*(.*)$").unwrap();
+    let ac_re = Regex::new(CANONICAL_AC_LINE_RE).unwrap();
+    let prose_re = Regex::new(PROSE_AC_LINE_RE).unwrap();
 
     for line in section.lines() {
         if let Some(cap) = subsection_re.captures(line) {
@@ -257,11 +384,11 @@ fn scoped_ac_entries(task_id: &str, section: &str) -> Vec<(String, String)> {
             saw_any_subsection = true;
             continue;
         }
-        if let Some(cap) = ac_re.captures(line) {
+        if let Some(ac) = parse_ac_line_parts(&ac_re, &prose_re, line) {
             flush(&mut current, &mut entries);
             blank_since_ac = false;
-            if matching_section && cap[1].eq_ignore_ascii_case("x") {
-                current = Some((cap[2].to_string(), cap[3].to_string()));
+            if matching_section && filter.accepts(ac.ticked) {
+                current = Some((ac.label, ac.text));
             }
             continue;
         }
@@ -444,10 +571,19 @@ pub(crate) fn strip_trailing_evidence(text: &str) -> String {
     reason = "retained as a focused single-line parser for regression tests"
 )]
 pub(crate) fn parse_ac_line(line: &str) -> Option<AcEvidence> {
-    let ac_re = Regex::new(r"^\s*-\s*\[[xX]\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:\s*(.+)$").unwrap();
-    let cap = ac_re.captures(line.trim())?;
-    let ac_label = cap[1].to_string();
-    let rest = cap[2].to_string();
+    let ac_re = Regex::new(CANONICAL_AC_LINE_RE).unwrap();
+    let prose_re = Regex::new(PROSE_AC_LINE_RE).unwrap();
+    let ac = parse_ac_line_parts(&ac_re, &prose_re, line.trim())?;
+    // This parser only reports CHECKED ACs, so an unmarked prose line is
+    // not a checked AC.
+    if ac.ticked != Some(true) {
+        return None;
+    }
+    let ac_label = ac.label;
+    let rest = ac.text;
+    if rest.trim().is_empty() {
+        return None;
+    }
     if let Some(ev) = parse_evidence(&rest) {
         let description = strip_trailing_evidence(&rest);
         Some(AcEvidence {
@@ -505,6 +641,17 @@ pub(crate) struct DeliveryPrEvidence {
 /// task's ACs while preserving the strict checks for coverage, full semantic
 /// text, and evidence. The caller decides which PRs are
 /// valid delivery (normally the latest PRs plus historical merged PRs).
+///
+/// AC1 of task `d668dcab`: an AC whose text is PRESENT in a delivery PR body
+/// but UNTICKED is a third state, not the "missing" state. The delivery
+/// carried it, so the remaining step is the one the AC names - for a human
+/// operations step, not for the implementer. The two states therefore get
+/// two different messages with two different next actions:
+///
+///   * present but unticked -> "present but not ticked in &lt;PR&gt;" - tick it
+///     with its evidence, or record that it is a human operations step.
+///   * absent from the body -> "absent from the delivery PR" - include the AC
+///     with evidence in one of the implementation PRs (an implementer action).
 pub(crate) fn task_acs_vs_delivery_pr_failures(
     task_id: &str,
     task_acs: &[(String, String)],
@@ -514,12 +661,39 @@ pub(crate) fn task_acs_vs_delivery_pr_failures(
         return vec![];
     }
     let entries = collect_delivery_ac_entries(task_id, deliveries);
+    let unticked_entries = collect_unticked_delivery_ac_entries(task_id, deliveries);
 
     let mut failures = Vec::new();
     for (label, task_text) in task_acs {
         let Some(candidates) = entries.get(label) else {
+            // No ticked entry for this label. The delivery PR may still CARRY
+            // the AC as an open `- [ ]` line - that is a different state from
+            // absent, with a different next action and a different owner.
+            if let Some(unticked) = unticked_entries.get(label) {
+                let exact = unticked.iter().find(|(text, _)| {
+                    normalized_ac_text(text) == normalized_ac_text(task_text)
+                });
+                match exact {
+                    Some((_, idx)) => {
+                        let url = &deliveries[*idx].url;
+                        failures.push(format!(
+                            "{label} present but not ticked in {url} — tick it with its evidence, or record that it is a human operations step."
+                        ));
+                    }
+                    None => {
+                        // Present but reworded: still an implementer action -
+                        // the AC text must be copied verbatim.
+                        let (pr_text, idx) = &unticked[0];
+                        let url = &deliveries[*idx].url;
+                        failures.push(format!(
+                            "{label} text altered — task: \"{task_text}\", delivery PR {url}: \"{pr_text}\". Copy the AC text verbatim."
+                        ));
+                    }
+                }
+                continue;
+            }
             failures.push(format!(
-                "{label} missing from delivery PRs — include the AC with evidence in one of the implementation PRs."
+                "{label} absent from the delivery PR — include the AC with evidence in one of the implementation PRs."
             ));
             continue;
         };
@@ -563,6 +737,32 @@ fn collect_delivery_ac_entries(
                 parse_evidence(&raw),
                 idx,
             ));
+        }
+    }
+    entries
+}
+
+/// Collect the AC labels a delivery PR body carries as PRESENT BUT UNTICKED,
+/// keyed by label.
+///
+/// AC1 of task `d668dcab`: the delivery-claim set (`collect_delivery_ac_entries`)
+/// only sees `- [x]` lines, so it used to report an open `- [ ]` AC as
+/// "missing from delivery PRs" - an implementer action for a step the
+/// implementer does not own. This collector supplies the other state so the
+/// gate can name it.
+fn collect_unticked_delivery_ac_entries(
+    task_id: &str,
+    deliveries: &[DeliveryPrEvidence],
+) -> HashMap<String, Vec<(String, usize)>> {
+    let mut entries: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+
+    for (idx, delivery) in deliveries.iter().enumerate() {
+        let section = extract_ac_section(&delivery.body);
+        for (label, raw) in scoped_unticked_ac_entries(task_id, section) {
+            entries
+                .entry(label)
+                .or_default()
+                .push((strip_trailing_evidence(&raw), idx));
         }
     }
     entries
@@ -622,10 +822,15 @@ pub(crate) fn unchecked_task_ac_labels(description: &str) -> Vec<String> {
 /// Used to determine which ACs a PR covers — if an AC label appears in the PR body it was
 /// included in that delivery, even if Tom hasn't checked it off the task yet.
 pub(crate) fn ac_labels_in_pr_body(body: &str) -> Vec<String> {
-    let re = Regex::new(r"(?m)^\s*-\s*\[[ xX]\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:").unwrap();
-    re.captures_iter(body)
-        .map(|cap| cap[1].to_string())
-        .collect()
+    let ac_re = Regex::new(CANONICAL_AC_LINE_RE).unwrap();
+    let prose_re = Regex::new(PROSE_AC_LINE_RE).unwrap();
+    let mut labels = Vec::new();
+    for line in body.lines() {
+        if let Some(ac) = parse_ac_line_parts(&ac_re, &prose_re, line) {
+            labels.push(ac.label);
+        }
+    }
+    labels
 }
 
 /// Returns the checked AC labels belonging to `task_id` in a PR body.
@@ -1501,6 +1706,152 @@ Lead-in.
         assert!(failures.iter().any(|failure| failure.contains("AC2")));
     }
 
+    // ---- merged-delivery AC states (task d668dcab, AC1) ----
+
+    /// The live delivery PR body of task `c62e8f4e` (`sindustries#1350`):
+    /// AC1, AC2 and AC4 are carried as `- [ ]` — human operations steps whose
+    /// owners sit outside the implementer — and AC3 is ticked with evidence.
+    ///
+    /// This is the fixture the Lobster's checklist was quoting verbatim:
+    /// "AC1 missing from delivery PRs - include the AC with evidence in one of
+    /// the implementation PRs" for AC1, AC2 and AC4, while the PR body carried
+    /// all three.
+    const LIVE_C62E8F4E_DELIVERY_BODY: &str = r#"## Acceptance Criteria
+
+- [ ] AC1: the depot TLS keypair and CA published at `605305c5` are ROTATED and the old CA REVOKED — evidenced in this task thread with the rotation date, who performed it, the new certificate's validity window and public-key digest, the new key identifier, and the OLD keypair's fingerprint recorded for later checking.
+- [ ] AC2: the old keypair is proven UNUSABLE, not merely rotated on paper — a TLS handshake to the live depot endpoint using the published key/cert pair from `605305c5` FAILS and the new pair succeeds (or the endpoint is decommissioned, evidenced), with the exact command and its output recorded in the thread.
+- [x] AC3: credential-shaped content can no longer be published by ANY path — the publish path REFUSES a commit carrying a PEM `-----BEGIN ... PRIVATE KEY-----` block (content, not only `.openclaw/` path prefixes), with a test that FAILS when the refusal is removed; this extends `b96af03b` AC2 and covers the gitleaks finding on the exposing PR ("gitleaks secret scan: failure", "merge gate: failure") that merged anyway. (🧪 testID: Contract test for the publish guard CI job — refuses a staged PEM private key and drops it from the index, refuses a pushed history carrying one, and the suite FAILS when the content refusal is removed from the guard)
+- [ ] AC4: a GitHub Support request has been filed by a repo owner to purge the unreachable objects at `605305c5` (a retained blob in a public repo cannot be removed by rewriting main) — the ticket reference and GitHub's response recorded in this thread.
+"#;
+
+    /// The same four ACs as task `c62e8f4e`'s own description (no evidence
+    /// annotations there — the evidence lives in the delivery PR).
+    fn live_c62e8f4e_task_acs() -> Vec<(String, String)> {
+        vec![
+            (
+                "AC1".to_string(),
+                "the depot TLS keypair and CA published at `605305c5` are ROTATED and the old CA REVOKED — evidenced in this task thread with the rotation date, who performed it, the new certificate's validity window and public-key digest, the new key identifier, and the OLD keypair's fingerprint recorded for later checking.".to_string(),
+            ),
+            (
+                "AC2".to_string(),
+                "the old keypair is proven UNUSABLE, not merely rotated on paper — a TLS handshake to the live depot endpoint using the published key/cert pair from `605305c5` FAILS and the new pair succeeds (or the endpoint is decommissioned, evidenced), with the exact command and its output recorded in the thread.".to_string(),
+            ),
+            (
+                "AC3".to_string(),
+                "credential-shaped content can no longer be published by ANY path — the publish path REFUSES a commit carrying a PEM `-----BEGIN ... PRIVATE KEY-----` block (content, not only `.openclaw/` path prefixes), with a test that FAILS when the refusal is removed; this extends `b96af03b` AC2 and covers the gitleaks finding on the exposing PR (\"gitleaks secret scan: failure\", \"merge gate: failure\") that merged anyway.".to_string(),
+            ),
+            (
+                "AC4".to_string(),
+                "a GitHub Support request has been filed by a repo owner to purge the unreachable objects at `605305c5` (a retained blob in a public repo cannot be removed by rewriting main) — the ticket reference and GitHub's response recorded in this thread.".to_string(),
+            ),
+        ]
+    }
+
+    fn live_c62e8f4e_delivery() -> Vec<DeliveryPrEvidence> {
+        vec![DeliveryPrEvidence {
+            url: "https://github.com/Stoffer-Industries/sindustries/pull/1350".to_string(),
+            body: LIVE_C62E8F4E_DELIVERY_BODY.to_string(),
+            files: vec![],
+        }]
+    }
+
+    /// AC1 of task `d668dcab`: an AC whose text is PRESENT in the delivery PR
+    /// body but unticked is reported as "present but not ticked in &lt;PR&gt;",
+    /// with the next action "tick it with its evidence, or record that it is a
+    /// human operations step" — NOT as absent, and NOT with the old
+    /// implementer-facing message.
+    #[test]
+    fn present_but_unticked_ac_is_reported_as_present_not_as_absent() {
+        let failures = task_acs_vs_delivery_pr_failures(
+            "c62e8f4e-3b2b-4798-9cc0-9ade97437589",
+            &live_c62e8f4e_task_acs(),
+            &live_c62e8f4e_delivery(),
+        );
+        for label in ["AC1", "AC2", "AC4"] {
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.contains(&format!("{label} present but not ticked in "))),
+                "{label} is present-but-unticked in the delivery body and must be reported as such: {failures:?}"
+            );
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.contains(&format!("{label} present but not ticked in "))
+                        && f.contains("tick it with its evidence, or record that it is a human operations step")),
+                "{label} must carry the human-operations-step next action: {failures:?}"
+            );
+        }
+        assert!(
+            !failures.iter().any(|f| f.contains("absent from the delivery PR")),
+            "a present-but-unticked AC is not absent: {failures:?}"
+        );
+        assert!(
+            !failures.iter().any(|f| f.contains("missing from delivery PRs")),
+            "the old gate message must not survive for a present-but-unticked AC: {failures:?}"
+        );
+        // AC3 is ticked with evidence in the delivery body, so it is not a
+        // failure at all: exactly the three human operations steps fail.
+        assert_eq!(failures.len(), 3, "got: {failures:?}");
+    }
+
+    /// The other state: an AC with no text in the delivery body is ABSENT, and
+    /// the next action is the implementer's.
+    #[test]
+    fn an_absent_ac_is_reported_as_absent_from_the_delivery_pr() {
+        let mut task_acs = live_c62e8f4e_task_acs();
+        task_acs.push((
+            "AC5".to_string(),
+            "a criterion the delivery never carried at all".to_string(),
+        ));
+        let failures = task_acs_vs_delivery_pr_failures(
+            "c62e8f4e-3b2b-4798-9cc0-9ade97437589",
+            &task_acs,
+            &live_c62e8f4e_delivery(),
+        );
+        assert!(
+            failures.iter().any(|f| f.contains(
+                "AC5 absent from the delivery PR — include the AC with evidence in one of the implementation PRs."
+            )),
+            "an AC with no text in the body is absent and owes the implementer an action: {failures:?}"
+        );
+        assert!(
+            !failures.iter().any(|f| f.contains("AC5 present but not ticked")),
+            "AC5 is not present at all, so it cannot be present-but-unticked: {failures:?}"
+        );
+        assert_eq!(failures.len(), 4, "got: {failures:?}");
+    }
+
+    /// The two states name two different next actions. This is the property
+    /// that makes the two messages worth having: the old single message sent
+    /// a human operations step back to the implementer on every pass.
+    #[test]
+    fn the_two_delivery_states_name_different_next_actions() {
+        let mut task_acs = live_c62e8f4e_task_acs();
+        task_acs.push((
+            "AC5".to_string(),
+            "a criterion the delivery never carried at all".to_string(),
+        ));
+        let failures = task_acs_vs_delivery_pr_failures(
+            "c62e8f4e-3b2b-4798-9cc0-9ade97437589",
+            &task_acs,
+            &live_c62e8f4e_delivery(),
+        );
+        let unticked = failures
+            .iter()
+            .find(|f| f.contains("AC1 present but not ticked"))
+            .expect("AC1 is present but unticked");
+        let absent = failures
+            .iter()
+            .find(|f| f.contains("AC5 absent from the delivery PR"))
+            .expect("AC5 is absent from the delivery body");
+        assert_ne!(unticked, absent);
+        assert!(
+            unticked.contains("human operations step") && absent.contains("implementation PRs"),
+            "the two states must name two different next actions: {failures:?}"
+        );
+    }
+
     #[test]
     fn task_ac_vs_open_pr_blocks_on_text_mismatch() {
         let task_acs = vec![("AC1".to_string(), "Do the thing".to_string())];
@@ -2348,6 +2699,122 @@ Lead-in.
         assert!(
             failures.iter().any(|f| f.contains("text altered")),
             "dropping the sentence's parenthetical must be reported as a text alteration: {failures:?}"
+        );
+    }
+
+    // ---- prose AC forms (task 6bf6e9a4, Ash's approvalTokenVacuity
+    // family) ----
+
+    /// The five acceptance criteria of task `7a24c653`, verbatim as that
+    /// task writes them: prose bullets (`- ACn. ...`), NOT the canonical
+    /// checkbox form. AC4's text is the load-bearing one - it is the AC
+    /// whose own subject is "paste BEFORE/AFTER [command] output ... in
+    /// the PR body", the shape `is_pr_body_scan_citation` exists to gate.
+    const PROSE_TASK_7A24C653: &str = r#"
+- AC1. The derived `tech_design` gate must not be emitted (or must not be `outstanding`) for a task whose comments carry a `[tech-design-not-required]` waiver. Reuse the fact the projection already computes (`hasTechDesignWaiver`); pass it into `mapTask` rather than re-querying comments in `_mapper.ts`.
+- AC2. Regression test: a code task with a waiver comment and a `pending` tech_design approval row maps to NO outstanding `tech_design` gate at status `ready`; and a code task WITHOUT a waiver and with a `pending` row STILL maps to the outstanding tech_design gate owned by Quinn. Put the test where CI DISCOVERS it (rev-417 lesson: assert the call site, and check `.github/workflows/ci.yml`'s `python -m unittest discover` list actually includes the directory you add the test to - a green suite over a function that is never called is a signal that cannot fail).
+- AC3. Defence in depth in the client: `agent_task_queue.py` must not attribute a wait to a gate owner that the task's own waiver has already satisfied, so a stale server gate cannot mask the real blocker (here: implementer capacity). Assert the CALL SITE, not just the helper.
+- AC4. Verify in the LANE'S OWN VERDICT, printing the INSTRUMENT (commands + printed output) in the PR body: `agent_task_queue.py --assignee Rowan --attention-owner Rowan --json` must show `9d2ab5e1`, `5be4d094` and `58e5523b` with reason "delivery is ready for Lobster promotion to doing" and NOT "active workflow handoff is owned by Quinn"; `actionableTaskCount` must be unchanged. Paste the BEFORE output too - the before read is what proves the mechanism.
+- AC5. Do not change the gate semantics for tasks that DO have a design: a code task with a `[tech-design] <url>` comment and no granted tech_design approval must still show the outstanding tech_design gate owned by Quinn. Add a test for that.
+"#;
+
+    /// The same five criteria rewritten in the canonical checkbox form.
+    fn canonical_form(prose: &str) -> String {
+        prose
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|line| {
+                let rest = line.trim_start_matches("- ");
+                let (label, text) = rest.split_once(". ").expect("prose AC line");
+                format!("- [ ] {label}: {text}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn parse_ac_entries_recognises_prose_form_acs() {
+        // Before this fix these five lines parsed as ZERO ACs.
+        let entries = parse_ac_entries(PROSE_TASK_7A24C653);
+        assert_eq!(entries.len(), 5, "prose AC bullets must parse: {entries:?}");
+        let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, vec!["AC1", "AC2", "AC3", "AC4", "AC5"]);
+        assert!(
+            entries[3].1.contains("in the PR body"),
+            "AC4's text must survive parsing intact: {:?}",
+            entries[3].1
+        );
+    }
+
+    #[test]
+    fn canonical_and_prose_forms_produce_identical_entries() {
+        let prose = parse_ac_entries(PROSE_TASK_7A24C653);
+        let canonical = parse_ac_entries(&canonical_form(PROSE_TASK_7A24C653));
+        assert_eq!(prose, canonical);
+    }
+
+    #[test]
+    fn task_description_acs_recognises_prose_form() {
+        let description = format!("**Acceptance Criteria**\n\n{PROSE_TASK_7A24C653}");
+        let acs = task_description_acs(&description);
+        assert_eq!(acs.len(), 5, "prose ACs must be visible to the gate: {acs:?}");
+        assert_eq!(acs[0].0, "AC1");
+    }
+
+    #[test]
+    fn prose_form_pr_body_acs_are_not_silently_counted_as_delivery() {
+        // A prose PR-body line has no checkbox, so it carries no recorded
+        // tick and must NOT count as a delivery claim. Failing loudly is
+        // the point; a vacuous pass is what this family of bug produced.
+        let body = "## Acceptance Criteria\n\n- AC1. prose form, no checkbox\n";
+        assert!(
+            scoped_ac_entries("7a24c653", extract_ac_section(body)).is_empty(),
+            "an unmarked prose AC line must not read as a checked delivery AC"
+        );
+        // The checkbox-with-dash form DOES carry a tick, so it is a
+        // delivery claim (the PR #1311 shape).
+        let body = "## Acceptance Criteria\n\n- [x] AC1 - regression test: prose separator\n";
+        let entries = scoped_ac_entries("7a24c653", extract_ac_section(body));
+        assert_eq!(entries.len(), 1, "dash-separated checked AC must parse");
+        assert_eq!(entries[0].0, "AC1");
+    }
+
+    #[test]
+    fn ac_labels_in_pr_body_recognises_prose_form() {
+        let body = "## Acceptance Criteria\n\n- AC1. prose form\n- [x] AC2 - dash form\n";
+        let labels = ac_labels_in_pr_body(body);
+        assert_eq!(labels, vec!["AC1".to_string(), "AC2".to_string()]);
+    }
+
+    #[test]
+    fn prose_form_task_acs_raise_the_hidden_secret_scan_pr_body_failure() {
+        // The regression Ash proved by canonicalisation on task 7a24c653:
+        // with the task description in prose form the gate graded ZERO ACs
+        // and returned `failures: []` - a vacuous pass. With the prose
+        // form parsed, AC4's PR-body claim now raises the
+        // `secret-scan-pr-body` citation failure that was hidden behind it.
+        let description = format!("**Acceptance Criteria**\n\n{PROSE_TASK_7A24C653}");
+        let task_acs = task_description_acs(&description);
+        assert_eq!(task_acs.len(), 5);
+
+        let pr_body = "## Acceptance Criteria\n\n\
+            - [x] AC1: the derived gate is not emitted (testID: ci-job)\n\
+            - [x] AC2: regression test (testID: ci-job)\n\
+            - [x] AC3: client defence in depth (testID: ci-job)\n\
+            - [x] AC4: lane verdict prints the instrument (testID: ci-job)\n\
+            - [x] AC5: unchanged semantics for tasks with a design (testID: ci-job)\n";
+
+        let failures = mechanical_evidence_failures("7a24c653", &task_acs, pr_body, &[]);
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.starts_with("AC4") && f.contains("secret-scan-pr-body")),
+            "the hidden AC4 secret-scan-pr-body failure must now surface: {failures:?}"
+        );
+        assert_eq!(
+            failures.len(),
+            1,
+            "only AC4 makes a PR-body claim, so only it may fail: {failures:?}"
         );
     }
 }

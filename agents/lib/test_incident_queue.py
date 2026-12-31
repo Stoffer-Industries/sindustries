@@ -191,6 +191,84 @@ class RenderTextTests(unittest.TestCase):
         self.assertIn("escalatedAt=never", text)
 
 
+class StaleBucketTests(unittest.TestCase):
+    """A needs-Tom finding must not become invisible by ageing.
+
+    Regression intent: the queue used to drop every entry older than the 72 h
+    freshness window and publish nothing about it, so Tom's incident queue
+    reported a smaller, cleaner world while live needs-Tom findings aged out
+    of it. The stale set is now published and rendered.
+    """
+
+    NOW = datetime(2026, 12, 21, 4, 50, tzinfo=timezone.utc)
+
+    def _stale(self, **overrides) -> dict:
+        # Shaped like the CRITICAL that aged out of the queue in production.
+        base = {
+            "key": "production-platform-deploy-frozen-secret-argv-2026-12-05",
+            "owner": "lox",
+            "status": "escalated",
+            "severity": "critical",
+            "needsTom": True,
+            "firstSeen": "2026-12-05T11:00:50Z",
+            "lastCheckedAt": "2026-12-05T11:00:50Z",
+            "title": "Production platform deploy frozen",
+            "lastAction": "Fly release creation blocked.",
+        }
+        base.update(overrides)
+        return base
+
+    def _fresh(self, **overrides) -> dict:
+        record = _incident("fresh", **overrides)
+        record["lastCheckedAt"] = self.NOW.isoformat()
+        return record
+
+    def test_queue_publishes_the_stale_count_and_the_owner_split(self):
+        queue = iq.build_queue([
+            self._stale(),
+            self._stale(key="another-stale", owner="quinn"),
+            self._fresh(),
+        ], now=self.NOW)
+        self.assertEqual(queue["counts"]["stale"], 2)
+        self.assertEqual(queue["counts"]["staleByOwner"], {"lox": 1, "quinn": 1})
+        self.assertEqual(
+            sum(queue["counts"]["staleByOwner"].values()), queue["counts"]["stale"]
+        )
+
+    def test_stale_entries_do_not_inflate_the_fresh_counts(self):
+        queue = iq.build_queue([self._stale(), self._fresh()], now=self.NOW)
+        self.assertEqual(queue["counts"]["reportable"], 1)
+        self.assertEqual(queue["counts"]["actionable"], 0)
+
+    def test_stale_needs_tom_survives_the_ageing_window(self):
+        queue = iq.build_queue([self._stale()], now=self.NOW)
+        self.assertEqual(queue["counts"]["needsTomStale"], 1)
+        self.assertEqual(len(queue["staleNeedsTom"]), 1)
+        entry = queue["staleNeedsTom"][0]
+        self.assertEqual(
+            entry["identity"], "production-platform-deploy-frozen-secret-argv-2026-12-05"
+        )
+        self.assertEqual(entry["severity"], "critical")
+        rendered = iq.render_text(queue)
+        self.assertIn("production-platform-deploy-frozen-secret-argv-2026-12-05", rendered)
+        self.assertIn("critical", rendered)
+
+    def test_reportable_zero_still_renders_the_stale_block(self):
+        # The combination that killed the old queue: nothing fresh, one
+        # critical finding that needs Tom, aged out of the reportable set.
+        queue = iq.build_queue([self._stale()], now=self.NOW)
+        self.assertEqual(queue["counts"]["reportable"], 0)
+        rendered = iq.render_text(queue)
+        self.assertNotEqual(rendered, "No active incident findings.")
+        self.assertIn("production-platform-deploy-frozen-secret-argv-2026-12-05", rendered)
+
+    def test_render_text_prints_the_stale_count(self):
+        queue = iq.build_queue([self._stale(), self._fresh()], now=self.NOW)
+        rendered = iq.render_text(queue)
+        self.assertIn("1 stale", rendered)
+        self.assertIn("1 need Tom", rendered)
+
+
 class ReadFailureTests(unittest.TestCase):
     """A queue built from an unreadable registry is not a verified snapshot.
 
@@ -734,6 +812,64 @@ class WorkspaceFileTests(unittest.TestCase):
             self.assertEqual(queue["actionable"][0]["identity"], "lox-critical")
             self.assertEqual(queue["actionable"][0]["escalatedAt"], "2026-10-19T11:19:10+00:00")
 
+
+class DecidedStateQueueTests(unittest.TestCase):
+    """A decided entry is counted nowhere in the published queue.
+
+    Task 79b67168 / AC3. The queue selects through `reportable_incidents()`
+    -> `active_incidents()`, so a decided entry must be excluded before the
+    actionable/monitored split and the published counts must stay internally
+    consistent.
+    """
+
+    def test_decided_record_is_counted_nowhere(self):
+        records = [
+            _incident("decided-entry", status="decided", severity="critical", needsTom=True),
+        ]
+        queue = iq.build_queue(records, now=NOW)
+        counts = queue["counts"]
+        self.assertEqual(counts["reportable"], 0)
+        self.assertEqual(counts["actionable"], 0)
+        self.assertEqual(counts["monitored"], 0)
+        self.assertEqual(queue["actionable"], [])
+        self.assertEqual(queue["monitored"], [])
+
+    def test_counts_stay_consistent(self):
+        records = [
+            _incident("decided-entry", status="decided"),
+            _incident("watch-entry", status="watching"),
+            _incident("tom-entry", status="escalated", severity="critical", needsTom=True),
+        ]
+        queue = iq.build_queue(records, now=NOW)
+        counts = queue["counts"]
+        self.assertEqual(counts["reportable"], 2)
+        self.assertEqual(counts["actionable"] + counts["monitored"], counts["reportable"])
+
+    def test_queue_cli_renders_a_decided_registry_as_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            state_dir = workspace / "brain" / "state"
+            state_dir.mkdir(parents=True)
+            (state_dir / "quinn-ops-state.json").write_text(json.dumps({"incidents": {
+                "decided-entry": {
+                    "owner": "quinn",
+                    "status": "decided",
+                    "severity": "critical",
+                    "needsTom": True,
+                    "lastCheckedAt": NOW.isoformat(),
+                },
+            }}))
+            (state_dir / "lox-incident-state.json").write_text(json.dumps({"incidents": {}}))
+            code = iq.main(["--workspace", str(workspace)])
+            queue = iq.build_queue(
+                [{"owner": "quinn", "status": "decided", "severity": "critical",
+                  "needsTom": True, "lastCheckedAt": NOW.isoformat()}],
+                now=NOW,
+            )
+        self.assertEqual(code, 0)
+        # A registry whose only entry is decided is a clean zero: the queue
+        # renders the no-findings line and the CLI exits 0, not 3.
+        self.assertEqual(iq.render_text(queue), "No active incident findings.")
 
 if __name__ == "__main__":
     unittest.main()

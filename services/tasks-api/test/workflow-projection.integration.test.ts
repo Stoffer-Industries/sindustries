@@ -28,6 +28,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/lib/prisma.ts';
 import {
+  attachTechDesignWaiverFacts,
   loadWorkflowFacts,
   loadWorkflowProjection,
   tasksSchemaName,
@@ -107,14 +108,19 @@ afterAll(async () => {
 
 describe('workflow projection raw SQL in a production-shaped session', () => {
   it('resolves the comment relation when the session search_path excludes the schema', async () => {
-    const facts = await prisma.$transaction(async (tx) => {
+    const { facts, taskWithWaiver } = await prisma.$transaction(async (tx) => {
       // Production's session path. The DSN's ?schema= does NOT set this.
       await tx.$executeRawUnsafe(`SET LOCAL search_path TO "$user", public`);
-      return loadWorkflowFacts(taskId, tx as unknown as WorkflowFactsClient);
+      const client = tx as unknown as WorkflowFactsClient;
+      const [facts, [taskWithWaiver]] = await Promise.all([
+        loadWorkflowFacts(taskId, client),
+        attachTechDesignWaiverFacts([{ id: taskId }], client)
+      ]);
+      return { facts, taskWithWaiver };
     });
 
     expect(facts.hasTechDesign).toBe(true);
-    expect(facts.hasTechDesignWaiver).toBe(false);
+    expect(taskWithWaiver.hasTechDesignWaiver).toBe(false);
     expect(facts.deliveryBody).toContain('[implementer-prs]');
     expect(facts.progressBody).toContain('[feature-task-progress-checklist]');
   });

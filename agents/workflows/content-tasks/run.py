@@ -51,7 +51,7 @@ LOBSTER_SUBPROCESS_TIMEOUT_SECONDS: float = 45.0
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from common import dump_json, github_cli_env, list_tasks, log_debug  # noqa: E402
+from common import dump_json, github_cli_env, list_tasks_degraded, log_debug  # noqa: E402
 
 
 def _stream_reader(pipe, prefix: str, sink: list[str]) -> None:
@@ -108,7 +108,7 @@ def discover_tasks(limit: int) -> list[dict]:
     tasks: list[dict] = []
     seen: set[str] = set()
     for state in ["open", "ready", "doing", "acceptance"]:
-        for task in list_tasks(limit=limit, status=state):
+        for task in list_tasks_degraded(limit=limit, status=state):
             if task.get("taskType") != "content":
                 continue
             task_id = str(task.get("id") or "")

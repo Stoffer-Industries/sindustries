@@ -24,6 +24,12 @@ export type AkahuAccount = {
   name?: string;
   status?: string;
   type?: string;
+  /**
+   * The provider account id this account replaced. Akahu issues a NEW id for
+   * the same physical account when a user reconnects one that had gone
+   * INACTIVE, and points at the previous id here. Task 226ebe9e (AC1).
+   */
+  _migrated?: string;
   balance?: {
     current?: number;
     available?: number;

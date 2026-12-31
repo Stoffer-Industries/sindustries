@@ -124,6 +124,10 @@ tasks_api_client.py create \
 - Tech designs for code tasks do not require Tom product sign-off by default; they require review/sign-off only when they introduce security risk, data-loss/migration risk, user-visible behavior changes, new external credentials, or architecture decisions that need Tom/Quinn judgement
 - Do not add prefix emoji manually; the Tasks UI renders type icons in the browser
 - Pure chores (typos, renames, dep bumps) are fine with a single AC; bugs, security hardening, migrations, and refactors need ACs that describe the fix and verification
+- **Post the tech-design marker at creation time.** A `code` task filed without a marker comment is **dead on arrival**: the code-task workflow lobster refuses to orchestrate it, so its `[lobster-state]` carries the fingerprint *"Missing task comment `[tech-design] <url>` or `[tech-design-not-required] <reason>`."* with `lastOrchestratedAt: null` and `prUrls: []`, and the task never starts. There is no "pick up the task" moment at which to post the marker later - the lobster never hands the task over - so the marker has to be posted by the FILING path, at creation time, and must never be left to the implementer:
+  - with a design: `[tech-design] <GitHub blob URL of the design doc>`
+  - without one: `[tech-design-not-required] <reason>` - the reason is required and must not be empty (the lobster rejects an empty reason)
+- **File through the script, which proves the marker landed.** `python3 agents/skills/ops/tasks-create/scripts/create_code_task.py --title "<title>" --description "<description>" --priority <priority> --assignee <assignee> --tech-design-not-required "<reason>"` (or `--tech-design-url <url>`) creates the task, posts the marker as its first comment, and reads the task back; it exits non-zero if the marker is not on the task, so a dropped comment fails at filing time instead of six lobster passes later. It resolves the AGENT-SCOPED credential (`<AGENT>_TASKS_API_APPROVAL_TOKEN`) and never falls back to the generic `TASKS_API_APPROVAL_TOKEN` - pass `--agent <name>` when the runtime does not set an agent id - and it reads the marker comment's author back and fails when the comment was attributed to another agent.
 
 ### Content task
 
@@ -186,3 +190,4 @@ tasks_api_client.py create \
 | Leaving `--type` unset because you're unsure | Ask Tom — don't ship a typeless task |
 | Content task headings like `## Tom` / `## Quinn` | Use exact names `## Quinn can execute` and `## Needs Tom approval` — mirrors review file sections |
 | Content task has no checkbox lines under a heading | Each Tom/Quinn heading must have `- [ ] ...` lines beneath it or the lobster rejects it |
+| Filing a `code` task without a marker comment | Post `[tech-design] <url>` or `[tech-design-not-required] <reason>` at creation time (use `scripts/create_code_task.py`) - a markerless `code` task is never orchestrated, so it is dead on arrival |

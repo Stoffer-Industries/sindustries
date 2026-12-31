@@ -17,30 +17,24 @@ import { tokens } from '@sindustries/design-tokens/tokens';
 
 import { apiFetch } from '../api/http';
 import type { RootStackParamList } from '../navigation/types';
+import {
+  reauthAccountsFromSyncResult,
+  reauthBannerLine,
+  RECONNECT_BANNER_TITLE,
+  syncOutcomeLabel,
+  type AkahuAccountNeedingReauth,
+  type AkahuSyncResult
+} from '../state/akahuReconnect';
 import { useSession, type Session } from '../state/SessionContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
 
 /**
- * The sync route's completeness contract.
- *
- * `complete: false` means the window was only partially traversed, so some
- * history may be missing and the app must not claim a complete sync.
+ * The reconnect-prompt decision logic lives in `../state/akahuReconnect` so
+ * that it can be driven deterministically by a unit test. Task `c92b31a0` AC2
+ * needs a UI evidence path that does not depend on a device: the live Akahu
+ * account is ACTIVE, so the prompt cannot be produced on the real account.
  */
-type AkahuSyncResult = {
-  ok?: boolean;
-  complete?: boolean;
-  checkpointAdvanced?: boolean;
-  pagesFetched?: number;
-  transactionsFetched?: number;
-};
-
-function syncOutcomeLabel(result: AkahuSyncResult | undefined, complete: string): string {
-  if (result && result.complete === false) {
-    return 'Sync incomplete — some history may be missing';
-  }
-  return complete;
-}
 
 type BalanceAccount = {
   id: string;
@@ -114,6 +108,7 @@ export function DashboardScreen({ navigation }: Props) {
   const [balancePoints, setBalancePoints] = useState<{ value: number }[]>(demoBalancePoints);
   const [syncVersion, setSyncVersion] = useState(0);
   const [akahuStatus, setAkahuStatus] = useState<string>('');
+  const [reauthAccounts, setReauthAccounts] = useState<AkahuAccountNeedingReauth[]>([]);
   const [period, setPeriod] = useState('1M');
 
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
@@ -215,6 +210,7 @@ export function DashboardScreen({ navigation }: Props) {
 
         if (alive) {
           setAkahuStatus(syncOutcomeLabel(syncResult, 'Akahu linked and synced'));
+          setReauthAccounts(reauthAccountsFromSyncResult(syncResult));
           setSyncVersion((value) => value + 1);
         }
       } catch (e: any) {
@@ -327,6 +323,30 @@ export function DashboardScreen({ navigation }: Props) {
     dialog.confirm();
   }
 
+  function handleRemoveAccount() {
+    if (!session || !selectedCardId) return;
+    const dialog = NativeConfirmDialogAdapter({
+      title: 'Remove account',
+      message:
+        'This permanently removes this account and its transaction history from the app. It does not close the account at the bank.',
+      confirmLabel: 'Remove',
+      onConfirm: async () => {
+        try {
+          await apiFetch(`/cards/${encodeURIComponent(selectedCardId)}`, {
+            method: 'DELETE',
+            session
+          });
+          setAlertConfigs((prev) => ({ ...prev, [selectedCardId]: null }));
+          setSelectedCardId(null);
+          setSyncVersion((value) => value + 1);
+        } catch (e: any) {
+          Alert.alert('Could not remove account', e?.message ?? 'Unknown error');
+        }
+      }
+    });
+    dialog.confirm();
+  }
+
   const accounts = session && balanceAccounts.length > 0 ? balanceAccounts : demoAccounts;
   const totalBalanceCents = accounts.reduce((sum, account) => {
     const value = account.currentBalanceCents ?? account.availableBalanceCents;
@@ -415,6 +435,9 @@ export function DashboardScreen({ navigation }: Props) {
                           <Text style={styles.deleteLinkText}>Remove balance alert</Text>
                         </Pressable>
                       ) : null}
+                      <Pressable onPress={handleRemoveAccount} style={styles.deleteLink}>
+                        <Text style={styles.deleteLinkText}>Remove account</Text>
+                      </Pressable>
                     </>
                   )}
                 </View>
@@ -440,6 +463,20 @@ export function DashboardScreen({ navigation }: Props) {
           </View>
         ) : (
           <View style={styles.actions}>
+            {reauthAccounts.length > 0 ? (
+              <View style={styles.reauthBanner}>
+                <Text style={styles.reauthTitle}>{RECONNECT_BANNER_TITLE}</Text>
+                {reauthAccounts.map((account) => (
+                  <Text key={account.id} style={styles.reauthText}>
+                    {reauthBannerLine(account)}
+                  </Text>
+                ))}
+                <ActionButton
+                  label="Reconnect Akahu"
+                  onPress={() => linkAkahu(session.user.id, session, setAkahuStatus, setReauthAccounts)}
+                />
+              </View>
+            ) : null}
             <ActionButton label="Link Akahu" onPress={() => linkAkahu(session.user.id, session, setAkahuStatus)} />
             <ActionButton
               label="Sync now"
@@ -454,6 +491,7 @@ export function DashboardScreen({ navigation }: Props) {
                     session
                   });
                   setAkahuStatus(syncOutcomeLabel(syncResult, 'Sync complete'));
+                  setReauthAccounts(reauthAccountsFromSyncResult(syncResult));
                   setSyncVersion((value) => value + 1);
                 } catch (e: any) {
                   setAkahuStatus('');
@@ -493,13 +531,35 @@ function ActionButton({
   );
 }
 
-async function linkAkahu(userId: string, session: Session, setAkahuStatus: (status: string) => void) {
+async function linkAkahu(
+  userId: string,
+  session: Session,
+  setAkahuStatus: (status: string) => void,
+  setReauthAccounts?: (accounts: AkahuAccountNeedingReauth[]) => void
+) {
   try {
     setAkahuStatus('Opening Akahu...');
-    const res = await apiFetch<{ authorizeUrl: string }>(
+    const res = await apiFetch<{ authorizeUrl?: string; mode?: 'oauth' | 'personal' }>(
       `/akahu/authorize-url?userId=${encodeURIComponent(userId)}`,
       { session }
     );
+    if (res.mode === 'personal') {
+      setAkahuStatus('Syncing personal Akahu...');
+      const now = Date.now();
+      const syncResult = await apiFetch<AkahuSyncResult>('/akahu/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          startMs: now - 90 * 24 * 60 * 60 * 1000,
+          endMs: now,
+          force: true
+        }),
+        session
+      });
+      setAkahuStatus(syncOutcomeLabel(syncResult, 'Personal Akahu synced'));
+      setReauthAccounts?.(reauthAccountsFromSyncResult(syncResult));
+      return;
+    }
+    if (!res.authorizeUrl) throw new Error('Akahu authorization is not configured');
     await Linking.openURL(res.authorizeUrl);
   } catch (e: any) {
     setAkahuStatus('');
@@ -576,6 +636,19 @@ const styles = StyleSheet.create({
     fontWeight: '800'
   },
   secondaryText: {
+    color: b.text.primary
+  },
+  reauthBanner: {
+    borderRadius: budget.radius.button,
+    backgroundColor: b.surface.strong,
+    padding: 12,
+    gap: 6
+  },
+  reauthTitle: {
+    color: b.text.primary,
+    fontWeight: '800'
+  },
+  reauthText: {
     color: b.text.primary
   },
   pressed: {

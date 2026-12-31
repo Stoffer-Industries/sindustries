@@ -7,10 +7,10 @@ from pathlib import Path
 from common import BOOKMARKS_ROOT, SPECS_ROOT, STATE_PATH, WORKSPACE, bookmark_record, dump_json, find_bookmark_files, load_state, log_transition, now_iso, save_state, summary_doc_path, transition_log_path
 
 try:
-    from tasks_api_client import get_base_url, list_tasks
+    from tasks_api_client import get_base_url, list_tasks_degraded
 except Exception:  # noqa: BLE001
     get_base_url = None
-    list_tasks = None
+    list_tasks_degraded = None
 
 try:
     from lobster_create_tasks_from_proposals import proposal_marker
@@ -67,11 +67,11 @@ def _proposal_markers(item: dict) -> set[str]:
 
 
 def _reconcile_stale_pending_with_existing_tasks(items: dict) -> int:
-    if not get_base_url or not list_tasks:
+    if not get_base_url or not list_tasks_degraded:
         return 0
     try:
         base_url = get_base_url()
-        tasks = list_tasks(limit=500, base_url=base_url)
+        tasks = list_tasks_degraded(limit=500, base_url=base_url)
     except BaseException:  # noqa: BLE001
         return 0
 

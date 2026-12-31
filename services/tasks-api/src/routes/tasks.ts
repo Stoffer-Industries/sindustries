@@ -3,6 +3,7 @@ import type { Prisma, TaskPriority } from '../../generated/prisma/index.js';
 import { prisma } from '../lib/prisma.ts';
 import { recordTaskChange } from '../lib/changeCursor.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
+import { findAcFormatViolation } from '../lib/taskAcFormat.ts';
 
 import {
   dependencyInclude,
@@ -14,6 +15,7 @@ import {
   validTaskTypes
 } from './tasks/_constants.ts';
 import {
+  acceptanceCriteriaText,
   normalizeAttentionOwners,
   normalizeDependsOnIds,
   normalizeString,
@@ -31,9 +33,9 @@ import {
   cursorWhere
 } from './tasks/_ordering.ts';
 import { formatTaskTitle, mapTask, mapTaskComment } from './tasks/_mapper.ts';
-import { deliveryEvidenceCommentWhere } from './tasks/_deliveryEvidence.ts';
-import { loadWorkflowProjection } from './tasks/_workflowProjection.ts';
+import { attachWorkflowGateFacts, loadWorkflowProjection } from './tasks/_workflowProjection.ts';
 import {
+  buildDetailEtag,
   buildListEtag,
   buildProjectionEtag,
   ifNoneMatchMatches,
@@ -43,6 +45,7 @@ import {
 } from './tasks/_etag.ts';
 import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
+import { PR_STATES, applyWorkstreamFields } from './tasks/_workstreams.ts';
 import { statusTransitionError } from './tasks/_statusTransitions.ts';
 import {
   buildWorkflowGateOwnerWhere,
@@ -409,34 +412,23 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         }
       : where;
 
-    // The list projection has to derive the same `qa_agent` gate state as the
-    // detail projection, so it loads the comments the delivery-evidence rule
-    // reads — and only those (AC4). The full comment history of every listed
-    // task is never loaded.
+    // The relation include intentionally contains no comments. Postgres derives
+    // the delivery-evidence verdict separately and returns one boolean per task.
     const taskListInclude: Prisma.TaskInclude = {
       tags: {
         include: {
           tag: true
         }
       },
-      comments: {
-        where: deliveryEvidenceCommentWhere(),
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-      },
       approvals: true,
       attentionOwners: { orderBy: { position: 'asc' } },
       ...dependencyInclude
     };
 
-    // The list response contract keeps `comments` empty for every task. The
-    // route loads marker comments only so the delivery-evidence rule reads
-    // the same evidence the detail route reads; those comments must not leak
-    // into the list payload.
+    // The list response contract keeps `comments` empty for every task.
     const mapListTask = (task) => {
       const mapped = mapTask(task, mapTaskOptionsFor(task));
-      // Restore the list contract — do not drop. The list payload carries
-      // `comments: []` for every task; without this the marker comments the
-      // delivery-evidence rule loads would leak into list responses.
+      // Restore the legacy full-list contract — do not drop.
       return { ...mapped, comments: [] };
     };
 
@@ -501,7 +493,8 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         ? tasks.slice(0, limit)
         : sortTaskRows(tasks, sortValue);
       hasNextPage = hasMore;
-      pagePayloads = pageTasks.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
+      const pageTasksWithVerdicts = await attachWorkflowGateFacts(pageTasks);
+      pagePayloads = pageTasksWithVerdicts.map((task) => mapTaskSummary(task, mapTaskOptionsFor(task)));
       // The cursor is the last EMITTED row (R4), so the `limit + 1` existence
       // row is re-read by the next page instead of being dropped between two
       // pages.
@@ -554,7 +547,8 @@ tasksRouter.get('/tasks', async (req, res, next) => {
         // duplicates, rows never re-read as silent loss). The in-memory sort
         // survives only for a read that returns the COMPLETE set in one page
         // (R2), applied once, at the end.
-        const candidates = rows
+        const rowsWithVerdicts = await attachWorkflowGateFacts(rows);
+        const candidates = rowsWithVerdicts
           .map((row) => ({
             row,
             payload: mapListTask(row),
@@ -637,6 +631,51 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
     const id = parseTaskId(req.params.id);
     if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
 
+    // The durable per-task revision (AC3). Reading this one small row is
+    // what makes an unchanged task cheap: a matching `If-None-Match` is
+    // answered `304` BEFORE the full detail query runs, so the comment
+    // thread is never loaded and never shipped.
+    //
+    // The revision is the SAME per-task row the compact projection route
+    // reads, and the triggers that advance it cover every write that can
+    // change this payload: the task row, its tags, its comments, its
+    // approvals, its attention owners and its dependencies. The detail
+    // payload is a superset of the projection payload, so one revision
+    // serves both routes.
+    const revisionRow = await prisma.taskProjectionRevision.findUnique({
+      where: { taskId: id }
+    });
+    if (!revisionRow) {
+      // A missing revision row means either the task does not exist, or the
+      // migration has not been applied. The first is a 404 — the route has
+      // always answered that for an unknown id. The second is a deploy
+      // defect, not a cache miss: answering without a validator would let a
+      // client hold a stale read forever.
+      const exists = await prisma.task.findUnique({
+        where: { id },
+        select: { id: true }
+      });
+      if (!exists) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+      console.error('[tasks] TaskProjectionRevision row is missing — run the projection revision migration');
+      return sendError(res, 500, 'INTERNAL_SERVER_ERROR', 'Internal server error');
+    }
+    const approvalPolicyHash = loadRequiredApprovalsConfig().hash;
+    const detailEtag = buildDetailEtag(
+      revisionRow.revision,
+      approvalPolicyHash,
+      projectionScopeKey(req.user)
+    );
+    res.set('ETag', detailEtag);
+    // Task data is per-user: a shared cache must never reuse it, and the
+    // representation depends on the authorization scope.
+    res.set('Cache-Control', 'private, no-cache');
+    // `res.vary` APPENDS to an existing Vary header; `res.set('Vary', ...)`
+    // would drop one the stack already set (e.g. `Accept-Encoding`).
+    res.vary('Authorization');
+    if (ifNoneMatchMatches(req.get('if-none-match'), detailEtag)) {
+      return res.status(304).end();
+    }
+
     const task = await prisma.task.findFirst({
       where: { id, archivedAt: null },
       include: {
@@ -658,7 +697,8 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
       return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
     }
 
-    return res.status(200).json({ data: mapTask(task, mapTaskOptionsFor(task)) });
+    const [taskWithVerdict] = await attachWorkflowGateFacts([task]);
+    return res.status(200).json({ data: mapTask(taskWithVerdict, mapTaskOptionsFor(taskWithVerdict)) });
   } catch (error) {
     return next(error);
   }
@@ -760,6 +800,17 @@ tasksRouter.post('/tasks', async (req, res, next) => {
     if (req.body?.tags && !tags) return badRequest(res, 'INVALID_TAGS', 'tags must be an array of strings');
     if (assignee && !validAssignees.has(assignee)) {
       return badRequest(res, 'INVALID_ASSIGNEE', 'Assignee must be one of: Tom, Quinn, Rowan, Lox, Ivy');
+    }
+
+    // Creation-time acceptance-criteria format gate (task 6bf6e9a4). The
+    // AC-coverage gate grades a task against the criteria it can PARSE, so a
+    // description whose criteria are in another shape is graded against ZERO
+    // criteria and passes vacuously. Reject rather than normalise: the
+    // caller's specChecksum is computed over the description text, so a
+    // server-side rewrite would silently invalidate it.
+    const acFormatViolation = findAcFormatViolation(description);
+    if (acFormatViolation) {
+      return badRequest(res, acFormatViolation.code, acFormatViolation.message);
     }
 
     const tagRecords = await connectTags(tags);
@@ -910,6 +961,15 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     // `TaskApproval` rows; the lobster revokes those rows on drift and Tom re-issues
     // approval via the structured endpoint. See task `e2aba106`.
     const nextDescription = description === undefined ? undefined : description || null;
+    // Same acceptance-criteria format gate as POST /tasks (task 6bf6e9a4):
+    // a task must not be able to be re-described into a shape the AC-coverage
+    // gate cannot grade.
+    if (description !== undefined) {
+      const acFormatViolation = findAcFormatViolation(description);
+      if (acFormatViolation) {
+        return badRequest(res, acFormatViolation.code, acFormatViolation.message);
+      }
+    }
     if (req.body?.resyncSpecChecksum !== undefined && req.body.resyncSpecChecksum !== true) {
       return badRequest(res, 'INVALID_SPEC_CHECKSUM_RESYNC', 'resyncSpecChecksum must be true when supplied');
     }
@@ -1223,6 +1283,141 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     });
 
     return res.status(200).json({ data: mapTask(task, mapTaskOptionsFor(task)) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// PATCH /tasks/:id/workstreams - narrow Workstream `Branch:`/`PR:` write.
+//
+// Task `0626a7b6` AC1/AC2: the Workstream `Branch:`/`PR:` lines must be
+// refreshed in the SAME action that opens, flips or merges a PR, so the
+// record can never read `(pending)` while a real PR exists.
+//
+// The general `PATCH /tasks/:id` takes the WHOLE description, so a caller
+// has to reproduce the acceptance-criteria text verbatim; a botched write
+// trips spec drift and revokes approvals, which is exactly why the update
+// was skipped under time pressure in the first place. This endpoint cannot
+// do that: it rewrites ONLY the `Branch:`/`PR:` lines of one workstream
+// bullet, refuses to write when the AC text would change, and never touches
+// `specChecksum` - so the stored checksum stays LOCKED and no approval can
+// be revoked by a workstream refresh.
+//
+// The write is deliberately narrow so an automated caller (the PR-event
+// webhook, the pr-open/pr-process tooling) can make it without ever holding
+// the description.
+tasksRouter.patch('/tasks/:id/workstreams', async (req, res, next) => {
+  try {
+    const id = parseTaskId(req.params.id);
+    if (!id) return badRequest(res, 'INVALID_TASK_ID', 'Task id must be a 36-char UUID');
+
+    const branchRaw = req.body?.branch;
+    const prRaw = req.body?.pr;
+    const prStateRaw = req.body?.prState;
+    const ownerRaw = req.body?.owner;
+    for (const [name, value] of [
+      ['branch', branchRaw],
+      ['pr', prRaw],
+      ['prState', prStateRaw],
+      ['owner', ownerRaw]
+    ] as const) {
+      if (value !== undefined && typeof value !== 'string') {
+        return badRequest(res, 'INVALID_WORKSTREAM_FIELD', `${name} must be a string`);
+      }
+    }
+
+    const branch = branchRaw === undefined ? undefined : normalizeString(branchRaw);
+    const pr = prRaw === undefined ? undefined : normalizeString(prRaw);
+    const prState = prStateRaw === undefined ? undefined : normalizeString(prStateRaw);
+    const owner = ownerRaw === undefined ? undefined : normalizeString(ownerRaw);
+
+    if (branch === undefined && pr === undefined) {
+      return badRequest(res, 'WORKSTREAM_FIELDS_REQUIRED', 'branch and/or pr are required');
+    }
+    if (branch !== undefined && !branch) {
+      return badRequest(res, 'BRANCH_EMPTY', 'branch cannot be empty');
+    }
+    if (pr !== undefined && !pr) {
+      return badRequest(res, 'PR_EMPTY', 'pr cannot be empty');
+    }
+    if (prState !== undefined && (!prState || !PR_STATES.includes(prState as never))) {
+      return badRequest(res, 'INVALID_PR_STATE', `prState must be one of: ${PR_STATES.join(', ')}`);
+    }
+
+    const existing = await prisma.task.findFirst({
+      where: { id, archivedAt: null },
+      include: {
+        tags: { include: { tag: true } },
+        approvals: true,
+        attentionOwners: { orderBy: { position: 'asc' } },
+        ...dependencyInclude
+      }
+    });
+    if (!existing) return notFound(res, 'TASK_NOT_FOUND', 'Task not found');
+
+    const current = existing.description ?? '';
+    const applied = applyWorkstreamFields(current, {
+      branch: branch ?? null,
+      pr: pr ?? null,
+      prState: prState ?? null,
+      owner: owner ?? null
+    });
+    if (applied.ok === false) {
+      if (applied.reason === 'ambiguous') {
+        return sendError(
+          res,
+          409,
+          'WORKSTREAM_OWNER_AMBIGUOUS',
+          'The task has more than one workstream bullet; name the owner explicitly'
+        );
+      }
+      if (applied.reason === 'not_found') {
+        return notFound(res, 'WORKSTREAM_OWNER_NOT_FOUND', 'No workstream bullet matches the requested owner');
+      }
+      return badRequest(res, 'WORKSTREAMS_SECTION_MISSING', 'The task description has no **Workstreams** section');
+    }
+
+    // The endpoint rewrites two lines and nothing else, so the AC text is
+    // byte-identical by construction. Assert it anyway: a workstream refresh
+    // must never be able to trip spec drift or revoke an approval.
+    if (
+      JSON.stringify(acceptanceCriteriaText(applied.description))
+      !== JSON.stringify(acceptanceCriteriaText(current))
+    ) {
+      return sendError(res, 409, 'AC_TEXT_CHANGED', 'Refusing to write: the acceptance criteria text would change');
+    }
+
+    if (!applied.changed) {
+      return res.status(200).json({ data: mapTask(existing, mapTaskOptionsFor(existing)), changed: false });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.task.update({
+        where: { id },
+        data: { description: applied.description }
+      });
+
+      // Durable change cursor (task a3eaf271) - written INSIDE the task's own
+      // transaction, so the cursor row and the task commit or roll back
+      // together.
+      await recordTaskChange(tx, {
+        taskId: id,
+        kind: 'updated',
+        actor: req.user.actor
+      });
+
+      return tx.task.findFirst({
+        where: { id },
+        include: {
+          tags: { include: { tag: true } },
+          approvals: true,
+          attentionOwners: { orderBy: { position: 'asc' } },
+          ...dependencyInclude
+        }
+      });
+    });
+
+    return res.status(200).json({ data: mapTask(updated, mapTaskOptionsFor(updated)), changed: true });
   } catch (error) {
     return next(error);
   }

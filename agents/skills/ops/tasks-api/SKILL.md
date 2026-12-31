@@ -403,3 +403,112 @@ Rules:
 - Each change item becomes one `- [ ]` checkbox line
 - Omit empty sections
 - Always include `--tags "weekly-review,content-ops"`
+
+
+## Task classifications
+
+`agent_task_queue.py` classifies every task in the assignee's active queue into
+exactly one of five classifications:
+
+| Classification | Meaning |
+|---|---|
+| `ACTIONABLE` | Rowan can advance it now; the reason names the next action. |
+| `WAITING_EXTERNAL` | Waiting on someone else (a review, an approval, another lane). |
+| `DEPENDENCY_BLOCKED` | One or more task dependencies are incomplete. |
+| `BLOCKED` | The task's blocked flag is set. |
+| `UNCLASSIFIED` | The task type has **no action rule** in the queue — it is visibly unowned. |
+
+`UNCLASSIFIED` is never actionable: it can never become a `topCandidate`. It sorts
+last, so the relative order of the other four classifications is unchanged. The
+queue JSON carries `classificationCounts`, `unclassifiedCount` and an `unclassified`
+list (`id`, `title`, `status`, `taskType`, `reason`) so an unowned task type is
+visible rather than indistinguishable from a genuine external wait.
+
+`content` tasks are **not** `UNCLASSIFIED`: they are owned by the content-task
+lobster, a different lane, and keep `WAITING_EXTERNAL` with a reason naming that
+lane.
+
+### The research action rule
+
+A `research` task has no delivery PR, no tech-design gate and no QA gate
+(`research: []` in `docs/systems/tasks.md`), so it is closed by a deliverable and a
+verdict rather than by an implementation PR. The queue classifies it with an
+explicit rule that names the closing action:
+
+- **No verdict yet** → `ACTIONABLE`, reason: *"research task has no
+  [research-verdict] comment: produce the deliverable named in the task description
+  (research convention: brain/research/<slug>.md), post a [research-verdict] comment
+  naming the deliverable and the ACs answered, then set status to done (observed
+  path: open -> done in one PATCH, no ladder)"*.
+- **Verdict posted** → `ACTIONABLE`, reason: *"research verdict is posted; close the
+  task by setting status to done (observed path: open -> done in one PATCH, no
+  ladder)"*.
+- **Verdict not visible from this path** → `ACTIONABLE`, reason: *"research task: if a
+  [research-verdict] comment is posted, close it by setting status to done; otherwise
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*.
+
+  The compact projection ships no `hasResearchVerdict` fact yet (follow-up task
+  `b1316ee5-3645-4171-a10d-a4592402ec00`), so on that path the queue cannot tell
+  whether a verdict is posted. It says so rather than asserting that the verdict is
+  missing. The detail route reads the comment thread and stays precise.
+
+The closing path is **observed, not asserted**: on 2026-12-22 a live research task
+moved `open` → `done` in one PATCH, with no ladder (observation task
+`0978d20d-d471-4c5b-9344-951f572b3c1b`).
+
+**What an agent must produce to close a research task**
+
+1. The deliverable named in the task description (research convention:
+   `brain/research/<slug>.md`).
+2. A task comment whose first line is `[research-verdict] <one-line verdict>` that
+   names the deliverable and the ACs it answered.
+3. The status moved to `done`.
+
+
+## Workflow-projection hydration: default ON, explicit opt-out
+
+`agent_task_queue.py` hydrates every task through the compact
+`GET /tasks/:id/workflow-projection` route **by default**. The raw detail
+route (`GET /tasks/:id`) loads and returns the full comment thread and is now
+the exception that needs an explicit opt-out:
+
+```bash
+TASKS_QUEUE_PROJECTION=0   # force the raw detail route for one lane (rollback)
+TASKS_QUEUE_PROJECTION=1   # still accepted; means the same as unset
+```
+
+**A default-off rollout flag is a trap.** The projection shipped behind an
+opt-in flag (task `f597a4a3`, rollout step 3) and no real fleet lane ever set
+it -- only a disabled measurement cron did. For 14 days every heartbeat still
+paid the full comment-thread cost on production (70,352 detail calls /
+2,160,711 rows, ~2.2GB) while the cheap path sat there looking "available".
+Shipping a cost-saving path behind a default-off flag does not reduce traffic
+when real callers never set the flag. A rollout flag that gates a cost-saving
+path defaults to the cheap path, and the rollback is the opt-out.
+
+Projection hydration stays fail-closed: a projection read failure omits that
+task and increments `taskProjectionOmissionCount`; it never falls back to the
+raw detail route, because that fallback would hide an outage and restore the
+egress spike.
+
+### `get_task()` caller audit (task `0e7a467f` AC2)
+
+Every Python `get_task()` caller found by repository search, and its
+disposition. Projection payload fields are defined by
+`services/tasks-api/src/routes/tasks/_workflowProjection.ts` (title, description,
+status, assignee, and the derived workflow facts; the projection filters to
+tasks that are not archived and does not carry `completedAt`).
+
+| Caller | Disposition |
+| --- | --- |
+| `agents/skills/ops/tasks-api/scripts/agent_task_queue.py` | Compact projection by default; raw detail only when the lane sets `TASKS_QUEUE_PROJECTION=0`. |
+| `agents/skills/ops/tasks-api/scripts/pending_tech_design_approvals.py` | Already projection-first; the legacy detail fallback runs only when an older server omits `techDesignRef`. |
+| `agents/workflows/bookmarks/scripts/list_spec_requests.py` | Keep the raw detail route: the liveness test reads `completedAt`, which the compact projection does not carry (it filters to `archivedAt IS NULL` and returns title/description/status/assignee). Migrating it would turn a completed task into an apparently active one. |
+| `agents/workflows/content-tasks/scripts/check_off_quinn_acs.py` | Migrated to the compact projection: it reads `description` only, so `fetch_task_description()` calls `get_workflow_projection()` and never touches the detail route on the happy path. The raw detail route remains a fallback for a task the projection cannot serve (e.g. an archived task, which the projection filters out). |
+| `agents/workflows/content-tasks/scripts/common.py` (`get_task`) and `scripts/load_task.py` | Keep the raw detail route: `parse_lobster_state()` reads comment bodies and the content workflow writes and re-reads those comments. |
+| `agents/skills/ops/tasks-api/tasks_api_client.py` (`cmd_get`, `--summary` output, `remove_attention_owner`) | Keep the raw detail route: the CLI contract is the full task resource, the summary renders `_blocking_comment()` prose, and the attention-owner write re-reads the authoritative resource before patching it. |
+| `scripts/record_capacity_gate_fixture.py` | Fixture/forensic script: keeps the full resource so it can compare the complete payload. |
+| Rust callers under `agents/workflows/feature-task/**` | Out of scope: they use their own API client and the full `Task` resource contract, not this Python helper. |

@@ -1,5 +1,4 @@
 import type { Prisma } from '../../../generated/prisma/index.js';
-import { deliveryEvidenceCommentWhere } from './_deliveryEvidence.ts';
 import { formatTaskTitle, mapTask, type MapTaskOptions } from './_mapper.ts';
 
 /**
@@ -65,13 +64,6 @@ export const TASK_SUMMARY_SELECT = {
   // Only fields required to derive the current workflow gate.
   approvals: {
     select: { type: true, state: true, revokedAt: true }
-  },
-  // Marker-bearing comments feed qa_agent gate visibility. They are read but
-  // never mapped into the list response.
-  comments: {
-    where: deliveryEvidenceCommentWhere(),
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: { body: true }
   },
   // Dependency titles and histories stay detail-only; cards need only status.
   dependencies: {

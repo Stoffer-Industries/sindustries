@@ -570,6 +570,96 @@ class NeedsTomTests(unittest.TestCase):
         self.assertEqual([entry["_slug"] for entry in out], ["fresh"])
 
 
+class StalePartitionTests(unittest.TestCase):
+    """The 72 h window must not drop an entry in silence.
+
+    The window itself is sound policy — a stale observation is not current
+    work. The drop used to be *silent*: nothing downstream could see the
+    dropped set, so a needs-Tom finding could age out of the queue with
+    nothing published about it. The stale set is retained and marked instead.
+    """
+
+    NOW = datetime(2026, 10, 21, 4, 50, tzinfo=timezone.utc)
+
+    def _record(self, slug: str, **overrides) -> dict:
+        base = {
+            "_slug": slug,
+            "owner": "quinn",
+            "status": "watching",
+            "severity": "medium",
+            "needsTom": False,
+            "lastCheckedAt": self.NOW.isoformat(),
+        }
+        base.update(overrides)
+        return base
+
+    def test_partition_splits_fresh_from_stale(self):
+        partition = ist.partition_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in partition["fresh"]], ["fresh"])
+        self.assertEqual([e["_slug"] for e in partition["stale"]], ["stale"])
+
+    def test_buckets_are_disjoint_and_exhaustive(self):
+        partition = ist.partition_incidents([
+            self._record("fresh"),
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("resolved-stale", status="resolved", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("archived", status="archived"),
+            self._record("task", scope="task"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in partition["fresh"]], ["fresh"])
+        self.assertEqual([e["_slug"] for e in partition["stale"]], ["stale"])
+        # A resolved entry is not resurrected by ageing, and a task-scoped
+        # record never enters the operator queue.
+        self.assertEqual(len(partition["fresh"]) + len(partition["stale"]), 2)
+
+    def test_stale_marker_and_stale_since(self):
+        partition = ist.partition_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        stale_out = partition["stale"][0]
+        fresh_out = partition["fresh"][0]
+        self.assertIs(stale_out["stale"], True)
+        # staleSince is the instant the record crossed the window, not the
+        # observation time and not "now" — it is stable across renders.
+        self.assertEqual(stale_out["staleSince"], "2026-10-20T04:49:00+00:00")
+        self.assertIs(fresh_out["stale"], False)
+        self.assertIsNone(fresh_out["staleSince"])
+
+    def test_reportable_incidents_still_excludes_stale(self):
+        # The change is additive, not a behaviour flip: every existing
+        # caller's numbers must not move.
+        out = ist.reportable_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in out], ["fresh"])
+
+    def test_stale_incidents_returns_the_dropped_set(self):
+        out = ist.stale_incidents([
+            self._record("stale", lastCheckedAt="2026-10-17T04:49:00Z"),
+            self._record("fresh"),
+        ], now=self.NOW)
+        self.assertEqual([e["_slug"] for e in out], ["stale"])
+        self.assertIs(out[0]["stale"], True)
+
+    def test_needs_tom_can_surface_an_aged_finding(self):
+        records = [self._record("aged", needsTom=True, severity="critical",
+                                 lastCheckedAt="2026-10-17T04:49:00Z")]
+        self.assertEqual(len(ist.needs_tom(records, now=self.NOW)), 0)
+        self.assertEqual(len(ist.needs_tom(records, now=self.NOW, include_stale=True)), 1)
+
+    def test_missing_timestamp_is_fresh(self):
+        record = self._record("legacy")
+        record.pop("lastCheckedAt")
+        partition = ist.partition_incidents([record], now=self.NOW)
+        self.assertEqual(len(partition["fresh"]), 1)
+        self.assertEqual(len(partition["stale"]), 0)
+
+
 class ValidateWithSchemaTests(unittest.TestCase):
     def test_validate_unified_state_passes(self):
         # May skip if jsonschema not installed.
@@ -635,6 +725,131 @@ class RoundTripTests(unittest.TestCase):
                 b_clean = {k: v for k, v in b.items() if k != "_slug"}
                 self.assertEqual(a_clean, b_clean)
 
+
+class DecidedTerminalStateTests(unittest.TestCase):
+    """A `decided` entry is terminal and must never be re-armed.
+
+    Task 79b67168. The load-bearing assertion is
+    `test_decided_survives_normalisation`: extending only the JSON Schema
+    enum would leave `_coerce_status()` rewriting a written `decided` back
+    to `watching`, which is exactly the re-measure-forever behaviour this
+    state exists to remove.
+    """
+
+    def _entry(self, **overrides) -> dict:
+        entry = {
+            "owner": "quinn",
+            "status": "decided",
+            "severity": "medium",
+            "needsTom": False,
+            "firstSeen": "2026-12-01T00:00:00+00:00",
+            "lastCheckedAt": "2026-12-22T00:00:00+00:00",
+        }
+        entry.update(overrides)
+        return entry
+
+    def test_schema_enum_contains_decided(self):
+        schema = json.loads(ist.SCHEMA_PATH_DEFAULT.read_text())
+        status = schema["$defs"]["incident"]["properties"]["status"]
+        self.assertIn("decided", status["enum"])
+        self.assertIn("decided", status["description"])
+
+    def test_decided_is_a_valid_schema_status(self):
+        try:
+            import jsonschema  # noqa: F401
+        except ImportError:
+            self.skipTest("jsonschema not installed")
+        ist.validate_with_schema({"incidents": {"decided-entry": self._entry()}})
+
+    def test_decided_survives_normalisation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            (tmpdir / "brain" / "state").mkdir(parents=True)
+            path = tmpdir / "brain" / "state" / "quinn-ops-state.json"
+            path.write_text(json.dumps({"incidents": {"decided-entry": self._entry()}}))
+            parsed = ist.parse_file(path)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["status"], "decided")
+
+    def test_decided_is_not_active(self):
+        entries = [
+            {"status": "decided"},
+            {"status": "resolved"},
+            {"status": "false_positive"},
+            {"status": "archived"},
+            {"status": "watching"},
+            {"status": "escalated"},
+        ]
+        self.assertEqual(
+            [e["status"] for e in ist.active_incidents(entries)],
+            ["watching", "escalated"],
+        )
+
+    def test_decided_is_not_reportable(self):
+        entry = self._entry(
+            severity="critical",
+            needsTom=True,
+            lastCheckedAt=datetime.now(timezone.utc).isoformat(),
+        )
+        self.assertEqual(ist.reportable_incidents([entry]), [])
+        self.assertEqual(ist.needs_tom([entry]), [])
+
+    def test_decided_entries_are_never_re_armed(self):
+        self.assertIn("decided", ist.INACTIVE_STATUSES)
+        mixed = [
+            {"status": "decided"},
+            {"status": "watching"},
+            {"status": "resolved"},
+        ]
+        self.assertEqual(
+            [e["status"] for e in ist.active_incidents(mixed)],
+            ["watching"],
+        )
+
+    def test_archiver_leaves_a_decided_record_alone(self):
+        """The archiver must not rewrite a decided record to archived.
+
+        The archiver retires task-derived and stale records by rewriting them
+        to `status: "archived"`. A decided record is already inactive, so it
+        must be skipped: rewriting it would destroy the operator's decision
+        and make it indistinguishable from an ordinary archive.
+        """
+        import importlib.util
+
+        archiver_path = _REPO_ROOT / "scripts" / "ops" / "archive_incident_state.py"
+        spec = importlib.util.spec_from_file_location("archive_incident_state", archiver_path)
+        archiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(archiver)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            state_dir = workspace / "brain" / "state"
+            state_dir.mkdir(parents=True)
+            state_file = state_dir / "quinn-ops-state.json"
+            state_file.write_text(json.dumps({"incidents": {
+                "task-lobsters-decided-entry": {
+                    "owner": "quinn",
+                    "status": "decided",
+                    "severity": "medium",
+                    "lastCheckedAt": "2020-01-01T00:00:00+00:00",
+                },
+            }}))
+            argv = sys.argv
+            sys.argv = ["archive_incident_state.py", "--workspace", str(workspace), "--apply"]
+            try:
+                archiver.main()
+            finally:
+                sys.argv = argv
+            written = json.loads(state_file.read_text())
+        entry = written["incidents"]["task-lobsters-decided-entry"]
+        self.assertEqual(entry["status"], "decided")
+        self.assertNotIn("archivedAt", entry)
+
+    def test_agent_incidents_doc_documents_the_decided_state(self):
+        doc = (_REPO_ROOT / "docs" / "systems" / "agent-incidents.md").read_text()
+        self.assertIn('"decided"', doc)
+        self.assertIn("Marking an incident decided", doc)
+        self.assertIn("never re-arms", doc)
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ services/budget-api/.env.dev.local
 services/budget-api/.env.prodlike.local
 services/budget-api/src/generated
 services/budget-api/generated
-apps/tasks/test-results/.last-run.json
+apps/tasks/test-results/
 .db-backups/
 .vercel
 /agents/workflows/bookmark/state/
@@ -78,3 +78,11 @@ agents/evals/results/
 # committed. The human-facing half of the record is
 # docs/infra/production-cloud-cutover-<YYYY-MM-DD>.md.
 artifacts/
+
+# OpenClaw local runtime scratch (TLS keys, build caches, compile cache).
+# Never committed: it holds locally-generated private key material.
+.openclaw/
+
+# Daily agent memory (YYYY-MM-DD.md journals) is workspace-local scratch and
+# must never be published into this PUBLIC repo (task b96af03b AC1).
+memory/

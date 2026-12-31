@@ -26,8 +26,12 @@ const prismaMock = {
   taskListRevision: {
     findUnique: vi.fn()
   },
+  taskProjectionRevision: {
+    findUnique: vi.fn()
+  },
   taskChangeEvent: { create: vi.fn(async () => ({ seq: 1n })) },
-  $transaction: vi.fn()
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn()
 };
 
 vi.mock('../src/lib/prisma.ts', () => ({
@@ -77,7 +81,15 @@ const SUMMARY_KEY_SET = new Set(TASK_SUMMARY_KEYS);
 describe('GET /api/v1/tasks — bounded summary contract', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
 
@@ -124,7 +136,6 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
         'archivedAt',
         'assignee',
         'blocked',
-        'comments',
         'completedAt',
         'createdAt',
         'dependencies',
@@ -160,7 +171,15 @@ describe('GET /api/v1/tasks — bounded summary contract', () => {
 describe('GET /api/v1/tasks — conditional reads', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.$queryRaw.mockImplementation(async (query) =>
+      query.values.filter((value) => typeof value === 'string')
+        .map((taskId) => ({ taskId, blocksQa: false }))
+    );
     prismaMock.taskListRevision.findUnique.mockResolvedValue({ key: 'summary', revision: 42n });
+    // The durable PER-TASK revision row (task ea61dc67, AC3). The detail
+    // route reads it before the full detail query, so a task that exists has
+    // a revision row.
+    prismaMock.taskProjectionRevision.findUnique.mockResolvedValue({ taskId: 'x', revision: 1n });
     prismaMock.task.findMany.mockResolvedValue([task()]);
   });
 

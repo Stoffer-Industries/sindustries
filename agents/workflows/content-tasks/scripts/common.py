@@ -38,7 +38,7 @@ TASKS_CLIENT_DIR = _SINDUSTRIES_ROOT / "agents" / "skills" / "ops" / "tasks-api"
 if str(TASKS_CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(TASKS_CLIENT_DIR))
 
-from tasks_api_client import api_request, get_base_url, get_task, list_tasks  # noqa: E402
+from tasks_api_client import api_request, get_base_url, get_task, list_tasks_degraded  # noqa: E402
 
 DEFAULT_GH_CONFIG_DIR = "~/.config/gh-ivy"
 

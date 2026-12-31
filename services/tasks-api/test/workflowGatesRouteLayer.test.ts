@@ -664,6 +664,41 @@ describe('mapTask — status-scoped workflow gates', () => {
     expect(mapTask(baseTaskFixture({ status: 'done' }), options).workflowGates).toEqual([]);
   });
 
+  it('omits the tech_design gate when an explicit waiver satisfies that stage', () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: true }).workflowGates).toEqual([]);
+  });
+
+  it('keeps the tech_design gate outstanding without a waiver', () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: false }).workflowGates).toEqual([{
+      roleId: 'tech_design_gate', owner: 'Quinn', gate: 'tech_design', reason: null, state: 'outstanding'
+    }]);
+  });
+
+  it("keeps a posted-but-unapproved design behind Quinn's gate", () => {
+    expect(mapTask(baseTaskFixture({
+      status: 'ready',
+      comments: [{ body: '[tech-design] https://example.test/design' }],
+      approvals: [{
+        id: 'design', type: 'tech_design', owner: 'Quinn', state: 'pending',
+        approvedAt: null, revokedAt: null, createdAt: new Date(), updatedAt: new Date()
+      }]
+    }), { ...options, hasTechDesignWaiver: false }).workflowGates).toEqual([{
+      roleId: 'tech_design_gate', owner: 'Quinn', gate: 'tech_design', reason: null, state: 'outstanding'
+    }]);
+  });
+
   it('omits the current stage gate when its structured approval is active', () => {
     expect(mapTask(baseTaskFixture({
       status: 'doing',
@@ -677,11 +712,7 @@ describe('mapTask — status-scoped workflow gates', () => {
   it('keeps Ash dormant while the latest Lobster state reports delivery evidence failures', () => {
     const task = baseTaskFixture({
       status: 'doing',
-      comments: [
-        { body: '[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/745' },
-        { body: '[feature-task-progress-checklist]\nDelivery evidence is incomplete.' },
-        { body: '[lobster-state]\n```json\n{"failureFingerprint":"delivery evidence missing"}\n```' }
-      ]
+      deliveryEvidenceBlocksQa: true
     });
     expect(mapTask(task, options).workflowGates).toEqual([]);
   });

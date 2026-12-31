@@ -256,5 +256,181 @@ class UnverifiedRegistryContractTest(unittest.TestCase):
             )
 
 
+class ExampleFormLabelContractTest(unittest.TestCase):
+    """A file must not tell the reader to avoid the very form it shows.
+
+    On 2026-12-26 Quinn blocked sindustries PR #1322 (CHANGES_REQUESTED at
+    07:20:19Z, naming `agents/definitions/ivy/TOOLS.md:63` and `:59`). A
+    mechanical sweep had rewritten the four `gh` example commands under
+    `agents/definitions/` from the bare-prefix form to the explicit
+    `env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/..."` form. The
+    PROSE that NAMED those examples was not command text, so the sweep's
+    regex did not touch it: the section header still read "Examples (legacy
+    prefix pattern ...)" and the introducing sentence still said "do not
+    rely on the legacy prefix pattern below". The file therefore told Ivy to
+    avoid the exact form it had just taught -- an INVERSION, not stale prose.
+
+    Nothing in that pass could see it: the sweep's own grep counted COMMANDS,
+    the nine contract tests in this file assert on COMMAND strings, and the
+    identity read-back (`gh api user --jq .login`) proved the COMMANDS
+    resolved to the right account. All three were green on a defective head.
+    The defect lived in the layer none of them read.
+
+    `scripts/ops/sync-agent-definitions.sh` copies these files into each
+    agent's LIVE workspace, so this directory is the copy source: a
+    regression here lands in every agent's workspace again.
+
+    Two mechanical checks, one per half of the defect:
+
+    1. A heading that introduces a fenced block must not carry a
+       superseded-form marker. Such a heading LABELS the examples it
+       introduces, so calling the examples you are about to show "legacy"
+       is the inversion itself.
+    2. Prose that names a superseded form AND points at the file's own
+       content ("below", "above", "the following") is asserting that the
+       content it points at IS that superseded form. If the file shows no
+       such form, the sentence points at something that is not there.
+
+    "Never use the legacy full-stack PATCH" is NOT a violation: it names a
+    form the file deliberately does not show, and it points at no example of
+    its own. A "do not use" sentence is the guidance working, and a blanket
+    ban on the marker would forbid exactly the wording that closes the hole
+    -- the same distinction `_python_blocks` already draws for the
+    documented code.
+    """
+
+    SUPERSEDED_MARKERS = (
+        "legacy",
+        "deprecated",
+        "obsolete",
+        "outdated",
+        "superseded",
+    )
+
+    DEICTIC_POINTERS = (
+        "below",
+        "above",
+        "the following",
+        "the next example",
+        "the next block",
+        "preceding",
+    )
+
+    # How close a pointer has to be to the marker to count as "the same
+    # claim". A marker and a pointer in the same sentence are one claim; a
+    # pointer three paragraphs later is not.
+    WINDOW = 120
+
+    @staticmethod
+    def _segments(text: str) -> list[tuple[int, str, bool]]:
+        """Return `(line number, line, is_code)` for every line of a document.
+
+        Fenced blocks are the file's EXAMPLES; everything outside them is the
+        PROSE that names them. Keeping the split is the point of the test:
+        the defect lives in the prose, and a check that only ever read the
+        code blocks could not have seen it.
+        """
+        segments: list[tuple[int, str, bool]] = []
+        in_code = False
+        for number, line in enumerate(text.splitlines(), start=1):
+            if line.lstrip().startswith("```"):
+                segments.append((number, line, True))
+                in_code = not in_code
+                continue
+            segments.append((number, line, in_code))
+        return segments
+
+    @staticmethod
+    def _prose_paragraphs(segments: list[tuple[int, str, bool]]) -> list[list[tuple[int, str]]]:
+        """Group the prose lines into blank-line-separated paragraphs.
+
+        A definition wraps its prose across lines, so a claim can straddle a
+        line break. Paragraphs are the unit the reader actually reads.
+        """
+        paragraphs: list[list[tuple[int, str]]] = []
+        current: list[tuple[int, str]] = []
+        for number, line, is_code in segments:
+            if is_code:
+                continue
+            if not line.strip():
+                if current:
+                    paragraphs.append(current)
+                    current = []
+                continue
+            current.append((number, line))
+        if current:
+            paragraphs.append(current)
+        return paragraphs
+
+    def test_headings_that_introduce_examples_do_not_label_them_superseded(self):
+        offenders = []
+        for path in sorted(DEFINITIONS.rglob("*.md")):
+            segments = self._segments(path.read_text())
+            for index, (number, line, is_code) in enumerate(segments):
+                if is_code or not line.lstrip().startswith("#"):
+                    continue
+                heading = line.lstrip().lstrip("#").strip()
+                if not heading:
+                    continue
+                # Does this heading introduce a fenced block? Only then is it
+                # labelling the examples that follow it.
+                introduces_block = False
+                for _, following, following_is_code in segments[index + 1:]:
+                    if not following.strip():
+                        continue
+                    introduces_block = following_is_code
+                    break
+                if not introduces_block:
+                    continue
+                lowered = heading.lower()
+                for marker in self.SUPERSEDED_MARKERS:
+                    if marker in lowered:
+                        offenders.append(
+                            f"{path.relative_to(DEFINITIONS)}:{number}: "
+                            f"heading introduces examples but labels them {marker!r}: {heading}"
+                        )
+                        break
+        self.assertEqual(
+            [],
+            offenders,
+            "a heading that introduces a fenced block must not label those "
+            "examples as a superseded form -- that is the inversion Quinn "
+            "blocked on PR #1322:\n" + "\n".join(offenders),
+        )
+
+    def test_prose_does_not_point_at_its_own_examples_as_a_superseded_form(self):
+        offenders = []
+        for path in sorted(DEFINITIONS.rglob("*.md")):
+            segments = self._segments(path.read_text())
+            for paragraph in self._prose_paragraphs(segments):
+                text = " ".join(line for _, line in paragraph)
+                lowered = text.lower()
+                for marker in self.SUPERSEDED_MARKERS:
+                    start = 0
+                    while True:
+                        found = lowered.find(marker, start)
+                        if found == -1:
+                            break
+                        start = found + len(marker)
+                        window = lowered[
+                            max(0, found - self.WINDOW): found + len(marker) + self.WINDOW
+                        ]
+                        for pointer in self.DEICTIC_POINTERS:
+                            if pointer in window:
+                                offenders.append(
+                                    f"{path.relative_to(DEFINITIONS)}:{paragraph[0][0]}: "
+                                    f"{marker!r} and {pointer!r} in the same claim: "
+                                    f"{text.strip()[:200]}"
+                                )
+                                break
+        self.assertEqual(
+            [],
+            offenders,
+            "prose that names a superseded form and points at the file's own "
+            "content is asserting that the content it points at IS that "
+            "superseded form:\n" + "\n".join(offenders),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

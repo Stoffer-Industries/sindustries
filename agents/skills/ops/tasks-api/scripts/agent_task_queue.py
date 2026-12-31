@@ -69,6 +69,17 @@ DELIVERY_TAGS = ("[implementer-prs]", "[rowan-prs]")
 TECH_DESIGN_TAG = "[tech-design]"
 TECH_DESIGN_WAIVER_TAG = "[tech-design-not-required]"
 PROGRESS_TAGS = ("[feature-task-progress-checklist]", "[code-task-progress-checklist]")
+# A research task has no delivery PR, no tech-design gate and no QA gate
+# (`research: []` in docs/systems/tasks.md). It closes with a
+# [research-verdict] comment naming the deliverable and the ACs it answered.
+# The convention exists in live data and was documented nowhere until task
+# 89e43146 formalised it here.
+RESEARCH_TYPE = "research"
+RESEARCH_VERDICT_TAG = "[research-verdict]"
+# Content tasks are owned by the content-task lobster — a different lane.
+# They are NOT unowned, so they keep WAITING_EXTERNAL with a reason that
+# names their owning lane (Quinn's Q1 answer on task 89e43146).
+CONTENT_TYPE = "content"
 # The scanned repository set is DATA, not a module constant. PR numbers are
 # repo-scoped, so `workspace#83` and `sindustries#83` are different PRs; a
 # single hardcoded repo made `Stoffer-Industries/workspace` structurally
@@ -282,7 +293,10 @@ def _comment_facts(task: dict[str, Any]) -> dict[str, Any]:
     A detail-hydrated task carries the thread; a projection-hydrated task
     carries the SAME facts as fields. Both shapes must produce the same
     verdict, so every reader goes through this function and no reader reads
-    prose itself.
+    prose itself. The one deliberate exception is `hasResearchVerdict`: a
+    path that cannot see the comment thread reports `None` ("cannot see")
+    rather than False ("not posted"), because the reason string must not
+    assert an absence the path never checked (PR #1299 review).
 
     The projection's structured facts (task feb028e2, slices 3a and 3b) are
     ADDITIVE: a server that predates them ships neither `techDesignRef` nor
@@ -294,7 +308,9 @@ def _comment_facts(task: dict[str, Any]) -> dict[str, Any]:
         return _facts_from_texts(_comment_texts(task))
     if _projection_carries_facts(task):
         return _facts_from_projection(task)
-    return _facts_from_texts(_legacy_projection_texts(task))
+    return _facts_from_texts(
+        _legacy_projection_texts(task), research_verdict_visible=False
+    )
 
 
 def _projection_carries_facts(projection: dict[str, Any]) -> bool:
@@ -322,18 +338,42 @@ def _facts_from_projection(projection: dict[str, Any]) -> dict[str, Any]:
         "hasTechDesign": bool(projection.get("hasTechDesign")),
         "hasTechDesignWaiver": bool(projection.get("hasTechDesignWaiver")),
         "hasDeliveryMarker": bool(projection.get("hasDeliveryMarker")),
+        # The server does not ship this fact yet (follow-up task
+        # b1316ee5-3645-4171-a10d-a4592402ec00), so the compact-projection
+        # path CANNOT see whether a verdict was posted. `None` means "not
+        # visible from here", which is NOT the same as "not posted": the
+        # reason must never assert a false absence (PR #1299 review).
+        "hasResearchVerdict": (
+            bool(projection.get("hasResearchVerdict"))
+            if "hasResearchVerdict" in projection
+            else None
+        ),
         "deliveryUrls": [str(url) for url in urls] if isinstance(urls, list) else [],
         "reportsMissingDelivery": bool(progress.get("reportsMissingDelivery")),
     }
 
 
-def _facts_from_texts(texts: list[str]) -> dict[str, Any]:
-    """The facts a thread of comment texts yields."""
+def _facts_from_texts(
+    texts: list[str], research_verdict_visible: bool = True
+) -> dict[str, Any]:
+    """The facts a thread of comment texts yields.
+
+    `research_verdict_visible` is False when the texts are a RECONSTRUCTION
+    from a projection that never carried the comment thread (the legacy
+    projection path). There, the absence of a `[research-verdict]` marker in
+    the texts says nothing about the thread, so the fact is `None`
+    ("cannot see"), not False.
+    """
     progress = _latest_progress_comment(texts)
     return {
         "hasTechDesign": _has_prefix(texts, (TECH_DESIGN_TAG,)),
         "hasTechDesignWaiver": _has_prefix(texts, (TECH_DESIGN_WAIVER_TAG,)),
         "hasDeliveryMarker": _has_prefix(texts, DELIVERY_TAGS),
+        "hasResearchVerdict": (
+            _has_prefix(texts, (RESEARCH_VERDICT_TAG,))
+            if research_verdict_visible
+            else None
+        ),
         "deliveryUrls": _delivery_urls(texts),
         "reportsMissingDelivery": MISSING_DELIVERY_NEEDLE in progress.lower(),
     }
@@ -527,7 +567,29 @@ def _blocking_reviewers(agent: str, pr: dict[str, Any], latest: dict[str, str]) 
         for item in pr.get("requested_reviewers") or []
     }
     if agent == "rowan":
-        return ["quinnstoffer"]
+        # Quinn is Rowan's blocking reviewer: WORKFLOW.md lets Rowan merge only
+        # after Quinn's blocking approval and green CI. A reviewer who AUTHORED
+        # the PR can never satisfy that gate -- GitHub refuses author
+        # self-reviews and drops the author from `requested_reviewers` -- so a
+        # Quinn-authored PR (published under quinnstoffer, implemented by
+        # Rowan) could never be classified as waiting on review and its task
+        # stayed ACTIONABLE forever with the reason "implementer delivery is
+        # posted but no verified current external blocker remains" (task
+        # 5be4d094 / workspace#104, where Stoff81 is the independent reviewer).
+        # When Quinn authored the PR, the blocking reviewer is the independent
+        # reviewer instead.
+        author = str((pr.get("user") or {}).get("login") or "").lower()
+        if author != "quinnstoffer":
+            return ["quinnstoffer"]
+        own_login = str(GITHUB_IDENTITIES[agent][0]).lower()
+        independent = sorted(
+            {
+                login
+                for login in (requested | set(latest))
+                if login and login != "quinnstoffer" and login != own_login
+            }
+        )
+        return independent
     if agent == "ivy":
         if "tom-approval" in title:
             return ["stoff81"]
@@ -553,14 +615,102 @@ def _blocking_reviewers(agent: str, pr: dict[str, Any], latest: dict[str, str]) 
     return sorted(login for login in considered if login != own_login)
 
 
-def _classify_delivery_pr(agent: str, pr: dict[str, Any]) -> tuple[str, str]:
+# A canonical acceptance-criteria checklist line: `- [ ] AC1: text` /
+# `- [x] AC1: text`. The label is the contract; the checkbox says whether
+# the delivery has closed it.
+AC_CHECKBOX_LINE_RE = re.compile(
+    r"^\s*-\s*\[([xX ])\]\s+(?:\*\*)?(AC\d+)(?:\*\*)?:"
+)
+
+
+def _ac_labels(text: str) -> dict[str, bool]:
+    """Map every AC label in a checklist to whether it is ticked.
+
+    Reads a task description or a PR body. A label that is PRESENT but
+    unticked is a different state from a label that is ABSENT, and the two
+    have different owners: an unticked AC still names an open step, while an
+    absent AC was never carried by the delivery at all (task d668dcab).
+    """
+    labels: dict[str, bool] = {}
+    for line in (text or "").splitlines():
+        match = AC_CHECKBOX_LINE_RE.match(line)
+        if match:
+            labels[match.group(2)] = match.group(1).lower() == "x"
+    return labels
+
+
+def _classify_merged_delivery(
+    pr: dict[str, Any], task_acs: dict[str, bool] | None
+) -> tuple[str, str]:
+    """Classify a MERGED linked delivery PR by what its body says about the ACs.
+
+    The merged branch used to answer ACTIONABLE with the reason "waiting for
+    promotion is not a verified blocker" -- a reason that names no action the
+    assignee can take, so a merged, human-blocked task was re-surfaced as the
+    queue's top candidate on every pass (task c62e8f4e, fix task d668dcab).
+    The delivery PR's body says which state each acceptance criterion is in,
+    and the three states have three different next actions:
+
+      * present but UNTICKED -- the delivery still carries the AC as open, so
+        the remaining step is the one the AC names (a human operations step,
+        not code). WAITING_EXTERNAL, naming the PR and the uncovered labels.
+      * ABSENT from the body -- the delivery never carried the AC, so the
+        implementer still owes it. ACTIONABLE.
+      * ticked -- the delivery covers every AC, so the next step is to advance
+        the task; a fully covered task is NOT parked (task d668dcab AC2).
+    """
+    url = str(pr.get("html_url") or "")
+    body_acs = _ac_labels(str(pr.get("body") or ""))
+    known = task_acs or {}
+    if not known:
+        # This path cannot see the task's AC list (no description on the
+        # payload). The body's own checklist is the only evidence available:
+        # an open AC in it names a step, so it is not parked; anything else
+        # keeps the historical ACTIONABLE verdict.
+        unticked = sorted(label for label, ticked in body_acs.items() if not ticked)
+        if unticked:
+            return (
+                "WAITING_EXTERNAL",
+                f"linked implementation PR {url} is merged; {', '.join(unticked)} "
+                "are present but unticked in its body, so the remaining step is "
+                "the one the AC names, not code",
+            )
+        return (
+            "ACTIONABLE",
+            "linked implementation PR is already merged; the acceptance criteria "
+            "in its body are ticked, so the next step is to advance the task",
+        )
+    absent = sorted(label for label in known if label not in body_acs)
+    if absent:
+        return (
+            "ACTIONABLE",
+            f"linked implementation PR {url} is merged but {', '.join(absent)} "
+            "is absent from its body; add the AC with evidence in the delivery",
+        )
+    unticked = sorted(label for label in known if not body_acs.get(label))
+    if unticked:
+        return (
+            "WAITING_EXTERNAL",
+            f"linked implementation PR {url} is merged; {', '.join(unticked)} "
+            "are present but unticked in its body, so the remaining step is the "
+            "one the AC names, not code",
+        )
+    return (
+        "ACTIONABLE",
+        f"linked implementation PR {url} is merged and covers every acceptance "
+        "criterion in its body; the next step is to advance the task",
+    )
+
+
+def _classify_delivery_pr(
+    agent: str,
+    pr: dict[str, Any],
+    task_acs: dict[str, bool] | None = None,
+) -> tuple[str, str]:
     state = str(pr.get("state") or "").lower()
     if state != "open":
         if pr.get("merged_at") or pr.get("mergedAt"):
-            return (
-                "ACTIONABLE",
-                "linked implementation PR is already merged; waiting for promotion is not a verified blocker",
-            )
+            return _classify_merged_delivery(pr, task_acs)
         return "ACTIONABLE", "linked implementation PR is closed without merge; replacement PR required"
 
     if pr.get("draft"):
@@ -606,9 +756,16 @@ def classify_task(
     delivery_prs: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Return (classification, reason) for one full Tasks API task object."""
+    facts = _comment_facts(task)
     active_handoffs = [
         gate for gate in task.get("workflowGates") or []
         if gate.get("state") == "outstanding" and gate.get("owner")
+        # Defence in depth: a stale server-derived tech-design gate must not
+        # outrank the task's own explicit waiver and mask the real blocker.
+        and not (
+            gate.get("gate") == "tech_design"
+            and facts["hasTechDesignWaiver"]
+        )
     ]
     if active_handoffs:
         agent = _task_agent(task).lower()
@@ -628,8 +785,6 @@ def classify_task(
 
     status = str(task.get("status") or "").lower()
     task_type = str(task.get("taskType") or "").lower()
-    facts = _comment_facts(task)
-
     if status == "open" and task_type in IMPLEMENTATION_TYPES:
         # Since task 3ba96b5e split the bundled ready gate, a task can only
         # reach `ready` once its tech design (or an explicit waiver) is
@@ -673,6 +828,11 @@ def classify_task(
         if not delivery_urls and facts["reportsMissingDelivery"]:
             return "ACTIONABLE", "progress checklist says implementer delivery is missing"
         if delivery_urls:
+            # The task's own AC labels. The merged-delivery verdict reads them
+            # so it can tell an AC that is present-but-unticked (a human
+            # operations step) from one that is absent from the delivery body
+            # (an implementer step) -- task d668dcab.
+            task_acs = _ac_labels(str(task.get("description") or ""))
             actionable_reasons: list[str] = []
             waiting_reasons: list[str] = []
             for url in delivery_urls:
@@ -682,7 +842,9 @@ def classify_task(
                         "implementer delivery is posted but live PR state is unavailable"
                     )
                     continue
-                classification, reason = _classify_delivery_pr(_task_agent(task), pr)
+                classification, reason = _classify_delivery_pr(
+                    _task_agent(task), pr, task_acs
+                )
                 if classification == "WAITING_EXTERNAL":
                     waiting_reasons.append(reason)
                 else:
@@ -692,6 +854,51 @@ def classify_task(
             if waiting_reasons:
                 return "WAITING_EXTERNAL", waiting_reasons[0]
         return "ACTIONABLE", "implementation PR delivery has not been posted"
+
+    if task_type == RESEARCH_TYPE:
+        # A research task is closed by a deliverable and a verdict, not by a
+        # delivery PR: it carries no approval gate and no lobster workflow
+        # (`research: []`). The rule therefore covers EVERY research status —
+        # the type-blind `status in {"ready","doing"}` branch below would
+        # otherwise call a research task ACTIONABLE with no closing action,
+        # and the `acceptance` branch would ask for review/QA/post-merge
+        # mechanics that do not exist for research work (task 89e43146 AC1).
+        #
+        # The closing path is observed, not asserted: on 2026-12-22 a live
+        # research task moved `open` -> `done` in ONE PATCH, with no ladder
+        # (observation task 0978d20d-d471-4c5b-9344-951f572b3c1b).
+        #
+        # The reason must match what the path can actually SEE. The detail
+        # route reads the thread, so it can say "no verdict" or "verdict
+        # posted". The compact projection ships no `hasResearchVerdict` fact
+        # yet (follow-up task b1316ee5-3645-4171-a10d-a4592402ec00), so on
+        # that path the fact is None: the reason covers both states rather
+        # than asserting a verdict is missing when it may already be posted
+        # (PR #1299 review, finding 2).
+        verdict = facts["hasResearchVerdict"]
+        if verdict is True:
+            return (
+                "ACTIONABLE",
+                "research verdict is posted; close the task by setting status to done "
+                "(observed path: open -> done in one PATCH, no ladder)",
+            )
+        if verdict is False:
+            return (
+                "ACTIONABLE",
+                "research task has no [research-verdict] comment: produce the deliverable "
+                "named in the task description (research convention: "
+                "brain/research/<slug>.md), post a [research-verdict] comment naming the "
+                "deliverable and the ACs answered, then set status to done "
+                "(observed path: open -> done in one PATCH, no ladder)",
+            )
+        return (
+            "ACTIONABLE",
+            "research task: if a [research-verdict] comment is posted, close it by setting "
+            "status to done; otherwise produce the deliverable named in the task description "
+            "(research convention: brain/research/<slug>.md), post a [research-verdict] "
+            "comment naming the deliverable and the ACs answered, then set status to done "
+            "(observed path: open -> done in one PATCH, no ladder)",
+        )
 
     if status == "acceptance":
         if task_type in IMPLEMENTATION_TYPES and facts["hasDeliveryMarker"]:
@@ -703,7 +910,22 @@ def classify_task(
     if status in {"ready", "doing"}:
         return "ACTIONABLE", f"{task_type or 'task'} task is in {status}"
 
-    return "WAITING_EXTERNAL", f"task state {status or 'unknown'} has no agent action rule"
+    if task_type == CONTENT_TYPE:
+        # Content work is owned by the content-task lobster, so it is not
+        # unowned; it keeps WAITING_EXTERNAL with a reason naming its lane.
+        return (
+            "WAITING_EXTERNAL",
+            "content task is handled by the content-task lobster; not a task-queue action",
+        )
+
+    # No action rule for this task type. Say so instead of pretending the
+    # task is waiting on someone else: an unowned task type must be visibly
+    # unowned (task 89e43146 AC2).
+    return (
+        "UNCLASSIFIED",
+        f"task type '{task_type or 'none'}' has no action rule in the task queue "
+        f"(task state {status})",
+    )
 
 
 def top_attention_owner(task: dict[str, Any]) -> str | None:
@@ -754,10 +976,35 @@ def build_queue(
             }
         )
 
-    order = {"ACTIONABLE": 0, "WAITING_EXTERNAL": 1, "DEPENDENCY_BLOCKED": 2, "BLOCKED": 3}
+    order = {
+        "ACTIONABLE": 0,
+        "WAITING_EXTERNAL": 1,
+        "DEPENDENCY_BLOCKED": 2,
+        "BLOCKED": 3,
+        # UNCLASSIFIED sorts last so the relative order of the four existing
+        # classifications is untouched (task 89e43146).
+        "UNCLASSIFIED": 4,
+    }
     items.sort(key=lambda item: (order.get(item["classification"], 99), item.get("title") or ""))
+    classification_counts: dict[str, int] = {}
+    for item in items:
+        classification = str(item["classification"])
+        classification_counts[classification] = classification_counts.get(classification, 0) + 1
+    unclassified = [
+        {
+            "id": item.get("id"),
+            "title": item.get("title"),
+            "status": item.get("status"),
+            "taskType": item.get("taskType"),
+            "reason": item.get("reason"),
+        }
+        for item in items
+        if item["classification"] == "UNCLASSIFIED"
+    ]
     return {
         "actionableCount": sum(item["classification"] == "ACTIONABLE" for item in items),
+        "classificationCounts": classification_counts,
+        "unclassified": unclassified,
         "items": items,
     }
 
@@ -868,9 +1115,10 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
     bucket that touches it -- without the guard, a None detail would defeat
     the cache entirely.
 
-    A lane that opted into the compact workflow projection hydrates from the
-    projection route instead of the detail route; the payload shape the
-    classifier sees is the same either way.
+    By default the queue hydrates from the compact workflow projection
+    instead of the raw detail route; the payload shape the classifier sees is
+    the same either way. A lane that genuinely needs the full comment thread
+    opts out with ``TASKS_QUEUE_PROJECTION=0`` (see ``_projection_enabled``).
     """
     key = (base.rstrip("/"), str(task_id))
     detail = _TASK_DETAIL_CACHE.get(key)
@@ -886,11 +1134,29 @@ def _task_detail(base: str, task_id: str) -> dict[str, Any]:
 def _projection_enabled() -> bool:
     """Whether this lane hydrates through the compact workflow projection.
 
-    Default OFF. A lane opts in by setting ``TASKS_QUEUE_PROJECTION=1`` in
-    its own lane definition, so one lane can flip without touching another
-    (task f597a4a3, rollout step 3).
+    Default ON. The compact workflow projection is the queue's normal
+    hydration path; the raw detail route (which loads and returns the full
+    comment thread) is the exception and needs an explicit opt-out:
+
+    * unset -> projection (the default);
+    * ``TASKS_QUEUE_PROJECTION=0`` -> raw detail route (lane-level rollback);
+    * ``TASKS_QUEUE_PROJECTION=1`` -> projection (still accepted).
+
+    WHY DEFAULT ON (task 0e7a467f): the projection shipped behind an opt-in
+    flag (task f597a4a3, rollout step 3) and NO real fleet lane ever set
+    it -- only a disabled measurement cron did. For 14 days every heartbeat
+    therefore still paid the full comment-thread cost (70,352 detail calls /
+    2.16M rows on production) while the cheap path looked "available".
+    Shipping a cost-saving path behind a default-off flag does not reduce
+    traffic when real callers never set the flag. New rollout flags that
+    gate a cost-saving path default to the cheap path, and the opt-out is
+    the rollback.
+
+    An explicit opt-out is deliberately narrow: only a lane that genuinely
+    needs the full comment thread should set it, and it must say why in the
+    lane definition.
     """
-    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() == "1"
+    return (os.getenv("TASKS_QUEUE_PROJECTION") or "").strip() != "0"
 
 
 def _projected_task(base: str, task_id: str) -> dict[str, Any]:
@@ -920,27 +1186,68 @@ def _projected_task(base: str, task_id: str) -> dict[str, Any]:
         return {}
 
 
+# The completeness facts of every filtered read this run made (task
+# 1d2143a2 AC3). The queue envelope carries them, so a reader can tell a
+# complete population from a partial one instead of reading a truncated
+# list as the whole board.
+_READ_COMPLETENESS: list[dict[str, Any]] = []
+
+
+def _record_read_completeness(read_name: str, read) -> None:
+    """Record one filtered read's census (rows read / distinct / pages / ...)."""
+    census = read.census()
+    census["read"] = read_name
+    _READ_COMPLETENESS.append(census)
+
+
+def _fail_bounded_read(census_detail: str) -> None:
+    """Fail the queue LOUDLY and SPECIFICALLY when a task read was PARTIAL.
+
+    The queue is the highest-blast-radius consumer of the task read -- it is
+    what every agent's heartbeat runs -- so a bounded read must not:
+
+    * crash with a raw traceback (the client's ``TaskReadBudgetExceeded``
+      is an exception, not a report);
+    * print a board that reads as a complete population; or
+    * exit 0 and let a caller consume a partial population as the whole
+      board.
+
+    The contract is non-zero exit PLUS the census. The census goes to stderr
+    so it is visible even when stdout was never written, and the envelope
+    (when there is one) carries the same facts in ``readCompleteness`` and
+    ``taskReadDegraded``. See Quinn's review of 2026-12-23T23:51:05Z.
+    """
+    sys.stderr.write(
+        "[tasks-api] ERROR: the task queue is INCOMPLETE - a filtered task "
+        "read was PARTIAL and was not read to exhaustion, so this queue is "
+        f"NOT a complete board: {census_detail}\n"
+    )
+    raise SystemExit(2)
+
+
 def fetch_agent_tasks(assignee: str, base_url: str | None = None) -> list[dict[str, Any]]:
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=50,
         status=list(ACTIVE_STATUSES),
         assignee=assignee,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("assignee", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def fetch_workflow_gate_owner_tasks(name: str, base_url: str | None = None) -> list[dict[str, Any]]:
     """Fetch active tasks whose current outstanding gate is owned by ``name``."""
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         workflow_gate_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("workflowGateOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _current_outstanding_gate_for_owner(
@@ -1008,13 +1315,14 @@ def fetch_attention_owner_tasks(name: str, base_url: str | None = None) -> list[
     merging into the heartbeat queue (task ``d8fbe750``).
     """
     base = base_url or tasks_api_client.get_base_url()
-    summaries = tasks_api_client.list_tasks(
+    read = tasks_api_client.list_tasks_with_census(
         limit=200,
         status=list(ACTIVE_STATUSES),
         attention_owner=name,
         base_url=base,
     )
-    return [_task_detail(base, task["id"]) for task in summaries]
+    _record_read_completeness("attentionOwner", read)
+    return [_task_detail(base, task["id"]) for task in read.rows]
 
 
 def _build_attention_page_items(
@@ -1024,10 +1332,16 @@ def _build_attention_page_items(
 ) -> list[dict[str, Any]]:
     """Normalise attention-owner-fetched tasks into queue items.
 
-    A task already surfaced via the assignee bucket is skipped; the assignee
-    surface is always the primary signal. New entries carry ``kind:
-    ``attentionPage```, are always ``actionable``, and carry a reason that
-    identifies the page owner.
+    A task whose TOP attention owner is this lane's owner is always carried,
+    even when the same agent is also the assignee. The old rule dropped every
+    task already surfaced via the assignee bucket, which made an
+    ``assignee == X AND attentionOwners == [X]`` task invisible in X's
+    ``attentionPages`` - and therefore invisible as a top candidate for any
+    lane whose only route into work is the attention-page surface.
+
+    The task is NOT removed from the assignee bucket: it is carried in BOTH
+    surfaces. ``seen_ids`` is kept for callers that track what the assignee
+    bucket already holds, but it no longer suppresses a page item.
     """
     items: list[dict[str, Any]] = []
     for task in tasks:
@@ -1035,7 +1349,6 @@ def _build_attention_page_items(
         top_owner = top_attention_owner(task)
         if (
             not task_id
-            or task_id in seen_ids
             or not top_owner
             or top_owner.casefold() != attention_owner.strip().casefold()
         ):
@@ -1668,7 +1981,19 @@ def build_unified_queue(
                 "assignee": item.get("assignee"),
             }
         )
+    # A task that is BOTH the assignee's and this lane's attention page is
+    # carried once, as the attention page: the page is the more specific
+    # routing signal and it must be able to become the lane's top candidate.
+    # The task stays in the assignee bucket itself (and in actionableTaskCount)
+    # - only the unified queue de-duplicates it.
+    attention_page_ids = {
+        str(item.get("id") or "")
+        for item in (routed_task_items or [])
+        if item.get("kind") == "attentionPage" and item.get("id")
+    }
     for item in task_items:
+        if str(item.get("id") or "") in attention_page_ids:
+            continue
         items.append(
             {
                 "kind": "task",
@@ -1737,6 +2062,11 @@ def build_work_queue(
         "topCandidate": next((item for item in queue if item["actionable"]), None),
         "tasks": task_queue["items"],
         "actionableTaskCount": task_queue["actionableCount"],
+        # An unowned task type is visibly unowned: counted, listed, and
+        # never actionable (task 89e43146 AC2).
+        "classificationCounts": task_queue["classificationCounts"],
+        "unclassifiedCount": len(task_queue["unclassified"]),
+        "unclassified": task_queue["unclassified"],
         "techDesignApprovals": approvals,
         **github_queue,
         "attentionOwner": attention_owner,
@@ -1753,6 +2083,14 @@ def print_human(queue: dict[str, Any], assignee: str) -> None:
             f"{item['classification']:18} [{str(item['id'])[:8]}] "
             f"{item['status']}/{item['taskType']}: {item['title']} — {item['reason']}"
         )
+    unclassified = queue.get("unclassified") or []
+    if unclassified:
+        print(f"{assignee} unclassified tasks: {len(unclassified)}")
+        for item in unclassified:
+            print(
+                f"UNCLASSIFIED       [{str(item['id'])[:8]}] "
+                f"{item['status']}/{item['taskType']}: {item['title']} — {item['reason']}"
+            )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1798,6 +2136,7 @@ def main() -> None:
     _VERBOSE = args.verbose
     _GH_API_CALL_COUNT = 0
     reset_task_detail_cache()
+    _READ_COMPLETENESS.clear()
     global _PR_HYDRATION_DEGRADE_REASON, _REPO_COVERAGE, _CREDENTIAL_RESOLUTION
     _PR_HYDRATION_DEGRADE_REASON = None
     _REPO_COVERAGE = {}
@@ -1835,7 +2174,17 @@ def main() -> None:
         credentials = _resolve_github_credentials(
             config_dir, token_env, expected_login=expected_login
         )
-    tasks = fetch_agent_tasks(args.assignee)
+    try:
+        # One batch for the whole projection pass (task d141bdf5): each
+        # hydrated task refreshes one projection-cache entry, and unbatched
+        # each refresh re-serialises the WHOLE per-agent cache file. Batched,
+        # the pass writes that file once instead of once per task.
+        with tasks_api_client.cache_write_batch():
+            tasks = fetch_agent_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        # A strict read raises rather than returning a partial population.
+        # That must become a loud, specific queue failure - not a traceback.
+        _fail_bounded_read(str(exc))
     # The PROJECTION pass is complete at this point: every task's compact
     # workflow projection has been hydrated and every omission recorded. The
     # ledger's completion event attests that pass, so it is written HERE --
@@ -1870,8 +2219,11 @@ def main() -> None:
         )
     )
     attention_owner = args.attention_owner or args.assignee
-    attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
-    workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    try:
+        attention_owner_tasks = fetch_attention_owner_tasks(attention_owner)
+        workflow_gate_owner_tasks = fetch_workflow_gate_owner_tasks(args.assignee)
+    except tasks_api_client.TaskReadBudgetExceeded as exc:
+        _fail_bounded_read(str(exc))
     queue = build_work_queue(
         tasks,
         args.assignee,
@@ -1890,6 +2242,23 @@ def main() -> None:
     # PRs" — see infra/runbooks/agent-github-identity-profile-unprovisioned.md.
     if _PR_HYDRATION_DEGRADE_REASON is not None:
         queue["prHydrationDegraded"] = _PR_HYDRATION_DEGRADE_REASON
+    # Every filtered read this run made, with its completeness facts (task
+    # 1d2143a2 AC3). A reader that gets a population without this cannot
+    # tell a complete read from a bounded one.
+    queue["readCompleteness"] = list(_READ_COMPLETENESS)
+    bounded_reads = [row for row in _READ_COMPLETENESS if row.get("bounded")]
+    if bounded_reads:
+        # A bounded read is PARTIAL. It is never dressed as complete: the
+        # envelope says so, and stderr says so too.
+        queue["taskReadDegraded"] = {
+            "reason": "filtered-task-read-bounded",
+            "reads": bounded_reads,
+        }
+        _log(
+            "a filtered task read hit the client page budget; the reported "
+            "population is PARTIAL",
+            verbose_only=False,
+        )
     queue["taskProjectionOmissionCount"] = len(_TASK_PROJECTION_OMITTED_IDS)
     if _TASK_PROJECTION_OMITTED_IDS:
         queue["taskProjectionDegraded"] = {
@@ -1911,6 +2280,7 @@ def main() -> None:
             {
                 "actionableCount": queue["actionableTaskCount"],
                 "items": queue["tasks"],
+                "unclassified": queue.get("unclassified") or [],
             },
             args.assignee,
         )
@@ -1943,6 +2313,12 @@ def main() -> None:
         )
         if args.verbose:
             print(f"_gh_api call count: {_GH_API_CALL_COUNT}")
+    if bounded_reads:
+        # The envelope says the population is PARTIAL and carries the census,
+        # but a caller that only checks the exit code would still have
+        # consumed a partial board. Fail loudly and specifically: non-zero
+        # exit plus the census (Quinn's review, 2026-12-23T23:51:05Z).
+        _fail_bounded_read(json.dumps(bounded_reads, indent=2))
 
 
 if __name__ == "__main__":

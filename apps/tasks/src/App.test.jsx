@@ -241,6 +241,65 @@ describe('tasks ui', () => {
     expect(cards[1]).toHaveTextContent('Newer');
   });
 
+  it('keeps a card that comes back in its place in the column', async () => {
+    // The board reconciles by id, so a row that is archived and then
+    // unarchived comes back. The column order is the board's own sort
+    // (priority, readiness, createdAt) - the array order underneath it is
+    // not what the viewer sees - and this pins the visible place of a
+    // returning card across a reload.
+    const createdAt = {
+      a: '2026-03-01T00:00:00.000Z',
+      b: '2026-03-02T00:00:00.000Z',
+      c: '2026-03-03T00:00:00.000Z'
+    };
+    const rows = (ids) =>
+      ids.map((id) =>
+        mockTask({
+          id,
+          title: `Card ${id.toUpperCase()}`,
+          status: 'ready',
+          priority: 'medium',
+          createdAt: createdAt[id]
+        })
+      );
+
+    let dataset = rows(['a', 'b', 'c']);
+    const fetchMock = vi.fn().mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ data: dataset })
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }));
+
+    const readyColumn = await screen.findByTestId('column-ready');
+    expect(within(readyColumn).getAllByRole('article').map((card) => card.textContent)).toEqual([
+      expect.stringContaining('Card A'),
+      expect.stringContaining('Card B'),
+      expect.stringContaining('Card C')
+    ]);
+
+    // `b` is archived: it leaves the board.
+    dataset = rows(['a', 'c']);
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(within(readyColumn).getAllByRole('article')).toHaveLength(2);
+    });
+
+    // `b` is unarchived and the API returns it last.
+    dataset = rows(['a', 'c', 'b']);
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(within(readyColumn).getAllByRole('article')).toHaveLength(3);
+    });
+    expect(within(readyColumn).getAllByRole('article').map((card) => card.textContent)).toEqual([
+      expect.stringContaining('Card A'),
+      expect.stringContaining('Card B'),
+      expect.stringContaining('Card C')
+    ]);
+  });
+
   it('shows tags, priority, assignee, and date on collapsed kanban cards', async () => {
     vi.stubGlobal(
       'fetch',

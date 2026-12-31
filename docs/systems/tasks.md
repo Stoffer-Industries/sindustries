@@ -1,7 +1,7 @@
 # Tasks
 
 **Type:** System reference (data plane + workflows)
-**Last updated:** 2026-11-19 (description interaction contract, task 88cd00e0)
+**Last updated:** 2026-12-23 (narrow Workstream `Branch:`/`PR:` write section, task 0626a7b6)
 **Owner:** Rowan (engineering) · Quinn (workflow orchestration) · Tom (product)
 **Repos:** `Stoffer-Industries/sindustries`
 **App spec:** `apps/tasks/SPEC.md`
@@ -175,7 +175,7 @@ Validation rejects: non-UUID values, self-references, missing task IDs, archived
 
 ### TaskApproval
 
-Structured workflow-gate row. Each row is `(taskId, type, owner, state, approvedAt, revokedAt, note)`. `state` is `pending`, `approved`, or `revoked`. A task may have one row per approval type (`spec`, `tech_design`, `qa_agent`, `accepted`). Approved rows satisfy their gate; pending / revoked / missing rows leave the gate outstanding. Rows are owned by the gate policy (see [Required approvals policy](#required-approvals-policy)) — clients do not pass `owner` for approvals; the server derives it from the credential and policy.
+Structured workflow-gate row. Each row is `(taskId, type, owner, state, approvedAt, revokedAt, note)`. `state` is `pending`, `approved`, or `revoked`. A task may have one row per approval type (`spec`, `tech_design`, `qa_agent`, `accepted`). Approved rows satisfy their gate; pending / revoked / missing rows leave the gate outstanding, except that an explicit `[tech-design-not-required]` task comment satisfies the `tech_design` stage without manufacturing an approval row. Rows are owned by the gate policy (see [Required approvals policy](#required-approvals-policy)) — clients do not pass `owner` for approvals; the server derives it from the credential and policy.
 
 `pending` rows are created by `POST /tasks` itself, one per required approval type, in the same transaction as the task row (task `d9cd8a83`). Every required gate therefore has a queryable, identity-stable row from the moment the task exists — no required gate is ever absent. The Tasks API never persisted `pending` rows before `d9cd8a83`; the feature-task lobster previously materialised a `revoked` row as a proxy ("revoke-as-outstanding") and `POST /tasks` simply omitted approvals. The proxy was a behavioural overload — the gate predicate only reads `state === 'approved'`, so `revoked` and `pending` are both "not satisfied" — but it left the audit trail ambiguous between "actively taken back" and "never granted". `d9cd8a83` replaces the proxy with a first-class state and removes the lobster bootstrap. Gate predicates (`task_approval_granted` in `agents/workflows/feature-task/src/task_approvals.rs`, the `(task.approvals ?? []).filter(... === 'approved' && !a.revokedAt)` predicate in `_mapper.ts`) treat `pending` identically to a missing/revoked row — no observable change to any existing task's pass/fail outcome.
 
@@ -227,6 +227,10 @@ Task responses include:
 - Not an incident lifecycle. Attention ownership is a durable signal for possible future incident ingest, but this feature does not implement incident processing.
 
 **How to use it.** `attentionOwners[0]` is the explicit attention/escalation action slot. When that stack is empty, the owner of the exact current outstanding workflow gate is the normal next actor (`open → spec`, `ready → tech_design`, `doing → qa_agent`, `acceptance → accepted`). The `qa_agent` fallback is exposed only after Lobster's latest delivery-evidence sweep has cleared; while the latest Lobster state carries an unresolved delivery/progress failure, the gate remains dormant and the delivery assignee remains actionable. A delivery checklist is ordinary assignee work, not an escalation: it must not create an explicit assignee attention row merely to expose the work in the queue. Explicit rows are reserved for genuine blockers and cross-role handoffs. Assignee says who delivers and remains the final fallback when no gate is outstanding. Gate ownership is derived for queue/card presentation; it is never copied into or persisted as an attention-owner row. OpenClaw/runtime blockers route to Quinn at position 0. Legacy bracketed comments (including `[openclaw-needed]`) may remain as audit history but never route work.
+
+**A revoked `tech_design` approval routes a `ready` task to its delivery owner, not to Quinn (2026-12-23, task `3870f532`).** The `ready` stage resolves the managed head to Quinn when the structured `tech_design` approval is neither approved nor waived. A `revoked` row is not a pending one: the reviewer has already declined that design and cannot grant it again, so the next design is owed by the implementer. The resolver therefore reads the approval row's *state* (`TaskApproval.state`, which is the source of truth) and resolves the head to the delivery assignee for a revoked row, and the persisted note names the fresh design the implementer owes rather than repeating "Tech design approval is required before delivery can proceed." Resolving to no owner at all would not clear Quinn's row -- the removal branch fires only on a positive predicate, and none holds for a `ready` task with a revoked row -- so the stale head would survive the next sweep and the stack would oscillate. If replacing Quinn would collide with the same delivery owner in the tail, the reconciler removes only that managed-owner duplicate; unrelated tail slots retain their existing order and multiplicity. The `tech_design` *gate* row is a separate surface and still names Quinn; it is recorded as a follow-up task (task 14d96fa1, landed 2026-12-27) rather than folded into the same change.
+
+**A revoked `tech_design` approval also moves the gate's own text, handoff and derived owner off the reviewer (2026-12-27, task `14d96fa1`).** `3870f532` fixed the attention *stack*; the three surfaces the gate itself renders were left naming Quinn, so a revoked design still read as "Quinn must approve" -- a review that cannot happen, because the reviewer already declined that design. The `ready` -> `doing` gate (feature tasks) and the `open` -> `ready` tech-design gate (code tasks) now distinguish `revoked` from missing/pending: the failure text names the delivery owner as owing a fresh tech design instead of saying the approval is "missing or not approved", and the block path writes no `tech_design_approver` handoff at all (`workflowHandoff: null` also retires any stale persisted handoff). The derived `tech_design_gate` row in `_mapper.ts` reads the approval row's `state` as well, so a revoked `tech_design` gate is owned by the delivery assignee -- or omitted entirely when there is no assignee -- and never by the reviewer. A `pending` row is unchanged on all three surfaces: the reviewer still owns the next move.
 
 **Baseline acceptance is never explicitly paged (2026-10-09).** Reaching `acceptance` without a prior attention stack means only "Tom's normal sign-off is outstanding" -- a state the derived gate fallback above already surfaces. `reconciled_attention_owners` does not create an explicit `attentionOwners = ["Tom"]` row for that baseline case; doing so duplicated the already-derived signal and paged Tom for his own expected next step. A non-empty stack at acceptance headed by an owner the workflow does not manage (an unrelated name) still gets corrected to Tom normally -- that case is a genuine routing fix, not the baseline state.
 
@@ -363,6 +367,24 @@ hardcoded repo. The default set is `DEFAULT_SCANNED_REPOS`:
 repo name is a hard error, never a silent skip — a silently skipped repo is the
 same "empty list means no coverage" false-clean shape in miniature.
 
+### Attention-page routing in the agent queue
+
+The unified queue carries two task surfaces per lane: the **assignee** bucket
+(every task assigned to the agent) and the **attention page** (every task whose
+`attentionOwners[0]` is the agent). A task can be in both — addressed to the
+agent as implementer *and* as the top attention owner — and it is carried in
+**both** surfaces: the assignee bucket keeps it, and the attention page carries
+it with `kind: "attentionPage"`, `classification: "ACTIONABLE"` and reason
+`top attention owner is <agent>`. In the unified queue the task appears once,
+as the attention page, so it can become the lane's `topCandidate`.
+
+The assignee bucket used to suppress the attention page for every task it
+already held. For a lane whose only route into work is the attention-page
+surface — Lox has no task-candidate unit — such a task was invisible: no page,
+no `topCandidate`, no notification (task `58e5523b`). A task whose top
+attention owner is a *different* agent is still excluded from the lane's page,
+so a page never leaks across lanes.
+
 ### GitHub credential resolution in the agent queue
 
 The queue authenticates each agent's GitHub calls through the shared wrapper
@@ -490,7 +512,7 @@ Task ownership is split into five **independent** planes. No plane silently deri
 The API surfaces each plane independently:
 
 - `assignee` (delivery), `dependsOn` / `dependsOnIds` / `dependencyBlocked` (dependencies), `blocked` (existing indicator).
-- `approvals` (raw rows) and `workflowGates` (read-only metadata for the one exact current-stage gate, with its configured owner and outstanding state). This is a derived view for normal gate discovery and card rendering; it is not an attention-owner stack and does not replace explicit attention rows. The **detail** projection derives `workflowGates` from the delivery-evidence rule and the same evidence (the latest Lobster state plus the delivery-checklist markers), and loads only the marker-bearing comments the rule reads, never the full comment history. The bounded **list** projection ships only these compact derived gate rows for card rendering; it never ships approval rows or the marker comments used to derive them. The `?workflowGateOwner` filter and both projections use the same derivation, so filtering and rendering agree by construction. A `qa_agent` gate stays dormant while Lobster's latest delivery-evidence state carries an unresolved failure, and no projection or filter reports it as outstanding.
+- `approvals` (raw rows) and `workflowGates` (read-only metadata for the one exact current-stage gate, with its configured owner and outstanding state). This is a derived view for normal gate discovery and card rendering; it is not an attention-owner stack and does not replace explicit attention rows. A comment whose trimmed text starts with `[tech-design-not-required]` suppresses the derived `tech_design` gate on list, detail, compact projection, and owner-filter reads; the queue defensively applies the same fact so a stale server gate cannot mask implementer capacity. The database function `delivery_evidence_blocks_qa(uuid)` is the sole owner of the delivery-evidence marker vocabulary and state machine. It reads `TaskComment` server-side and returns one boolean, so list, detail, compact projection, and `?workflowGateOwner` filtering agree without transferring marker comment bodies from Postgres. The detail response still returns its full comment thread as part of its public contract; the bounded list projection ships only compact derived gate rows and no comment relation. A `qa_agent` gate stays dormant while Lobster's latest delivery-evidence state carries an unresolved failure, and no projection or filter reports it as outstanding.
 - `attentionOwners` / `topAttentionOwner` / `attentionOwnerDetails` (ordered action/escalation).
 
 Discovery filters on `GET /tasks`:
@@ -506,6 +528,10 @@ The two filters combine via AND: a UI can show "Quinn's outstanding gates AND th
 - `attentionOwners` is independent of `TaskApproval` rows. The discovery queue uses `attentionOwners[0]` when an explicit attention request exists, then the exact current outstanding workflow-gate owner, then the delivery assignee. Clearing the attention stack therefore reveals the normal gate owner without writing a new attention row.
 - Resolving one attention owner (PATCH replacement) does not affect other attention owners, workflow-gate ownership, dependencies, or `task.blocked`.
 - Changing `taskType` does not retroactively create or remove attention-owner rows; attention is decoupled from task-type policy.
+
+**Workflow-owned head row (feature-task lobster):** the lobster writes one managed head slot, and it adds the `tech_design` gate owner only when the gate's INPUT exists — a posted `[tech-design] <url>` comment or a `[tech-design-not-required] <reason>` waiver. A gate with no input is outstanding only because nobody has produced a design to certify, so the approver cannot act on it: the head goes to the delivery assignee, the actor who owes the input, and the persisted note names the specific input that is still missing. Clearing the stack therefore reveals the delivery assignee instead of re-paging the approver on every sweep (task `8399197b`, repro `221d02ad`).
+
+**A cleared gate-owner row needs a NEW trigger.** The reconcile endpoint DELETEs a row it removes, so a cleared row leaves no tombstone in `attention_owner_details`: the comment trail is the only surviving evidence. The lobster therefore re-creates a gate owner's managed head row only when the latest **still-missing-input checklist** — a `[feature-task-progress-checklist]` comment naming an input the task still lacks, e.g. ``Missing task comment `[tech-design] <url>`.`` — is NEWER than that owner's last lifecycle comment: the API's own add audit (`Attention owner "<owner>" added at position <n> by <actor>: <note>`) or the clearing agent's `[attention-owner-unblock]` comment. Without a new trigger the cleared row stays cleared and the derived gate fallback routes the task, instead of re-paging the owner with an identical note on every sweep (task `8399197b` AC2, repro `221d02ad`, where the approver's cleared row was re-added four times with the same note). The delivery owner's row is **not** gated this way: an input that is still missing is a reason to route the actor who owes it on every sweep (AC3).
 
 **Cross-row validation contract for `PATCH /tasks/:id` with `attentionOwners`** (AC7, AC8 of task `66054ab4`):
 
@@ -556,7 +582,7 @@ The guard is enforced at the API rather than in the Lobster because the Lobster 
 
 The two layers do not agree exactly, and should not be described as if they do. The API checks the approval row's state; the Lobster's stricter `qa_agent_verified` predicate also excludes the comment-derived `[qa-agent-deferred]` and `[qa-agent-blocked]` markers, which the API cannot see. The API is the floor, the Lobster is the stricter of the two.
 
-Read-only identification of tasks that already reached a gate without the grant is available from `agents/skills/ops/tasks-api/scripts/identify_skipped_qa_tasks.py`. It writes nothing — it only reports, with the repair options per task.
+Read-only identification of tasks that already reached a gate without the grant is available from `agents/skills/ops/tasks-api/scripts/identify_skipped_qa_tasks.py`. It writes nothing — it only reports, with the repair options per task. The audit discovers `acceptance` and `done` candidates from the bounded list summary, discards task types whose required-approval policy does not include `qa_agent`, then hydrates only the remaining candidates through the shared ETag-cached `GET /tasks/:id/workflow-projection` client. Approval classification therefore comes from bounded per-task rows (`approved` and active is excluded; pending, rejected, or revoked is `skipped_gate`; no row is `no_gate_row`) without adding approvals or comment bodies back to the hot collection route. A list, policy, malformed projection, or projection-read failure aborts the audit rather than publishing a partial population.
 
 ---
 
@@ -570,6 +596,7 @@ Base path: `/api/v1`
 | `POST` | `/tasks` | Create task |
 | `GET` | `/tasks/:id` | Get the complete task with comments, tags, dependencies, approvals, attention owners, derived workflowGates — the detail half of the [list summary](#list-summary-and-conditional-read) split |
 | `PATCH` | `/tasks/:id` | Partial update — status, priority, assignee, tags, specChecksum, description, dependsOnIds, attentionOwners. A status transition that violates an approval prerequisite is rejected with `409` and leaves the task unchanged — see [Enforced status transitions](#enforced-status-transitions) |
+| `PATCH` | `/tasks/:id/workstreams` | Narrow write for the `**Workstreams**` block's `Branch:`/`PR:` lines — it never accepts acceptance-criteria text, so it cannot trip the spec drift guard. See [Narrow Workstream `Branch:`/`PR:` write](#narrow-workstream-branchpr-write-patch-tasksidworkstreams) |
 | `DELETE` | `/tasks/:id` | Soft archive (sets archivedAt) |
 | `GET` | `/tasks/:id/comments` | List comments |
 | `POST` | `/tasks/:id/comments` | Add comment (drift-tolerant) |
@@ -612,7 +639,9 @@ The projection excludes **detail-only histories and content**: `description`, co
 
 The list and detail projections reuse the same workflow-gate derivation. `?workflowGateOwner` filters that same value, and the compact gate rows are shipped for card rendering without approval histories or full comments.
 
-**The client side of the conditional read.** The server contract above is only worth anything to a client that keeps a validator between requests, and the automation callers are separate short-lived processes — a heartbeat, a cron, one Lobster pass — so the shared Python client (`agents/skills/ops/tasks-api/tasks_api_client.py`) keeps the response `ETag` and its last-good body in a durable per-agent cache (`~/.openclaw/cache/tasks-api/<agent>/list-responses-v1.json`, mode `0600`, written atomically under an advisory lock). A later read of the same normalised query sends `If-None-Match` and replays the cached body when the server answers `304`. The mechanism has exactly one implementation: `list_tasks()`, `list_tasks_envelope()` and the `list` CLI all go through it, and the discovery scripts reuse it rather than growing their own copy. Entries are namespaced by base URL **and** by authorization scope — task data is per-user, so one caller's body must never be replayed for a caller holding a different credential. `list_tasks(..., fresh=True)` (CLI: `list --fresh`) forces an unconditional read for write-then-verify flows; a successful `200` still refreshes the cache. The cache is derived state — deleting it makes the next read an ordinary `200` — and it is never an offline fallback: only a server-confirmed `304` authorises reuse.
+**The client side of the conditional read.** The server contract above is only worth anything to a client that keeps a validator between requests, and the automation callers are separate short-lived processes — a heartbeat, a cron, one Lobster pass — so the shared Python client (`agents/skills/ops/tasks-api/tasks_api_client.py`) keeps the response `ETag` and its last-good body in a durable per-agent cache (`~/.openclaw/cache/tasks-api/<agent>/list-responses-v1.json`, mode `0600`, written atomically under an advisory lock). A later read of the same normalised query sends `If-None-Match` and replays the cached body when the server answers `304`. The mechanism has exactly one implementation: `list_tasks()`, `list_tasks_envelope()` and the `list` CLI all go through it, and the discovery scripts reuse it rather than growing their own copy. A conditional read is also a **complete** read: `list_tasks()` follows `page.nextCursor` to exhaustion, so `limit` is a page size and never a cap on the population, and a read that hits the client page budget (`MAX_TASK_READ_PAGES`, 50) raises `TaskReadBudgetExceeded` instead of returning a partial population dressed as a complete one. The completeness facts have their own surface — `list_tasks_with_census()` returns the rows plus rows read / distinct tasks / pages read / exhausted / bounded / the filter — and the unified agent queue's JSON envelope carries them per read under `readCompleteness`, so a lane reports a truncated population as truncated instead of as a whole one. Entries are namespaced by base URL **and** by authorization scope — task data is per-user, so one caller's body must never be replayed for a caller holding a different credential. `list_tasks(..., fresh=True)` (CLI: `list --fresh`) forces an unconditional read for write-then-verify flows; a successful `200` still refreshes the cache. The cache is derived state — deleting it makes the next read an ordinary `200` — and it is never an offline fallback: only a server-confirmed `304` authorises reuse.
+
+**The write cost of a hydration pass.** One entry update re-serialises the whole envelope, so a pass that conditionally reads N tasks used to pay N whole-file writes. `cache_write_batch()` collects the entry updates in memory and writes each affected file ONCE when the pass ends (including when the pass raises). Atomicity and lock discipline are unchanged: the batch takes the same exclusive advisory lock and still writes through a sibling temp file → flush → `fsync` → `chmod 0600` → `os.replace`. A read inside the batch still sees its own staged update, so a batch never replays a stale body, and the conditional-read contract above is untouched — only a server-confirmed `304` authorises reuse, and an unreadable or partially written cache stays a miss.
 
 ### Compact workflow projection and conditional read
 
@@ -745,6 +774,48 @@ client reloads the full list. `resync` is also the answer when a client falls
 too far behind, so a slow client degrades into a reload rather than an
 unbounded in-memory queue.
 
+**Reload causes and diagnostics (task 19690ed8).** Every client-side reload
+of the board is labelled with a cause (`initial`, `mutation`, `poll`,
+`fallback-poll`, `window-focus`, `tab-visible`, `stream-resync`,
+`stream-overflow`), and the `resync` frame's `reason` and `cursor` are
+retained rather than discarded.
+The client keeps the last 50 reload events and exposes them as a copyable,
+timestamped trace; the server logs every `resync` it sends with the same
+reason and cursor (`[tasks-api] task stream resync`), so the client trace
+and the server log correlate on the cursor. A background catch-up reconciles
+the incoming list **by id** over the rows already on the board instead of
+replacing the array, so a write to an unrelated task cannot move a card the
+viewer is reading, and a row that is unchanged keeps its object identity so
+it is not re-created. A background catch-up also preserves the viewer's
+**reading position**: the board anchors on the topmost card still visible in
+the viewport and, if the content above it changed height, scrolls by the
+difference so that card stays where the viewer left it. The anchor is
+honoured only while the viewer has not scrolled since it was captured, and a
+user-initiated reload keeps its existing behaviour.
+
+**The fallback-interval poll is a separate trigger (task 19690ed8).** When
+the stream cannot be established the board polls on the fallback interval
+(`TASKS_API_SSE_FALLBACK` path) with **no server frame involved**, so that
+reload is recorded as `fallback-poll` — carrying the interval that drove it
+and the stream status at the time — instead of the ordinary `poll`. The
+trace also records the stream's transitions (`stream-status`: `live`,
+`fallback`, `idle`), so a trace of steady 30-second reloads says whether the
+stream was up. The internal `connecting` retry state is not recorded: a
+fallback board retries forever, and that churn would push the reload events
+out of the bounded trace. This matters because the two triggers AC1 names —
+"resync reason, or fallback-interval poll" — are only distinguishable when
+the stream's status is in the trace.
+
+**On-demand resync capture (task 19690ed8).** `apps/tasks/scripts/capture-resync-repro.mjs`
+connects to `GET /api/v1/tasks/stream` the way the board does — same endpoint,
+same `Last-Event-ID` resume header — and records the first `resync` frame:
+the reason the server names, the cursor it wants the client to resume from,
+and a timestamp. The capture exists because the client-side trace cannot
+produce the evidence on its own: it only records a cause *after* the server
+has sent a frame, so a trigger that never reached the browser left no record
+at all. The credential is read from the environment and is never written to
+the evidence record.
+
 **Per-connection limits (AC2).** At most one frame per
 `TASKS_API_SSE_MIN_INTERVAL_MS` (500 ms); at most
 `TASKS_API_SSE_MAX_IDS_PER_EVENT` (200) task ids per frame; at most
@@ -766,6 +837,191 @@ buffer it. `infra/cloud/platform/nginx.conf.template` routes
 `/api/v1/tasks/stream` (and the provider host's `/tasks-api/api/v1/tasks/stream`
 fallback) with `proxy_buffering off` and a long read timeout. With default
 buffering the frames are held until the buffer fills and the stream looks dead.
+
+---
+
+### Narrow Workstream `Branch:`/`PR:` write (`PATCH /tasks/:id/workstreams`)
+
+`PATCH /api/v1/tasks/:id/workstreams` (task `0626a7b6`) is a **narrow** write for the two
+record-only lines of a task's `**Workstreams**` block. It exists because the general
+`PATCH /tasks/:id` takes the **whole** description: a caller that only wants to refresh
+`Branch:`/`PR:` must reproduce the acceptance-criteria text byte-for-byte, and a botched
+reproduction trips the spec drift guard and flags the approval for revocation. That cost is
+why the update was skipped under time pressure in the first place — the record was allowed to
+go stale because the safe write was too scary to make. This endpoint makes the write narrow
+enough that an automated caller (a PR-event webhook, the `pr-open` tooling) can make it
+without ever holding the description.
+
+**The request.** Every field is an optional string, but at least one of `branch` / `pr` must
+be present.
+
+| Field | Meaning |
+|---|---|
+| `branch` | The branch name to record on the selected bullet's `Branch:` line. Empty (after trimming) is rejected. |
+| `pr` | The PR URL to record. Empty (after trimming) is rejected. |
+| `prState` | Optional state annotation for `pr` — one of `opened`, `ready_for_review`, `merged`, `closed`. |
+| `owner` | Which workstream bullet to write. Needed only when the task has more than one bullet. |
+
+**The response.** `200` with the full task payload under `data`, plus `changed: true|false`.
+A replay that produces the same description answers `changed: false` and writes nothing —
+the write is idempotent by construction.
+
+**Which bullet is written.** The section shape mirrors the Lobster's Rust parser
+(`agents/workflows/feature-task/src/product_spec_parsing.rs`): a `**Workstreams**` heading,
+then top-level `- ` bullets, each carrying an `Owner:` tag. A bullet with no `Owner:` tag
+defaults to `Implementer`.
+
+- With `owner` given, the bullet whose owner matches (case-insensitively) is selected.
+- With no `owner`, a task that has exactly one bullet is unambiguous and that bullet is selected.
+- **Anything else is refused.** More than one candidate is `409 WORKSTREAM_OWNER_AMBIGUOUS`
+  ("name the owner explicitly"); an owner that is not on the task is
+  `404 WORKSTREAM_OWNER_NOT_FOUND`. An ambiguous task must not be silently mis-recorded —
+  guessing which bullet was meant writes a truthful-looking value into the wrong place.
+
+**The AC-text-invariance guarantee.** The endpoint never accepts acceptance-criteria text,
+and it rewrites only the `Branch:` / `PR:` lines of the selected bullet (inserting them
+directly after that bullet's `Owner:` line when the bullet has neither). Every other byte of
+the description comes back unchanged, so the AC text is byte-identical **by construction** —
+and the route asserts it anyway before writing: if `acceptanceCriteriaText(new)` ever differs
+from `acceptanceCriteriaText(old)`, the write is refused with `409 AC_TEXT_CHANGED`. The
+stored `specChecksum` is never recomputed and never resynced by this endpoint; it stays
+LOCKED, so a workstream refresh can never flag spec drift and can never revoke a Tom or Quinn
+approval. (Contrast `PATCH /tasks/:id` with `resyncSpecChecksum: true`, which is restricted
+to Tom and Quinn precisely because that write *does* change the AC baseline.)
+
+**The PR list is additive, never destructive.** A task may legitimately list many PRs (one
+task in the field lists 29). Existing entries are kept, de-duplicated by URL, and the new URL
+is appended; a URL that is already present keeps its position and only has its state
+annotation refreshed, so replaying an event is a no-op. The `(pending)` sentinel is treated as
+an empty list and is replaced on the first real write. The list is never truncated.
+
+**Concurrency and change notification.** The description update and the durable change-cursor
+row commit in one transaction. Two concurrent writers can still race on the description (the
+row is not locked), so a lost update can at worst revert another workstream field — it can
+never revert the AC text, because no writer sends AC text. The `TaskListRevision` and
+`TaskProjectionRevision` database triggers fire on the `Task` row update, so the list and
+projection ETags invalidate automatically; no manual revision bump is needed and none is done.
+
+**Auth.** The route sits behind the same `requireAuthenticatedUser` chain as the rest of
+`/api/v1/tasks` — no separate credential, no new auth path. The authenticated actor is
+recorded as the change actor.
+
+**Errors.**
+
+| Status | Code | Cause |
+|---|---|---|
+| `400` | `INVALID_TASK_ID` | The id is not a 36-char UUID. |
+| `400` | `INVALID_WORKSTREAM_FIELD` | A supplied field is not a string. |
+| `400` | `WORKSTREAM_FIELDS_REQUIRED` | Neither `branch` nor `pr` was supplied. |
+| `400` | `BRANCH_EMPTY` / `PR_EMPTY` | The value is empty after trimming. |
+| `400` | `INVALID_PR_STATE` | `prState` is not one of the four known states. |
+| `400` | `WORKSTREAMS_SECTION_MISSING` | The description has no `**Workstreams**` section. |
+| `404` | `TASK_NOT_FOUND` | No live (unarchived) task with that id. |
+| `404` | `WORKSTREAM_OWNER_NOT_FOUND` | The named owner has no bullet on this task. |
+| `409` | `WORKSTREAM_OWNER_AMBIGUOUS` | More than one candidate bullet; name the owner. |
+| `409` | `AC_TEXT_CHANGED` | The write would change the AC text; refused by the invariance guard. |
+
+**What it does not do.** `Branch:`/`PR:` remain **record-only**: no gate reads them, so a
+stale value still blocks nothing. The value of this endpoint is that the record stops lying
+at the moment the PR event happens — the correctness of the field comes from the write being
+in the same action as the PR, not from a sweep that repairs it afterwards.
+
+### Workstream freshness at PR-action time (`sync-task-workstream`)
+
+The endpoint above is the safe *write*; this is the *event* that makes it happen without an
+agent having to remember it. `.github/workflows/sync-task-workstream.yml` (task `0626a7b6`)
+runs on `pull_request` `opened` / `ready_for_review` / `closed` and refreshes the task's
+`Branch:`/`PR:` lines at PR-action time. It is the design's mechanism (A); the agent-side
+command sequence (mechanism B) writes the same values through the same endpoint, so whichever
+lands first the record is correct and the second is a no-op.
+
+**How a PR is matched to a task.** The branch name is the only existing link from a PR back
+to a task: `task-{first 8 chars of the task UUID}-{slug}`. A head ref that does not match
+that shape is skipped with a logged reason. The 8-char prefix is then resolved to the full
+task id in two steps: a `?q=`-narrowed list read filtered by id prefix (the cheap path), and
+if that misses — which happens exactly when the task's own `Branch:` line still reads
+`(pending)`, i.e. the case the whole mechanism exists for — one board read
+(`?limit=10000`) filtered the same way. There is no dedicated id-prefix endpoint: `q` only
+accepts a full UUID (`services/tasks-api/src/routes/tasks.ts`), so the fallback is the only
+way to resolve a task whose description does not yet name its branch.
+
+**Cost coupling.** The fallback is a full board read, and the board read is the same route
+whose delivery-evidence comment join task `61a4a22b` is moving into Postgres. The workflow
+therefore prefers the narrowed `?q=` read and only falls back to the board read when the
+narrowed read cannot resolve the task.
+
+**The write.** One `PATCH /api/v1/tasks/:id/workstreams` with `branch`, `pr` and `prState`
+(`opened` / `ready_for_review` / `merged` / `closed`; a `closed` event that carries a merge
+timestamp is recorded as `merged`). No `owner` is sent, so the endpoint's own rule applies: a
+single workstream bullet is unambiguous and is written, while an ambiguous task is refused
+with `409` — the job logs that as a skip rather than guessing which bullet was meant.
+
+**The read-back.** The job re-reads the task in the same run and fails when the branch or
+the PR URL is not in the description. That is the point of the mechanism: there must be no
+window in which a PR exists and the record still reads `(pending)`, and a stale field has to
+be a loud failure rather than a silent pass.
+
+**Every read is status-aware.** `curl` without `--fail` exits 0 on an HTTP error, and an
+error body carries no `data` — so an expired credential or a 5xx that survives the retries
+looks exactly like "no task carries that prefix". The job would then skip the write and go
+green while the record still reads `(pending)`, which is the exact failure this mechanism
+exists to remove. So both resolution reads (`?q=` and the board fallback) and the read-back
+capture the HTTP status, require `200`, and require the expected body shape (`.data` an array
+for the list reads, an object for the single-task read). A network failure, a non-`200`, or an
+unexpected shape fails the job with the offending body printed. "Skip with a logged reason" is
+reserved for a genuine `200` that carries no matching id.
+
+**Skips, not failures.** A fork PR (no repository secrets), a head ref that is not a task
+branch, an unsupported event, a task prefix that no `200` read resolves, and a `409
+WORKSTREAM_OWNER_AMBIGUOUS` write are skipped with a logged reason. Every other write
+refusal fails the job — including `409 AC_TEXT_CHANGED`, which means the record was **not**
+updated. A refusal reported as a skip is the same lie as a stale record.
+
+**Credential.** The workflow uses the repository's existing Tasks API service credential
+(`PRODUCTION_TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN`, falling back to
+`TASKS_API_APPROVAL_SERVICE_CREDENTIALS_TOKEN`) as a Bearer token against
+`https://tasks-api.sindustries.co.nz/api/v1`, overridable with a repository variable. The
+credential is a general service credential, not a dedicated one scoped to this route; the
+tech design's open question about a narrower `workstream_sync` actor is still open and is
+recorded against the task, not silently decided here.
+
+**Replay.** `workflow_dispatch` with `pr_number` and `event_kind` re-delivers a historical
+PR event through the same path. That is how the AC4 regression cases are exercised against
+`feb028e2` and `a40542a6`: the write is idempotent, so a replay is safe to run repeatedly.
+
+#### The agent-side path (`set-task-workstream.sh`)
+
+The workflow above is mechanism (A). The agent's own PR command sequence is mechanism (B), and
+it is the same write through the same endpoint: `agents/skills/dev/pr-open/scripts/set-task-workstream.sh`.
+
+The script resolves the task from the branch name (`task-{first 8 chars of the task UUID}-{slug}`
+— the only link from a PR back to a task), using the same two-step resolution the workflow uses
+(a `?q=`-narrowed list read filtered by id prefix, then one board read as the fallback), then
+issues one `PATCH /api/v1/tasks/:id/workstreams` and reads the task back in the same run. It
+derives the PR state from GitHub when `--pr-state` is not given (`OPEN` + draft -> `opened`,
+`OPEN` + not draft -> `ready_for_review`, `MERGED` -> `merged`, `CLOSED` -> `closed`), and
+`--dry-run` resolves and prints without writing.
+
+**It exits non-zero when the write does not land, and that failure is meant to fail the PR
+command sequence.** It classifies on the machine-readable `error.code`, never on the status
+alone, because one status carries more than one meaning. A `404` is a deployment gap only when
+the code is absent; `404 TASK_NOT_FOUND` is a missing or archived task and `404
+WORKSTREAM_OWNER_NOT_FOUND` is a `--owner` that matches no bullet, and neither is fixed by a
+deploy. A `409` is benign only when the code is `WORKSTREAM_OWNER_AMBIGUOUS` (name the owner
+with `--owner`); `409 AC_TEXT_CHANGED` is a refusal — the record was not updated and no
+`--owner` value can make the write permitted. Its reads are status-aware for the same reason
+as the workflow's: a read that fails is reported as "the API could not be read", never as "no
+task matches that prefix".
+
+The script replaced a prose step in `pr-open/SKILL.md` §5 that told the agent to PATCH the task
+description by hand. That step was the defect: it sat after `gh pr create` / `gh pr ready`, it
+was the step most likely to be dropped when the command sequence failed, and it sent the whole
+description back (so a botched write could trip spec drift and revoke an approval). The skill
+now carries the script as part of the same sequence, and `pr-process/SKILL.md` carries the
+matching calls for the ready-for-review and merge moments.
+
+Because both mechanisms write the same values, whichever lands first the record is correct and
+the second is a no-op.
 
 ---
 
@@ -801,6 +1057,7 @@ Note the boundary: that gate checks for a caller **pinning** an origin, not for 
 - **PATCH rejects a dependency update:** inspect error code for self-reference, archived dependency, missing task ID, invalid UUID, or direct circular dependency.
 - **Stale task comments mention an old PR:** read the latest task comments; lobster state may retain old `prUrls`. Current task comments and workstream fields are the source of truth.
 - **Rowan queue says a `doing` implementation task is waiting externally:** that should only happen when the latest `[implementer-prs]` delivery still points exclusively at live open PRs that are genuinely waiting on review or CI. Closed-unmerged delivery comments remain `ACTIONABLE` until Rowan opens a replacement PR.
+- **Rowan queue says a `doing` implementation task is `ACTIONABLE` because its delivery PR is merged:** a merged delivery PR has three distinct states, and the queue reads them from the PR body (task `d668dcab`). An AC that is PRESENT but UNTICKED in the delivery body is still open - the remaining step is the one the AC names (a human operations step, not code) - so the task is `WAITING_EXTERNAL`, with a reason naming the merged PR and the uncovered AC labels. An AC ABSENT from the delivery body was never delivered, so the implementer still owes it and the task stays `ACTIONABLE`. A merged delivery whose ACs are all covered is NOT parked: the next step is to advance the task. "Waiting for promotion is not a verified blocker" is not a reason an assignee can act on and does not appear in any verdict.
 - **Malformed UUID on any path parameter:** `GET` / `PATCH` / `DELETE /tasks/:id` and `POST /tasks/:id/comments` now return `400 INVALID_TASK_ID` (PR #271). Pass full 36-char UUIDs; the 8-char lobster prefix is display-only.
 
 ---
@@ -863,9 +1120,15 @@ The Lobster YAML composes the Rust CLI commands into status transitions. The Pyt
 
 **AC text check (doing → acceptance, pre-merge):** before the lobster will let the task advance from `doing` to `acceptance`, it compares every task description AC against the **open** PR body. Every AC must appear in the PR body as a `- [x] **AC<N>` line — not a bullet, not `- [ ]`, not plain prose, not a `✅` emoji. The `- [x]` form is required because it is the only signal the lobster can machine-parse to confirm the AC is covered by this PR (or by a referenced merged predecessor PR on the same line, e.g. `PR #285`). The line must also carry an evidence annotation `(testID|not tested|not code|pr)` per `agents/skills/dev/pr-open/SKILL.md`. If an AC is missing, has altered text, lacks the checked-checkbox form, or lacks the evidence annotation, the transition is blocked with a `[feature-task-progress-checklist]` comment listing the specific failures — the task stays in `doing` until Rowan opens a fix PR that lists every AC verbatim with evidence. Tom may edit ACs in the task description during QA — spec drift does not block this gate (it is covered by the resync feature; see task b2ab54db). Rule added per Tom's 2026-07-25 21:12 NZST feedback after PR #296 shipped with ACs as bullets + ✅ emoji.
 
+**AC shape on the task side is parsed, not ignored:** the same parser reads the task description's acceptance criteria and the PR body's AC lines. A task description that writes its criteria as prose bullets (`- AC1. …`, `- AC1: …`) now parses to the same `(label, text)` entries as the canonical `- [ ] AC1: …` form, so such a task is *graded* instead of passing vacuously — previously zero criteria were parsed, the gate had nothing to check and returned no failures, and a real evidence failure stayed hidden. Recognition on the task side does not relax the delivery side: a PR body still has to carry `- [x] **AC<N>` lines, because an unmarked prose line carries no recorded tick and is therefore not a delivery claim. Shipped by task `6bf6e9a4` (the third instance of the `approvalTokenVacuity` family, after `307cb2d3` and `58e5523b`).
+
+**Creation-time AC shape gate (`POST /tasks`, `PATCH /tasks/:id`):** a task can no longer be created — or re-described — in a shape the gate cannot grade. `services/tasks-api/src/lib/taskAcFormat.ts` rejects a create/patch with `AC_FORMAT_NOT_CANONICAL` when a list item whose first token is an AC label is not the canonical `- [ ] AC<n>: <outcome>` form (the prose `- ACn. …`, dash-separated `- [x] ACn - …` and numbered `1. ACn: …` shapes), and with `AC_SECTION_NOT_GRADEABLE` when the description declares an Acceptance Criteria section but contains no criterion the gate can parse. The create path **rejects rather than normalises**: the task's `specChecksum` is computed over the description's checkbox bullets (`specChecksumForDescription` → `acceptanceCriteriaText`), so a server-side rewrite would silently invalidate the caller's checksum and make every later patch report spurious acceptance-criteria drift. The canonical pattern used by the gate is byte-identical to `CANONICAL_AC_LINE_RE` in `agents/workflows/feature-task/src/ac_parsing.rs`, and a cross-language parity test fails if the two grammars drift apart — two parsers drifting apart is how this defect family started. Shipped by task `6bf6e9a4` (AC3).
+
 **Merged delivery guard (doing → `qa_agent`):** a PR contributes implementation evidence only after it is merged. If a current, non-superseded delivery PR contains checked task AC lines, the lobster blocks the QA handoff with a `[feature-task-progress-checklist]` failure until that PR is merged. A merged predecessor may continue to provide evidence for a multi-PR delivery; docs-only or other PRs without checked AC lines do not trigger this guard. The QA gate is requested only when this check, the AC/evidence checks, and the mechanical evidence gate all pass. This prevents Ash from verifying an open or stale implementation PR that is not yet on `main`.
 
 Note: prior versions of this workflow ran an equivalent AC text check at the `post-merge` stage (the "QA bounce") that moved a task back from `acceptance` to `doing` if the latest merged PR's AC text didn't match. That path was removed because it triggered after merge, forcing a wasteful revert + fix-PR round-trip. The check now runs pre-merge so mistakes are caught before the PR is merged.
+
+**Delivery-evidence AC states (task `d668dcab`):** the merged-delivery coverage check distinguishes three states for each task AC, because "present but unticked" and "absent" have different remedies and different owners. An AC whose text is **present** in a delivery PR body but **unticked** (`- [ ]`) is reported as `<AC> present but not ticked in <PR> — tick it with its evidence, or record that it is a human operations step`: the remaining step is the one the AC names, and for a human operations step that is not the implementer's. An AC with **no** text in the body is reported as `<AC> absent from the delivery PR — include the AC with evidence in one of the implementation PRs`: the implementer still owes it. The single old message ("missing from delivery PRs") collapsed the two states and sent human operations steps back to the implementer on every pass — that is what held task `c62e8f4e` at the queue's top candidate with a reason no assignee could act on. Implementation: `agents/workflows/feature-task/src/ac_parsing.rs` (`task_acs_vs_delivery_pr_failures`, `collect_unticked_delivery_ac_entries`).
 
 **Mechanical-evidence gate (doing → acceptance, task 5e35dc25):** after the lobster's `verify_delivery` runs the AC text / evidence annotation checks above, it runs the structural evidence gate in `agents/workflows/feature-task/src/ac_parsing.rs:mechanical_evidence_failures`. For each AC's parsed evidence it verifies (a) `(testID: <test_file>)` cites a test file in the PR diff, (b) `(not tested: <reason>)` remains an explicit human exception, (c) `(pr: <file_path>)` cites a file in the PR diff (`#N` and URL siblings are accepted by structure), and (d) `(not code: <reason>)` always passes. Ordinary test-name citations are execution evidence for GitHub CI and Ash; the lobster does not rerun them against its local checkout. Failures land in the same `[feature-task-progress-checklist]` bucket as the AC text checks — the assignee sees one comment per sweep with all structural + text problems grouped. **Gate ordering:** structural checks run first; if any fail, the lobster short-circuits and emits a `[qa-agent-blocked]` comment so the next sweep re-runs against a fresh PR state. Ash's structured `qa_agent` approval remains the semantic/external-check verification. Task 5e35dc25 is the full design; the gate's file/path checks remain lobster-side while test execution is owned by CI/Ash.
 
@@ -1118,6 +1381,37 @@ A code task implementation PR should:
 - update relevant `docs/systems/` docs, or include `[no-system-spec-change] <reason>`;
 - update the source audit ledger line if the task came from an audit.
 
+### Implementer capacity gate (feature + code tasks)
+
+Both the feature-task and code-task readiness stages run the same implementer-capacity check (`agents/workflows/feature-task/src/spec_check_ready.rs` — the call sites in `ready_checks` and `code_task_ready_checks`). The gate asks one question: **does this implementer still have room to take on another `doing` task?** The limit is `IMPLEMENTER_DOING_CAPACITY = 2`.
+
+**The counted set.** A task consumes a slot when ALL of these hold:
+
+- its status is `doing`;
+- it is assigned to the implementer being checked;
+- it is not `blocked` and not `dependencyBlocked`;
+- it has **not yet delivered** — see the delivery marker below.
+
+Everything else is ignored. In particular the count does **not** read `attentionOwners`: a `doing` task whose attention head names somebody else still consumes the implementer's slot until it delivers, and reconciling the attention stack cannot move the count at all (task `0d017d05`).
+
+**The delivery marker.** A task counts as *delivered* when one of its comments contains a line starting with `[implementer-prs]` (or its `[rowan-prs]` sibling) **and** that same **line** names a parseable GitHub PR URL. A marker line carrying no PR URL is **not** delivery — the marker records the intent, the URL records the delivery — so the task still consumes a slot. The URL must be on the **marker line** itself: an unrelated PR URL quoted elsewhere in the same comment does **not** make the task delivered, because matching the URL across the whole comment body would fail open and release a capacity slot on a stranger's URL. The marker vocabulary lives in one constant in the crate (`lobster_state.rs::DELIVERY_MARKERS`); one unit test pins that constant against the server's own source (`include_str!` over the delivery-evidence migration SQL) and a second pins the server clause's **line-scoped shape**, so the two copies cannot drift silently. The crate's rule is **stricter** than the server's clause — the server treats a line-start marker as delivery evidence with no URL requirement — so the crate can only ever count **more** tasks against the limit, never fewer. The divergence and its direction are recorded in `docs/specs/feature-task-capacity-gate-doing-count-tech-design.md` §4.5.
+
+**Delivery evidence comes from the detail route.** The Tasks API list route does not project comment bodies, so each candidate needs one detail-route read (`GET /tasks/:id`) before its delivery state is known. That read is bounded to the implementer's own `doing` candidates — never a board scan — so it does not re-create the bulk comment join that task `61a4a22b` measured and PR #1300 removed. A detail read that **fails** counts the candidate as undelivered (a capacity limit must not be released by a transport blip) and raises a warning naming the task id.
+
+**Failure policy.** When the count reaches the limit the gate emits exactly one failure string:
+
+```
+Implementer `<name>` already has <n> active task(s) in `doing` (limit 2).
+```
+
+The string is byte-stable: only the number moves. The count is also exposed on its own (`implementer_doing_capacity_count`), because the failure string only appears at the limit and the count would otherwise be unobservable below it.
+
+**Where the warning goes.** `LobsterState` has no persisted warning channel, so count-and-warn output is emitted on `stderr` (`eprintln!`, precedent `analytics.rs`). Adding a persisted field would change the lobster-state JSON shape and was out of scope for task `0d017d05`.
+
+**The gate is a start-work gate, so it does not apply to the current task when that task has already delivered.** The capacity question is *"does this implementer still have room to take on another `doing` task?"* — it guards the **start** of implementation work. A task whose implementation work has already landed (a delivery-marker line naming a PR) is not starting new work, so the gate is not evaluated for it at all (`capacity_gate_applies` in `agents/workflows/feature-task/src/spec_check_ready.rs`). This matters because `code-task-verify-delivery` is gated on the readiness stage's `criteriaMet`: with the capacity gate blocking a delivered task, the stage that would confirm the already-merged PR and close the task never runs — the task that fixes the capacity gate was itself blocked by the capacity gate, on a task whose work was already delivered (task `e3a3f373`). Merged-ness stays with `code-task-verify-delivery`; the gate only answers *"is new implementation work starting?"*. If the marker names an **unmerged** PR, verify-delivery blocks the task with an accurate fingerprint instead of the wrong capacity string. The counted set for *other* tasks is unchanged by this rule.
+
+**A stale failure fingerprint is retired on the no-transition path.** When a readiness stage concludes that no transition is needed (the task is already past `ready`), it still clears any `failureFingerprint` left over from an earlier sweep and writes the `[lobster-state]` comment so the latest state carries a null fingerprint (`retire_stale_fingerprint`). The fingerprint is otherwise cleared only by a *successful* transition, so a stale one used to survive forever on that path. The Tasks API's `delivery_evidence_blocks_qa` reads that fingerprint off the latest `[lobster-state]` comment, so a stale fingerprint kept suppressing the `qa_agent` gate row and the QA lane read as dark. The state comment is written only when a fingerprint is actually being retired, so the steady state stays silent.
+
 ### Content-task workflow
 
 Content tasks are dispatched by `agents/workflows/content-tasks/`. The dispatcher (`run.py`) discovers every active `taskType: content` task and runs `content-task.lobster.yaml` once per task. The pipeline is Python-driven (no Rust binary) because content work runs in Ivy's workspace rather than the Sindustries repo.
@@ -1359,6 +1653,7 @@ The `409 SPEC_CHECKSUM_MISMATCH` response names the task id, the stored `specChe
 | `services/tasks-api/prisma/migrations/*_add_task_list_revision/`, `.../*_add_tag_list_revision_trigger/` | The `TaskListRevision` singleton row and the statement-level triggers that advance it (`Task`, `TaskTag`, `Tag`) |
 | `services/tasks-api/scripts/measure-list-egress.mjs` | The seeded, repeatable before/after egress measurement harness (`npm run measure:list-egress`) |
 | `services/tasks-api/src/routes/tasks/_spec.ts` | Canonical AC checksum, marker-only exception (`descriptionsDifferOnlyByApprovalMarker`), drift detection |
+| `services/tasks-api/src/routes/tasks/_workstreams.ts` | The narrow Workstream `Branch:`/`PR:` parser and writer behind `PATCH /tasks/:id/workstreams` |
 | `services/tasks-api/src/app.ts` | App wiring (middleware, CORS, route mounting) |
 | `agents/workflows/feature-task/src/main.rs` | Rust CLI dispatch and shared crate types; gate, reconciliation, archive, and resync behavior lives in focused sibling modules |
 | `agents/workflows/feature-task/Cargo.toml` | Crate manifest, deps (`serde`, `serde_json`, `ureq`, `clap`, `toml`) |
@@ -1483,3 +1778,539 @@ TASKS_API_BASE_URL=http://localhost:4001/api/v1 \
 - Removed the `## System Spec` PR-body gate entirely (2026-07-26, Tom: "docs are too vague to enforce with checks/code") rather than patching the regex — `verify_delivery` no longer reads or blocks on this section; it is reviewer-judgment only going forward
 - PR #271 — `400 INVALID_TASK_ID` on malformed path UUIDs (`get`/`patch`/`delete`/`POST /comments`), shipped 2026-07-21
 - Task `e2aba106-e1f6-4faf-ad81-3e5bec1b4574` — Remove legacy task-description approval marker, shipped as a 4-PR sequence: WS0 (structured `TaskApproval` foundation), PR #420 (WS1: Tasks API description-handling freeze — auto-uncheck removed), PR #422 (WS2: lobster-side cleanup — `ApprovalMarker` enum dropped, `product_spec_approved_by_tom` renamed to `brain_spec_approved_by_tom`, 410-line deletion), and PR #423 (WS3: regression guard `scripts/check-no-legacy-approval-marker.mjs`, full system doc at `docs/systems/approvals.md`, AC4 bookmark-workflow structural assertion). The legacy task-description checkbox is no longer preserved, auto-unchecked, or rewritten by any code path. Brain-spec and bookmark-spec file-level checkboxes remain governed by the workflow bridges documented in `docs/systems/approvals.md`.
+
+
+## Research tasks — the action rule and the `[research-verdict]` closing convention
+
+A `research` task carries **no approval gates** (`research: []` above) and is
+dispatched by **no** lobster workflow. It is not implementation work, so there is no
+delivery PR: it closes on a **deliverable plus a verdict**.
+
+**The action rule.** The task queue (`agents/skills/ops/tasks-api/scripts/agent_task_queue.py`)
+classifies a research task with an explicit rule rather than letting it fall through
+to the terminal branch, and the reason string names the closing action:
+
+- no verdict yet → `ACTIONABLE` — *"research task has no [research-verdict] comment:
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*;
+- verdict posted → `ACTIONABLE` — *"research verdict is posted; close the task by
+  setting status to done (observed path: open -> done in one PATCH, no ladder)"*;
+- verdict not visible from this path → `ACTIONABLE` — *"research task: if a
+  [research-verdict] comment is posted, close it by setting status to done; otherwise
+  produce the deliverable named in the task description (research convention:
+  brain/research/<slug>.md), post a [research-verdict] comment naming the deliverable
+  and the ACs answered, then set status to done (observed path: open -> done in one
+  PATCH, no ladder)"*.
+
+  The compact projection ships no `hasResearchVerdict` fact yet (follow-up task
+  `b1316ee5-3645-4171-a10d-a4592402ec00`), so on that path the queue cannot tell
+  whether a verdict is posted. It says so rather than asserting that the verdict is
+  missing. The detail route reads the comment thread and stays precise.
+
+The closing path is observed, not asserted: on 2026-12-22 a live research task moved
+`open` → `done` in one PATCH, with no ladder (observation task
+`0978d20d-d471-4c5b-9344-951f572b3c1b`).
+
+**What an agent must produce to close a research task**
+
+1. The deliverable named in the task description (research convention:
+   `brain/research/<slug>.md`).
+2. A task comment whose first line is `[research-verdict] <one-line verdict>` naming
+   the deliverable and the ACs it answered.
+3. The status moved to `done`.
+
+**`UNCLASSIFIED`.** A task type with no action rule is classified `UNCLASSIFIED` —
+never `WAITING_EXTERNAL` — so an unowned task type is visibly unowned. It is never
+actionable and never a `topCandidate`; the queue JSON carries `classificationCounts`,
+`unclassifiedCount` and an `unclassified` list. `content` tasks are excluded: they
+are owned by the content-task lobster, not unowned. (Task `89e43146`.)
+
+
+## Task-detail hydration: compact projection by default
+
+Fleet task reads have two routes. `GET /tasks/:id` returns the whole resource
+including the full comment thread. `GET /tasks/:id/workflow-projection` returns
+a strict subset with the thread replaced by derived facts, and it supports
+ETag/304 revalidation.
+
+**The queue uses the projection by default.** `agent_task_queue.py` hydrates
+through `GET /tasks/:id/workflow-projection` unless a lane explicitly sets
+`TASKS_QUEUE_PROJECTION=0`. The default used to be off, and no real fleet
+lane ever set the flag -- so the cheap path shipped and nothing used it
+(task `f597a4a3` shipped the route; task `0e7a467f` flipped the default).
+Treat a default-off rollout flag as a bug when the flag guards a cost-saving
+path: shipping the cheap path does not reduce traffic when real callers never
+set it.
+
+Projection hydration is fail-closed. A projection read failure omits that task
+and increments `taskProjectionOmissionCount` in the queue envelope; the queue
+does not silently fall back to the raw detail route, because that fallback
+would hide an outage and restore the egress cost. A pass with a non-zero
+omission count is not admissible as an egress measurement.
+
+Readers that need the full comment thread stay on the detail route and say
+why: `agents/workflows/content-tasks/scripts/common.py` and `load_task.py`
+(parse lobster state from comment bodies), and the Tasks API CLI's `get` and
+`--summary` output (full resource contract and blocking-comment prose).
+`agents/workflows/content-tasks/scripts/check_off_quinn_acs.py` reads only the
+task `description`, so it reads it from the compact projection and keeps the
+detail route as a fallback for a task the projection cannot serve (an
+archived task, which the projection filters out). The per-caller audit table
+lives in `agents/skills/ops/tasks-api/SKILL.md`.
+
+### Measuring the change (task `0e7a467f` AC4)
+
+The baseline is the production `pg_stat_statements` entry for the raw detail
+route's comment-loading query: 70,352 calls / 2,160,711 rows over 14 days
+(measured since the Dec 10 stats reset). The post-deploy check re-reads the
+same query identity after a normal 24-hour heartbeat window and compares calls
+and rows; a measurement window shorter than a full heartbeat cycle, or one
+that includes a projection outage, is not evidence.
+
+### The Rust engine's per-task detail reads (task `ea61dc67` AC1)
+
+The Lobster's Rust engine (`agents/workflows/feature-task`) reads a task's
+**full detail** — including its whole comment thread — through
+`api_client::api_get_task` (`agents/workflows/feature-task/src/api_client.rs:176`),
+which is `GET /tasks/:id`. Every workflow-stage check that re-reads a task
+therefore pulls the comment thread back over the wire.
+
+**Scope (measured, not inherited).** The task description says "14+ sites
+across the workflow modules"; the real population is **19 live call sites
+across 6 modules**. The count is reproduced by:
+
+```bash
+git grep -n "api_get_task(" <ref> -- agents/workflows/feature-task/src \
+  | grep -v "pub(crate) fn api_get_task"
+```
+
+The filter matters: a bare `git grep api_get_task` returns **27** hits — 3
+doc comments in `api_client.rs`, 1 doc comment in `main.rs`, 3 `use`
+re-exports, and the definition itself. A count that includes the definition
+reports 20 call sites; one that includes only the doc comments reports 16.
+Either way the audit scope is wrong. `main.rs:619` names `api_get_task` in a
+doc comment and is **not** a caller.
+
+**Classification rule.** The class records what the refreshed resource is
+needed for **at that site** — the facts the site itself reads from the value
+before the value is replaced by the next read or leaves the function:
+
+- **(a)** genuinely redundant — the caller already holds the fresh resource
+  from a prior response and re-fetches only to refresh it;
+- **(b)** needs only status / gate / approval / description / assignee facts —
+  comment prose is irrelevant to the decision;
+- **(c)** genuinely reads comment bodies or markers — the full resource is
+  required.
+
+Where the audit is unsure, **(c) is the default**, because a site wrongly
+called (b) silently loses a marker.
+
+The class is a property of **one call site in one invocation**. It cannot
+express a read that is needed the first time and then repeated: a site that
+runs once per board member re-reads the same resource once per board member,
+and each of those reads is (c) at the site while all but the first are (a)
+redundancy **across invocations**. That second axis is recorded separately
+below — see *Run-level redundancy — invocation multiplicity*.
+
+#### The audit table
+
+| # | site | enclosing fn | preceding op | what the refreshed value is needed for at this site | class |
+|---|---|---|---|---|---|
+| 1 | `spec_check_ready.rs:126` | `spec_check` | `PATCH` status=`open` + `workflowHandoff` | the reverted task's status and handoff in the returned envelope | (b) |
+| 2 | `spec_check_ready.rs:237` | `ready_checks` | list of the implementer's active tasks | `is_delivered` → the `[implementer-prs]` / `[rowan-prs]` marker **and** its PR URL | **(c)** |
+| 3 | `spec_check_ready.rs:514` | `code_task_ready_checks_with_envelope` | list of the implementer's active tasks | same delivery-marker read as #2, on the capacity-gate path | **(c)** |
+| 4 | `spec_check_ready.rs:1343` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
+| 5 | `spec_check_ready.rs:1452` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
+| 6 | `spec_check_ready.rs:1482` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
+| 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
+| 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
+| 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
+| 10 | `verify_delivery.rs:648` | `invalidate_qa_approval_for_live_contradiction` | none (standalone CLI read) | the `qa_agent` grant, the assignee, the status (for `attention_stack_after_qa_revocation`) | (b) |
+| 11 | `verify_delivery.rs:1016` | `verify_delivery` | transition to `acceptance` that failed criteria | the delivery checklist, then `reconcile_workflow_attention` → the same two comment readers as #5 | **(c)** |
+| 12 | `brain_spec_lifecycle.rs:136` | `rewrite_description_and_refresh` | `PATCH` description | the rewritten description | (b) |
+| 13 | `brain_spec_lifecycle.rs:858` | `block_on_spec_drift_fluid` | `DELETE /tasks/:id/approvals/spec` | the revoked spec-approval row; the next read (#14) supersedes it | (b) |
+| 14 | `brain_spec_lifecycle.rs:915` | `publish_spec_approval_handoff` | `PATCH` `workflowHandoff`=product_spec_approver | the handoff | (b) |
+| 15 | `brain_spec_reconcile.rs:462` | `move_approved_chat_spec_if_needed` | `PATCH` description | the repaired description | (b) |
+| 16 | `brain_spec_reconcile.rs:510` | `move_approved_chat_spec_if_needed` | `PATCH` description | the moved spec's description | (b) |
+| 17 | `post_merge.rs:231` | `post_merge` | `PATCH` status=`doing` | the reverted task's status | (b) |
+| 18 | `post_merge.rs:261` | `post_merge` | `PATCH` status=`acceptance` | the moved task's status | (b) |
+| 19 | `feedback_aggregate.rs:95` | `feedback_aggregate` | spec-drift un-check | the un-checked spec | (b) |
+
+**Totals: (a) 0 — (b) 15 — (c) 4.** The column counts **single call sites**;
+the capacity-gate sites also carry a **run-level** multiplicity that a
+per-call-site column cannot express — see *Run-level redundancy — invocation
+multiplicity* below. The class-(c) sites are #2, #3, #5 and #11:
+the two capacity-gate closures (which read the `[implementer-prs]` marker
+through `is_delivered`) and the two sites whose refreshed value feeds
+`reconcile_workflow_attention`'s comment readers. **#13
+(`brain_spec_lifecycle.rs:858`) is (b), not (c):** the comment-reading
+consumer `structured_spec_reapproval_after_auto_revoke`
+(`brain_spec_lifecycle.rs:927`, called at `:773`) reads the **stage envelope's**
+task, which predates #13's refresh, and #13's refreshed value is superseded by
+#14 before any comment read.
+
+#### Run-level redundancy — invocation multiplicity
+
+The class column answers one question: **does this site need the full
+resource?** It cannot answer "is this resource read once, or once per board
+member?", because a call site's identity does not change when the same site
+runs once per board member inside a single run. That second question is the
+larger one for the capacity gate, and the first draft of this audit missed
+it: it recorded **(a) 0**, which reads as "no reuse lever exists".
+
+**The two capacity-gate sites (#2, #3) are the only sites with a run-level
+multiplicity.** `spec_check_ready.rs:237` and `:514` call
+`lobster_state::resolve_delivery_state` (`lobster_state.rs:182-221`) with
+the closure `|task_id| api_client::api_get_task(&args.base_url, task_id)`.
+The function keeps the candidates whose `status == "doing"` and whose
+`assignee` is the implementer (`lobster_state.rs:194-201`) and
+**detail-fetches each one** (`lobster_state.rs:202`) — the list route
+carries no comment bodies, so the marker read needs the detail route. The
+gate runs **once per stage-checked task**, and `list_all_active_tasks`
+(`lobster_state.rs:95-116`) returns the whole board
+(`status=open|ready|doing|acceptance&limit=10000`).
+
+One board sweep therefore fetches, for every board member, the detail of
+every **other** `doing` task of the same implementer. At the board shape
+measured on 2026-12-30 (110 active tasks; Rowan 76 tasks / 8 `doing`, Lox 11
+/ 4) one sweep is:
+
+- Rowan: 76 stage-checked tasks × 7 other `doing` candidates = **532**
+- Lox: 11 × 3 = **33**
+- **~565 detail reads per board sweep**
+
+of which the first read of each task is the (c)-necessary one and the rest
+are re-reads of a resource the same run already holds. That is the shape of
+the hourly `:12` wave: the production `pg_stat_statements` delta for the
+detail route's comment-loading query is **560 / 562 / 1 042 / 1 058** calls
+across four consecutive sweeps, and roughly **74 of every 75** reads of a
+given `doing` task inside one sweep are re-reads.
+
+**Why this is class (a) at run level.** By the definition above, (a) is "the
+caller already holds the fresh resource from a prior response and re-fetches
+only to refresh it". Across one sweep that is literally what happens: the
+second board member's capacity check re-reads the detail of the same
+`doing` task the first board member's check read moments earlier in the
+same run, to see whether a delivery marker landed. The class column stays
+**(c)** because the site genuinely reads a marker comment — dropping the
+fetch would lose the marker — but the repetition is redundant work that the
+run does not have to do.
+
+**What it changes for AC2 and AC3.** The two levers cut different costs:
+
+- **reuse** (evaluate each implementer's delivery state once per run):
+  ~565 detail reads per sweep → ~14 (one per `doing` task), about **40×**
+  fewer calls, with **no new API surface**;
+- **conditional read** (a validator on `GET /tasks/:id`): every remaining
+  read becomes a `304` and the heavy comment-loading query stops running —
+  the request count does not fall, the payload and query cost do.
+
+The reuse lever is the larger one on request count, and it is the one a
+per-call-site audit cannot see. It is not free: each stage check is a
+**separate process**, so the reuse needs a persistence design — a
+short-lived per-run cache, or a server-projected `delivered` flag — and it
+must respect the crate's own divergence note (`lobster_state.rs:155-158`):
+the crate's counted set is a strict subset of the server's delivered set, so
+a reused value can only ever count **more** against the capacity limit,
+never fewer.
+
+#### Design note A'' — evaluate each implementer's delivery state once per sweep
+
+The run-level axis above names the redundancy but not the fix, and the fix
+has one constraint that decides its whole shape: **the ~76 stage checks of
+a board sweep are 76 separate processes.** Inside one process each
+`doing` candidate is already fetched exactly once, so an in-process memo
+buys nothing — the reuse has to span processes, or the reads have to move
+to a source that is already shared.
+
+That leaves three shapes. The first two remove the reads; the third makes
+them cheap, and none of them excludes the others.
+
+**Option 1 — server-projected `delivered` flag (tasks-api-owned).** The
+Tasks API projects, per task, whether a delivery marker exists
+(`delivered: true`), computed server-side from the same marker comment
+thread the crate reads today. The capacity gate then needs only the board
+LIST it already performs (`lobster_state.rs:95-116`): the projected flag
+travels with the list payload, the detail route is never called, and a
+sweep costs ~0 detail reads instead of ~565. This is the only shape that
+also removes the counted-set divergence (`lobster_state.rs:155-158`): the
+server's delivered set becomes the single source of truth the crate counts
+against, instead of a strict subset it reconstructs from comment text.
+Cost: a new server-side contract (the projection's field set) and a
+tasks-api change — it needs the API owner, not only the workflow owner.
+
+**Option 2 — cross-process short-lived cache (Lobster-owned).** A shared
+cache keyed by task id → delivery-marker state, written by the first
+process that reads a candidate and read by the other 75 within the sweep.
+No server change, and the crate's shape stays as it is. Cost: the cache
+has to live somewhere all 76 processes can see, which is new
+infrastructure on the Lobster side, and it is stale by construction — a
+marker posted mid-sweep is missed. The staleness fails **safe** only
+because of the subset rule: a reused value can count more against the
+capacity limit, never fewer (`lobster_state.rs:155-158`), so a stale
+cache can block an implementer who has in fact delivered, but cannot admit
+one who has not.
+
+**Option 3 — conditional read on the same route (AC3).** A validator on
+`GET /tasks/:id` leaves the request count unchanged (~565 per sweep) and
+makes every one of those requests a `304`, so the heavy comment-loading
+query stops running. This composes with Option 1 or Option 2 and is the
+shape AC3 describes today.
+
+**What each shape leaves open.** Options 1 and 2 change the *call shape*
+of the capacity-gate sites (#2 and #3 of the audit table): the per-site
+class column would then read (a) for those two sites, because the gate
+would hold the resolved state rather than re-read it — the run-level axis
+stays the record of the multiplicity, the per-site column stays the
+record of what the site needs. Both options also need the affected
+call-site tests to pass unmodified (AC4), and the after-window
+measurement (AC5) would be a per-sweep drop from ~554-565 to ~14
+(Options 1/2) or a drop in the detail query's rows with the request count
+unchanged (Option 3).
+
+**The decision this note exists for.** Options 1 and 2 are the same
+reduction with different owners: Option 1 removes the reads and the
+divergence but needs a tasks-api contract change; Option 2 needs no
+server change but adds cross-process cache infrastructure and a staleness
+window. Option 3 is orthogonal and can land either way. Nothing here has
+been implemented — this is the option set for the design decision.
+
+#### Finding 1 — no class (a) cut at the call-site level
+
+The design's step 2 is "class (a) call sites: reuse the held resource … the
+call sites simply stop re-fetching." **The audit finds no class (a) site**, so
+that cut has an empty set at the call-site level. The cut exists one level
+up, at the invocation level — see *Run-level redundancy — invocation
+multiplicity* above — but it is a run-level reuse, not a per-site deletion.
+Two measured facts explain why no single call site can be cut:
+
+1. **The preceding write's response cannot replace the read.**
+   `PATCH /tasks/:id` re-reads the row with
+   `include: { tags, attentionOwners, approvals, dependencyInclude }`
+   (`services/tasks-api/src/routes/tasks.ts:874-884`) — **no `comments`** — and
+   answers `mapTask(task, …)` (`:1239`). The PATCH response therefore holds
+   every fact except the comment thread. Substituting it for the detail read
+   drops the thread.
+2. **The comment thread is load-bearing across the stage boundary.** The
+   stage envelope is the JSON the stage writes on stdout; the next stage
+   reads it back with `api_client::read_envelope()`
+   (`agents/workflows/feature-task/src/api_client.rs:109-113`, stdin) and
+   starts with `reconcile_workflow_attention(&args, &mut env)`. That call
+   reaches `reconciled_attention_owners` → `workflow_attention_owner`
+   (`spec_check_ready.rs:609-656`), which reads `implementer_pr_urls(task)`
+   (`product_spec_parsing.rs:500` — the `[implementer-prs]` / `[rowan-prs]`
+   markers) and `latest_lobster_delivery_failure(task)`
+   (`spec_check_ready.rs:708-781` — the `[lobster-state]`,
+   `[qa-agent-blocked]` and `[implementer-prs]` markers). **A stage envelope
+   whose `task` has no comment thread breaks the next stage's attention
+   reconciliation.**
+
+So a "redundant refresh" read cannot simply be deleted: it is the only place
+the envelope's thread is refreshed. The lever is not *fewer reads* but
+*cheaper reads* — which is what conditional reads on the **same route** do.
+
+#### Finding 2 — a route swap to the compact projection is not available either
+
+`GET /tasks/:id/workflow-projection` (`services/tasks-api/src/routes/tasks.ts:673`)
+already answers `304` against the per-task `task_projection_revision` row, and
+its payload is derived by the same helpers as the detail payload
+(`_workflowProjection.ts:536-577` carries `description`, `status`,
+`specChecksum`, `assignee`, `approvals`, `attentionOwners`). But it carries
+**no comment thread**, so by Finding 1's second fact a projection-shaped task
+cannot be the stage envelope's `task`. The projection can serve a **read-only
+side query** (as the queue does), not a stage's own task. The only shape that
+preserves the envelope contract is a conditional read on `GET /tasks/:id`
+itself: same route, same shape, `304` when the task is unchanged, and the
+client keeps the thread it already holds.
+
+`GET /tasks/:id` has **no** `ETag` and **no** `304` branch today — the only
+two conditional-read paths in the service are the list route
+(`tasks.ts:320-327`) and the projection route (`tasks.ts:703-716`). That is
+the server-side precondition AC3 depends on, and it is the open question to
+the design owner.
+
+#### Finding 3 — the projection's field set is documented wrong
+
+`docs/systems/tasks.md` says the projection excludes "`description`, comment
+threads, approval rows, attention-owner audit details, dependency references
+and `specChecksum`". The code says otherwise: `_workflowProjection.ts:536-577`
+includes `description`, `specChecksum`, `approvals` and `attentionOwners`, and
+the route's own comment (`tasks.ts:670-672`) states that the projection's
+`workflowGates`, `approvals` and `attentionOwners` "are identical to the detail
+route's". The doc paragraph is stale. The projection's real exclusions are the
+comment thread and the attention-owner audit details.
+
+#### AC1 guard
+
+AC1's verification also asks for "a test or lint [that] greps the call sites
+and fails if the table and the code disagree". That guard is
+`tests/test_lobster_refetch_audit_table.py` — a Python unittest that re-derives
+the live `api_get_task(` call sites from `agents/workflows/feature-task/src`
+and compares them with the table above, site by site:
+
+```bash
+python -m unittest discover -s tests -p 'test_lobster_refetch_audit_table.py'
+```
+
+It fails when a call site has no row, a row has no call site, a row's recorded
+`file:line` has drifted, a row's enclosing function no longer matches the
+code, a class is not one of (a)/(b)/(c), or the totals line disagrees with the
+rows. CI runs it unconditionally in the `python workflow tests` job, so a
+future call site cannot land without a row in this table.
+
+The guard earned its keep on its first run: the totals line in the first draft
+of this section said **(a) 0 — (b) 14 — (c) 5** while the rows said 15 (b) and
+4 (c). The rows are right (see the note on #13 above); the totals line was
+wrong and is corrected above.
+
+#### The Rust client's conditional-read transport (task `ea61dc67` AC3)
+
+The server half of a conditional read is a precondition (Finding 2 above); the
+**client half** is the Lobster's Rust transport module
+`agents/workflows/feature-task/src/api_conditional.rs` (PR #1343). `api_get`
+and `api_get_task` (`agents/workflows/feature-task/src/api_client.rs`) read
+through it, so every per-task read the engine makes can be conditional as
+soon as the route it reads emits a validator.
+
+**The contract**, deliberately identical to the Python client's
+`conditional_get_json` (`agents/skills/ops/tasks-api/tasks_api_client.py`):
+
+- a `200` that carries an `ETag` stores the validator and the body;
+- a `200` with **no** validator **drops** any older entry for that path — a
+  live body with no validator is not reusable, and keeping the older entry
+  would present a validator the server no longer recognises;
+- a `304` is the **only** thing that authorises reuse of a stored body — the
+  cache is never an offline fallback;
+- a `304` with no stored entry is a **protocol error**, not a fresh body;
+- every other failure propagates, and the last-good body is left untouched.
+
+**Storage.** One durable file, written atomically (temp file then rename) with
+owner-only `0600` permissions:
+`~/.openclaw/cache/tasks-api/feature-task-lobster/task-responses-v1.json`
+(override: `FEATURE_TASK_CACHE_PATH`). Entries are keyed by
+`(origin, credential scope, path)`. The credential scope is a SHA-256 digest
+of the `Authorization` header — the credential itself is never written to
+disk, so one caller's body can never be replayed for a caller holding a
+different credential. The path is part of the key, so a detail-route entry
+(`/tasks/:id`) and a projection-route entry
+(`/tasks/:id/workflow-projection`) can never be confused for one another even
+though they share one file.
+
+**What the transport buys today: a conditional read on the detail route.**
+`GET /tasks/:id` now emits a validator and has a `304` branch — the server
+half of AC3, shipped in the same PR as the client half. Before that change
+the service's only conditional paths were the list route
+(`tasks.ts:320-327`) and the projection route (`tasks.ts:703-716`), and on
+the detail route the transport therefore stored nothing: every read stayed a
+full `200`. The detail route's validator is described in the next section.
+
+**The transport picks no route.** It is route-agnostic and keyed by path, so
+the same module serves whichever route a call site ends up on. The per-site
+route selection — whether a call site should move to the compact projection
+route instead — is still open on task `ea61dc67`, and is recorded there, not
+here.
+
+#### The detail route's validator (task `ea61dc67` AC3 — the server half)
+
+`GET /tasks/:id` is the route the Lobster's Rust engine actually reads
+(`api_get_task`). It is the heaviest read in the fleet: it loads the task
+row, its tags, its **whole comment thread**, its approvals, its attention
+owners and its dependencies. The board sweep measured on task `ea61dc67`
+costs roughly **565** such reads per sweep, and the sweep is repeated by the
+engine's capacity gate once per stage-checked task.
+
+The route now answers a conditional request the same way the projection route
+already did:
+
+- the **durable per-task revision** (`TaskProjectionRevision`) is read
+  **before** the heavy query, so an unchanged task costs one small row read;
+- a matching `If-None-Match` is answered `304` **without** the comment
+  thread ever being loaded;
+- the validator is a weak `ETag` carrying a contract version, the per-task
+  revision, a hash of the resolved required-approvals policy and a hash of
+  the caller's authorization scope;
+- `Cache-Control: private, no-cache` and `Vary: Authorization` are set, so a
+  shared cache can never replay one scope's body to another scope.
+
+**The revision covers the whole payload.** The triggers that advance
+`TaskProjectionRevision` fire on writes to the task row, its tags, its
+comments, its approvals, its attention owners and its dependencies — exactly
+the set the detail route loads. The detail payload is a **superset** of the
+compact projection payload, so one per-task revision serves both routes and a
+write that changes the projection also changes the detail.
+
+**The detail and projection validators never cross-match.** Both routes read
+the same revision, so they would otherwise produce validators that differ
+only in the contract version — and a projection validator sent to the detail
+route would be answered `304` for a body the client never fetched, after
+which the client would replay the projection as the task detail and silently
+drop every comment. The detail route therefore carries its own contract
+version (`tasks-detail-v1`), distinct from the list (`tasks-summary-v2`) and
+projection (`tasks-projection-v1`) contracts.
+
+**A missing revision row is a deploy defect, not a cache miss.** If the
+revision row is absent but the task exists, the route answers `500` and logs
+the missing-migration error, rather than answering without a validator — a
+response with no validator would let a client hold a stale read forever. An
+unknown task id still answers `404`.
+
+## Reviewer capability and domain gate on PR open (2026-12-31, task `36c77c05`)
+
+**The gap.** `gh pr create --reviewer <login>` succeeds and GitHub records the
+request, so the `requested_reviewers` postcondition in `pr-open` passes — but a
+PR whose reviewer holds `read` on the repo can never reach the merge gate,
+because a read collaborator's APPROVE does not count toward
+`required_approving_review_count: 1`. Measured on `sindustries#1335`: the
+reviewers were `Stoff81` (admin), `ashstoffer` (**read**) and `ivystoffer`
+(write); only `rowanstoffer` and `Stoff81` ever satisfied the gate, and
+`ivystoffer` had no domain relevance to the ops/tasks-api paths that changed.
+Being a collaborator is not being capable.
+
+**The mechanism.** Three scripts under `agents/skills/dev/pr-open/scripts/` plus
+one registry, `agents/skills/dev/pr-open/reviewer-routing.json`:
+
+- `assert-opener-identity.sh` — the effective credential must authenticate as
+  the expected login AND come from this agent's own profile. A shared profile
+  can hold the same login (Lox and Quinn both used `quinnstoffer` before the
+  native per-agent identity landed), so a login-only check cannot detect a
+  borrowed credential.
+- `assert-reviewer-capability.py` — for every requested reviewer: the LIVE
+  `collaborators/<login>/permission` must meet the minimum for its registered
+  role (`write` for `blocking`, `read` for `visibility`); a `blocking`
+  reviewer's registered domains must cover the domain of the changed paths; and
+  the request set must contain at least one permission-capable, domain-relevant
+  blocking reviewer who is not the PR opener. A refusal names the offending
+  login. The changed-path set is **required**: an absent or empty set is a
+  refusal, not a skipped check, because a domain check with nothing to check
+  against cannot show a reviewer to be domain-relevant.
+- `open-pr.sh` — the single sanctioned entry point: identity check, reviewer
+  capability + domain check, `gh pr create`, then the `requested_reviewers`
+  REST postcondition. The first two run before the create; the postcondition
+  runs after it and **closes the PR** if GitHub recorded no reviewer, so a PR
+  is never left open without a reachable reviewer. Every step fails closed:
+  an unresolvable changed-path set is refused with the failed resolutions
+  named, because degrading the domain axis to permission-only is the #1335
+  shape this gate exists to stop.
+
+The registry declares each reviewer's role and domain coverage (`quinnstoffer`
+all domains; `rowanstoffer` ops/platform/general; `ivystoffer` content;
+`ashstoffer` and `loxstoffer` visibility because they hold `read`; `Stoff81`
+visibility) and maps changed paths to a domain by longest-prefix match
+(`content`, `ops`, `platform`, `general`).
+
+**Why the old check was not enough.** `requested_reviewers` is a presence
+check, and a presence check is satisfied by a reviewer who can never act on
+the PR. The postcondition now asserts the property the merge gate actually
+counts — write-or-better, plus domain relevance — instead of the presence of a
+name in a list.
+
+**A check that could not run is not a check that passed.** The first version
+of `open-pr.sh` resolved the changed paths with `git diff … || git diff … ||
+true`, so a failed resolution left an empty file, the domain axis was skipped
+with a note, and the reviewer was accepted anyway — degrading the gate to the
+permission-only check that is the #1335 shape. The same applies to the
+postcondition: the script used to print "refusing to leave PR open" while
+leaving the PR open. Both now fail closed and both are covered by regression
+cases in `agents/skills/dev/pr-open/tests/`.

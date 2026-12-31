@@ -56,7 +56,7 @@ Quinn has different names in different systems — use the right one per system,
 - **Credential storage:** the dedicated `gh-quinn` profile owns the credential in the host keychain; do not use an ambient `GITHUB_TOKEN` or `GH_TOKEN`.
 - Repo access: Stoffer-Industries/sindustries (Pull requests R/W, Contents R/W)
 - Repo access: Stoffer-Industries/workspace (Pull requests R/W, Contents R/W)
-- **Usage:** Prefix every GitHub command, including writes, with `GH_CONFIG_DIR=~/.config/gh-quinn gh ...`; verify `gh api user --jq '.login'` returns `quinnstoffer` before writes.
+- **Usage:** Prefix every GitHub command, including writes, with `env -u GITHUB_TOKEN -u GH_TOKEN GH_CONFIG_DIR="$HOME/.config/gh-quinn" gh ...`; verify `gh api user --jq '.login'` returns `quinnstoffer` before writes.
 - **No ambient fallback:** never set or rely on `GITHUB_TOKEN`/`GH_TOKEN` for Quinn operations. A missing or mismatched profile must fail closed rather than inherit another agent's credential.
 - **Shim:** `agents/lib/gh-with-agent-token.sh` scopes Quinn to `~/.config/gh-quinn` and removes ambient token variables. Do not bypass that identity boundary.
 
