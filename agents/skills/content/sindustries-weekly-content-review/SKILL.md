@@ -184,45 +184,30 @@ Read `docs/state-of-the-nation.md`. Using the ops notes already collected, apply
 
 After updating `docs/state-of-the-nation.md`, bundle ALL pending changes in the workspace repo into a single weekly commit and open a PR. This catches memory files, daily notes, HEARTBEAT updates, skill edits, and anything else that accumulated since the last commit.
 
+**Run the roll-up through the script — do not re-implement the sequence by hand.**
+
 ```bash
-cd /Users/quinnstoffer/.openclaw/workspace
-
-# Check for any uncommitted changes (tracked or untracked under memory/, docs/, agents/, skills/)
-if [ -n "$(git status --porcelain)" ]; then
-  BRANCH="chore/weekly-rollup-$(date +%Y-%m-%d)"
-  git checkout -b "$BRANCH" 2>/dev/null || git checkout "$BRANCH"
-
-  # Stage everything except secrets
-  git add --all
-  git reset HEAD .env* */.env* 2>/dev/null || true
-
-  git commit -m "chore(docs): weekly workspace roll-up $(date +%Y-%m-%d)
-
-- state-of-the-nation update
-- memory and daily notes
-- any accumulated skill/agent/doc edits"
-
-  git push -u origin "$BRANCH"
-
-  GITHUB_TOKEN="$QUINN_GITHUB_TOKEN" GH_CONFIG_DIR=~/.config/gh-quinn \
-    gh pr create \
-      --repo Stoffer-Industries/workspace \
-      --title "chore(docs): weekly workspace roll-up $(date +%Y-%m-%d)" \
-      --body "Weekly roll-up of all workspace changes from the content review cron.
-
-Includes:
-- state-of-the-nation updates (What Already Exists / Current Frictions)
-- memory files and daily notes accumulated this week
-- any skill, agent-def, or doc edits made since last commit
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)" \
-      --assignee quinnstoffer
-
-  git checkout main
-fi
+/Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/skills/content/sindustries-weekly-content-review/scripts/rollup_workspace.sh \
+  --summary "- Weekly content review created from the <window-start> through <window-end> window; N change items (X Quinn / Y Tom / Z defer)."
 ```
 
-If the branch already exists from a prior run this week, check out the existing branch, stage, and commit rather than creating a new one.
+The script stages the shared working tree through an **isolated index** (`GIT_INDEX_FILE`) and builds the commit with `git commit-tree`, so the shared checkout's HEAD, its real index and its working tree are never modified. There is no `git checkout` anywhere in it — so there is no checkout-back that can delete a working-tree file. If the branch already exists from a prior run this week, the script builds on that branch's tip instead of starting a new one.
+
+**Ordering — read this before changing the script.**
+
+1. **The daily memory note is APPENDED, never overwritten.** The summary line goes in with `>>`. A whole-file write replaces the note's contents and loses the day's append-only history; that is a second, independent way the roll-up destroys shared runtime state. The script asserts, after the write, that the note did not shrink and that every pre-run bullet anchor survived.
+2. **The roll-up never leaves the shared checkout on a branch and never checks out.** `git checkout -b <branch>` inside `~/.openclaw/workspace`, followed by `git checkout main`, deletes every path the branch tracked that main lacks — including `memory/YYYY-MM-DD.md` and its `.bak` backups, because `git add --all` had just staged them onto the branch. Do not reintroduce a checkout-back.
+3. **A roll-up run must never delete a shared runtime file.** If a change to this step can remove a file from the shared working tree, it is wrong, however convenient it looks. `scripts/verify_rollup_preserves_memory.sh` proves that property against the live workspace and must stay green.
+
+**Verification.**
+
+```bash
+/Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/skills/content/sindustries-weekly-content-review/scripts/verify_rollup_preserves_memory.sh
+```
+
+The check runs against the live shared checkout: it first reproduces the old deletion in a throwaway linked worktree (so the defect is shown to be real, not hypothetical), then proves that the new path leaves HEAD on `main`, keeps `memory/YYYY-MM-DD.md` and every `.bak` intact, and appends rather than overwrites.
+
+**Sibling task.** `3ebd08dc` owns the staging allow-list — the `git add --all` scope block marked in `scripts/rollup_workspace.sh`. Keep changes to that block confined to the marked region so the two tasks do not conflict.
 
 ---
 
