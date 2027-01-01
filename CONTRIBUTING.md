@@ -308,7 +308,7 @@ Avoid vague messages like `wip`, `misc`, `fix`, or `stuff`.
 
 ## Lockfile ownership
 
-The repository tracks eight lockfiles. Each tracked lockfile has exactly one owner and one frozen install path, and a dependency change goes through that path so a fresh checkout resolves the same dependency graph.
+The repository tracks seven lockfiles. Each tracked lockfile has exactly one owner and one frozen install path, and a dependency change goes through that path so a fresh checkout resolves the same dependency graph.
 
 | Lockfile | Owning workspace | Package manager | Authoritative | Frozen install path |
 | --- | --- | --- | --- | --- |
@@ -319,7 +319,6 @@ The repository tracks eight lockfiles. Each tracked lockfile has exactly one own
 | `packages/otel-node/package-lock.json` | `packages/otel-node` | npm | no — the root lock already covers it | none |
 | `services/tasks-api/package-lock.json` | `services/tasks-api` | npm | no — the root lock already covers it | none |
 | `agents/ash/pnpm-lock.yaml` | `agents/ash` | pnpm | no — no pnpm install path exists | none |
-| `services/tasks-api/pnpm-lock.yaml` | `services/tasks-api` | pnpm | no — no pnpm install path exists | none |
 
 Evidence for each row:
 
@@ -327,13 +326,13 @@ Evidence for each row:
 - `agents/ash` falls outside the root `workspaces` globs, so it installs on its own lock: that CI job caches `agents/ash/package-lock.json` and runs `npm ci --prefix agents/ash`.
 - The python workflow installs with `uv sync --frozen --extra dev` in `agents/workflows/cto-craft-tweet-drafts`, so `uv.lock` is that workspace's source of truth.
 - The three workspace-local npm locks above sit in directories the root `workspaces` globs already cover, so the root install is the only path that resolves their dependencies; no CI job installs from those directories.
-- No workflow runs a pnpm install, and CI asserts the repository is npm-only (`infra/cloud/scripts/tests/package-json-no-pnpm-pin.test.sh`). The two tracked `pnpm-lock.yaml` files are therefore consumed by no install path.
+- No workflow runs a pnpm install, and CI asserts the repository is npm-only (`infra/cloud/scripts/tests/package-json-no-pnpm-pin.test.sh`). The tracked `pnpm-lock.yaml` file is therefore consumed by no install path. The second tracked file, `services/tasks-api/pnpm-lock.yaml`, was deleted on 2027-01-02 (PR #1363): it recorded `proxy-addr` 2.0.7 and `body-parser` 1.20.6 — the exact versions AC1 and AC4 exist to eliminate — while resolving from no install path, and npm `overrides` do not apply to pnpm, so it could never carry the pins.
 
 Rules:
 
 - Change the manifest, then regenerate the lock through the frozen install path above — never hand-edit a lockfile.
 - Do not add a workspace-local npm lock for a directory the root `workspaces` globs already cover.
-- Do not regenerate the tracked `pnpm-lock.yaml` files, and do not introduce a pnpm install path. If a workspace needs a package manager other than npm or uv, raise it as a task instead of wiring a second install path silently.
+- Do not regenerate the tracked `pnpm-lock.yaml` file, and do not introduce a pnpm install path. If a workspace needs a package manager other than npm or uv, raise it as a task instead of wiring a second install path silently.
 
 ## Repo conventions
 

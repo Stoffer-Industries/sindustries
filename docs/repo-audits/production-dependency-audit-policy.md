@@ -6,12 +6,12 @@
 
 ## Why this policy exists
 
-`npm audit` on this repo reports **92 findings in the production closure**
-(4 critical, 26 high, 62 moderate). That raw count cannot be triaged:
+`npm audit` on this repo reports **88 findings in the production closure**
+(3 critical, 23 high, 62 moderate). That raw count cannot be triaged:
 
-- three of the four criticals are **Windows-only or build tooling**
-  (`cross-spawn`, `shell-quote`, `tar` — the Expo CLI / eslint / jsdom tree),
-  and we deploy Linux;
+- all three criticals are **Windows-only or build tooling** (`cross-spawn` —
+  Windows-only, reached through the build tooling tree; `shell-quote`, `tar` —
+  the Expo CLI / jsdom tree), and we deploy Linux;
 - the majority of the highs are **build tooling or browser-only libraries**;
 - a handful are **directly on a request path** and are exploitable in
   production.
@@ -34,8 +34,13 @@ what to fix. The number that matters is the **reachable** one.
 4. **Every actionable critical/high finding must be either fixed or explicitly
    accepted** with a written rationale in
    `docs/repo-audits/production-dependency-audit-baseline.json`.
-5. **The gate fails** when a new actionable critical/high finding appears, or
-   when an actionable finding that was supposed to be fixed is still present.
+5. **The gate fails** when a new actionable critical/high finding appears, when
+   an actionable finding that was supposed to be fixed is still present, or
+   when an actionable critical/high carries no decision. A classification is
+   not a decision: a finding that was recorded `triaged` or `not-actionable`
+   while it was moderate (or out of any shipped closure) fails the gate once it
+   is actionable, until it is recorded as `fixed` or `accepted` with a
+   rationale.
 
 ## How to run it
 
@@ -70,6 +75,3 @@ CI wiring status, stated plainly:
   recorded, not gated. A future Expo upgrade may change this.
 - The `@opentelemetry/sdk-node` 0.303.0 major jump. It is tracked separately
   from the pins, because it is a breaking change for every service.
-- The zod 3 -> 4 migration. The advisory range is `<4.6.6`, and zod shipped no
-  3.x backport, so closing it means migrating two services' validation code.
-  It is a separate slice, not a pin.

@@ -1624,6 +1624,15 @@ jobs:
         # network.
         run: node --test scripts/test/express-body-limits.test.mjs
 
+      - name: Run production-dependency audit gate decision test
+        # Task 1cbf0b19: an in-scope critical/high finding must carry a
+        # DECISION - `fixed`, or `accepted` with a written rationale. A baseline
+        # entry classified `triaged` or `not-actionable` used to pass the gate
+        # with no decision once it escalated to critical/high or moved into a
+        # shipped closure. The test drives the exported decision rule, so it
+        # needs no `npm audit`, no network and no credential.
+        run: node --test scripts/test/production-dependency-audit-gate.test.mjs
+
       - name: Run PR opener identity contract test
         run: bash agents/skills/dev/pr-open/tests/test_assert_opener_identity.sh
 

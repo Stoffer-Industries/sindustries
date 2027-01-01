@@ -109,6 +109,16 @@ const FIXED = {
       'GHSA-hrxw-jjj6-2g2j (SAFE_FOR_TEMPLATES bypass). apps/tasks renders user-authored ' +
       'markdown through DOMPurify. Pinned to >=3.4.19 with a regression test for the named shapes.',
   },
+  zod: {
+    advisories: ['https://github.com/advisories/GHSA-mrhx-c7xc-m3w5'],
+    severity: 'high',
+    rationale:
+      'GHSA-mrhx-c7xc-m3w5: memory exhaustion while validating oversized constrained collections. ' +
+      'The advisory range is <4.6.6 and zod published no 3.x backport, so the only closure was the ' +
+      'zod 3 -> 4 migration: services/tasks-api and services/content-scheduler-api now run zod ' +
+      '4.6.7. zod is used in both services only for env-schema parsing (src/config/env.ts), so the ' +
+      'migration changes no request contract.',
+  },
 };
 
 /**
@@ -117,16 +127,6 @@ const FIXED = {
  * what the exposure is, why it is accepted now, and what closes it.
  */
 const ACCEPTED = {
-  zod: {
-    requestPath: true,
-    rationale:
-      'GHSA-mrhx-c7xc-m3w5: memory exhaustion while validating oversized constrained collections. ' +
-      'The advisory range is <4.6.6 and zod published no 3.x backport, so closing it is a zod ' +
-      '3 -> 4 migration of tasks-api and content-scheduler-api. ACCEPTED pending that migration: ' +
-      'the request body that feeds the validator is already bounded (tasks-api 100kb, ' +
-      'content-scheduler-api 1mb), so a collection large enough to exhaust memory cannot be ' +
-      'delivered in one request. Owner: Rowan.',
-  },
   '@opentelemetry/propagator-jaeger': {
     requestPath: true,
     rationale:
@@ -184,6 +184,53 @@ const ACCEPTED = {
       '(configuration), not from a request. ACCEPTED pending the ajv upgrade.',
   },
 };
+
+/**
+ * The gate's decision rule for one CURRENT in-scope critical/high finding.
+ *
+ * Policy rule 4: an actionable critical/high must carry a DECISION — it is
+ * either `fixed` (closed by a pin) or `accepted` with a written rationale.
+ *
+ * The rule is deliberately strict about a baseline entry that was classified
+ * rather than decided. `triaged` and `not-actionable` are classifications that
+ * only ever applied while a finding was moderate, or out of any shipped
+ * closure; if such a finding later escalates to critical/high, or moves into
+ * a shipped closure, it has become actionable and must be re-decided. Treating
+ * the old classification as a decision let an escalating finding pass the
+ * gate silently.
+ *
+ * @param {object|null} known the baseline entry for this package, or null
+ * @param {object} finding the current finding
+ * @returns {string|null} the failure message, or null when the finding is OK
+ */
+export function evaluateBaselineDecision(known, finding) {
+  if (!known) {
+    return (
+      `NEW in-scope ${finding.severity} finding: ${finding.package} ` +
+      `(closure: ${finding.closure}, reachable from ${finding.reachableFrom.join(', ') || 'unknown'})`
+    );
+  }
+  if (known.decision === 'fixed') {
+    return (
+      `${finding.package} was decided fixed but is present again ` +
+      `(closure: ${finding.closure}) — the fix regressed`
+    );
+  }
+  if (known.decision !== 'accepted') {
+    return (
+      `${finding.package} is in scope (${finding.closure}, ${finding.severity}) but its baseline ` +
+      `decision is '${known.decision || 'none'}' — an in-scope critical/high must be recorded as ` +
+      'fixed or accepted with a written rationale'
+    );
+  }
+  if (!known.rationale) {
+    return (
+      `${finding.package} is in scope (${finding.closure}, ${finding.severity}) and accepted, but ` +
+      'the acceptance carries no written rationale'
+    );
+  }
+  return null;
+}
 
 function fail(message, code = 2) {
   process.stderr.write(`${message}\n`);
@@ -369,7 +416,9 @@ function main() {
     const roots = (closures.get(name) || []).slice().sort();
     current.set(name, {
       package: name,
-      severity: 'critical',
+      // The advisory's own severity, so the record does not inflate a closed
+      // finding into a critical one.
+      severity: entry.severity || 'critical',
       isDirect: false,
       closure: closureBucket(roots),
       onRequestPath: true,
@@ -424,26 +473,8 @@ function main() {
   const auditPresent = new Set(findings.map((f) => f.package));
   for (const finding of inScope.filter((f) => auditPresent.has(f.package))) {
     const known = baselineByPackage.get(finding.package);
-    if (!known) {
-      failures.push(
-        `NEW in-scope ${finding.severity} finding: ${finding.package} ` +
-          `(closure: ${finding.closure}, reachable from ${finding.reachableFrom.join(', ') || 'unknown'})`,
-      );
-      continue;
-    }
-    if (known.decision === 'fixed') {
-      failures.push(
-        `${finding.package} was decided fixed but is present again ` +
-          `(closure: ${finding.closure}) — the fix regressed`,
-      );
-      continue;
-    }
-    if (known.decision === 'open' || !known.rationale) {
-      failures.push(
-        `${finding.package} is in scope (${finding.closure}, ${finding.severity}) with no recorded ` +
-          'decision — record it as fixed or accepted with a rationale',
-      );
-    }
+    const failure = evaluateBaselineDecision(known, finding);
+    if (failure) failures.push(failure);
   }
 
   const resolved = (baseline.findings || [])
@@ -464,4 +495,9 @@ function main() {
   return 0;
 }
 
-process.exit(main());
+// Run the gate only when this file is the entry point. The rule above is
+// imported by scripts/test/production-dependency-audit-gate.test.mjs, which
+// needs the decision logic without an `npm audit` network call.
+const invokedDirectly =
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) process.exit(main());
