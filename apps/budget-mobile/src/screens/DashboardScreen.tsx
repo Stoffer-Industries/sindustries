@@ -25,6 +25,7 @@ import {
   type AkahuAccountNeedingReauth,
   type AkahuSyncResult
 } from '../state/akahuReconnect';
+import { parseThresholdCents } from '../state/balanceAlertThreshold';
 import { useSession, type Session } from '../state/SessionContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
@@ -272,9 +273,9 @@ export function DashboardScreen({ navigation }: Props) {
 
   async function handleSaveAlert() {
     if (!session || !selectedCardId) return;
-    const thresholdCents = Math.round(parseFloat(editorState.amount.replace(/[^0-9.]/g, '')) * 100);
-    if (!thresholdCents || thresholdCents <= 0) {
-      Alert.alert('Invalid amount', 'Enter a threshold amount greater than $0.');
+    const thresholdCents = parseThresholdCents(editorState.amount);
+    if (thresholdCents === null) {
+      Alert.alert('Invalid amount', 'Enter a non-zero threshold amount (negative values are allowed for credit-card accounts).');
       return;
     }
     setSavingAlert(true);

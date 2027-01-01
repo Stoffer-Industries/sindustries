@@ -226,6 +226,33 @@ describe('budget-api ownership contract (task f39a20a7) — same-user success + 
       expect(res.status).toBe(404);
       expect(mocks.prisma.balanceAlertConfig.upsert).not.toHaveBeenCalled();
     });
+
+    // Task 1a06bfdc: a credit-card account carries a naturally negative
+    // balance, so "less than -$500" needs a negative thresholdCents to
+    // reach the config row. The mobile client's parsing fix is a no-op if
+    // this route still rejects a negative value with 400.
+    it('returns 200 for a negative thresholdCents (credit-card balance alert)', async () => {
+      const res = await request(createApp())
+        .post(`/api/v1/cards/${CARD_1.id}/alert-config`)
+        .set('Authorization', `Bearer ${TOKEN_USER_1}`)
+        .send({ condition: 'less-than', thresholdCents: -50_000 });
+      expect(res.status).toBe(200);
+      expect(mocks.prisma.balanceAlertConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ thresholdCents: -50_000 }),
+          update: expect.objectContaining({ thresholdCents: -50_000 })
+        })
+      );
+    });
+
+    it('returns 400 for a zero thresholdCents', async () => {
+      const res = await request(createApp())
+        .post(`/api/v1/cards/${CARD_1.id}/alert-config`)
+        .set('Authorization', `Bearer ${TOKEN_USER_1}`)
+        .send({ condition: 'less-than', thresholdCents: 0 });
+      expect(res.status).toBe(400);
+      expect(mocks.prisma.balanceAlertConfig.upsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('DELETE /cards/:cardId/alert-config — AC1', () => {
