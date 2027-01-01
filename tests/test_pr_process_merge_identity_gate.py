@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
 import stat
 import subprocess
 import sys
@@ -21,6 +22,8 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_PATH = REPO_ROOT / "agents/skills/dev/pr-process/SKILL.md"
 GATE_PATH = REPO_ROOT / "agents/skills/dev/pr-process/scripts/assert_merge_identity.py"
+SHIM_PATH = REPO_ROOT / "agents/lib/gh-with-agent-token.sh"
+ORCHESTRATION_DOC = REPO_ROOT / "docs/systems/agent-orchestration.md"
 
 
 def skill_text() -> str:
@@ -119,6 +122,97 @@ class MergeIdentityGateTests(unittest.TestCase):
         self.assertIn("An open PR is NOT evidence that nobody queued it", merge)
         self.assertIn("mergeQueueEntry", merge)
         self.assertIn("mergeCommit.oid", merge)
+
+
+class WriteIdentityGateTests(unittest.TestCase):
+    """The shim's write identity gate (task b1d98dc5).
+
+    Two holes were found in review on PR #1357 and are pinned here:
+
+      1. `gh api <path> --input <file>` POSTs with no method flag, so it must
+         be classified as a WRITE and identity-gated.
+      2. When the agent identity cannot be resolved at all, the gate used to
+         be SKIPPED and the write ran under the default profile's account —
+         the #1354 failure mode verbatim. It must now fail closed.
+    """
+
+    def _classify(self, *args: str) -> int:
+        """Return the shim's write/read verdict for a `gh` invocation.
+
+        `__gh_shim_is_write_command` returns 0 for a write and 1 for a read.
+        """
+        quoted = " ".join(shlex.quote(a) for a in args)
+        script = f'source "{SHIM_PATH}"\n__gh_shim_is_write_command {quoted}\n'
+        proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+        return proc.returncode
+
+    def test_gh_api_with_input_is_a_write(self):
+        self.assertEqual(
+            self._classify("api", "/repos/x/y", "--input", "body.json"),
+            0,
+            "`gh api --input` POSTs, so it must be identity-gated as a write",
+        )
+
+    def test_gh_api_with_input_equals_form_is_a_write(self):
+        self.assertEqual(self._classify("api", "/repos/x/y", "--input=body.json"), 0)
+
+    def test_gh_api_with_a_field_is_a_write(self):
+        self.assertEqual(self._classify("api", "/repos/x/y", "-f", "title=x"), 0)
+
+    def test_gh_api_with_a_mutation_is_a_write(self):
+        self.assertEqual(self._classify("api", "graphql", "-f", "query=mutation{}"), 0)
+
+    def test_gh_api_with_a_non_get_method_is_a_write(self):
+        self.assertEqual(self._classify("api", "/repos/x/y", "-X", "POST"), 0)
+        self.assertEqual(self._classify("api", "/repos/x/y", "--method", "DELETE"), 0)
+        self.assertEqual(self._classify("api", "/repos/x/y", "--method=PATCH"), 0)
+
+    def test_bare_gh_api_is_a_read(self):
+        self.assertEqual(self._classify("api", "/repos/x/y"), 1)
+
+    def test_explicit_get_gh_api_is_a_read(self):
+        self.assertEqual(self._classify("api", "/repos/x/y", "--method", "GET"), 1)
+        self.assertEqual(self._classify("api", "/repos/x/y", "--method=GET"), 1)
+
+    def test_unresolved_agent_write_fails_closed(self):
+        """No agent identity -> no expected login -> the write is refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            log = tmp_path / "gh.log"
+            stub = tmp_path / "gh"
+            stub.write_text(
+                "#!/usr/bin/env bash\n"
+                f'printf \'%s\\n\' "$*" >> "{log}"\n'
+                "if [[ \"${1:-}\" == \"api\" && \"${2:-}\" == \"user\" ]]; then\n"
+                "  printf '%s\\n' rowanstoffer\n"
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            stub.chmod(stub.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+            script = (
+                f'export PATH="{tmp_path}:$PATH"\n'
+                f'export HOME="{tmp_path}"\n'
+                "unset GH_SHIM_AGENT OPENCLAW_AGENT_ID CODEX_HOME AGENT_ID\n"
+                "unset GITHUB_TOKEN GH_TOKEN GH_CONFIG_DIR\n"
+                f'source "{SHIM_PATH}"\n'
+                "gh pr create --title x --body y\n"
+            )
+            proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            self.assertIn("agent identity could not be resolved", proc.stderr)
+            recorded = log.read_text(encoding="utf-8") if log.exists() else ""
+            self.assertNotIn("pr create", recorded, "the write reached gh; it must be refused first")
+
+    def test_system_doc_records_the_default_profile_account_and_input_rule(self):
+        text = ORCHESTRATION_DOC.read_text(encoding="utf-8")
+        self.assertIn("`--input`", text)
+        self.assertIn("quinnstoffer", text)
+        self.assertNotIn(
+            "resolves to `rowanstoffer`",
+            text,
+            "the default profile's account is documented wrong (review finding 3)",
+        )
 
 
 if __name__ == "__main__":
