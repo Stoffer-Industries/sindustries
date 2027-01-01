@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-01T21:08:53.950Z",
+  "generatedAt": "2027-01-01T21:35:00.964Z",
   "lockfileVersion": 3,
   "auditTotals": {
     "info": 0,
@@ -11,8 +11,8 @@
   },
   "counts": {
     "productionFindings": 88,
-    "recordedFindings": 91,
-    "inScopeCriticalHigh": 10
+    "recordedFindings": 92,
+    "inScopeCriticalHigh": 11
   },
   "serverRoots": [
     "services/tasks-api",
@@ -1641,6 +1641,22 @@
       ],
       "advisories": [],
       "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "zod",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "fixed",
+      "reachableFrom": [
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
+      ],
+      "rationale": "GHSA-mrhx-c7xc-m3w5: memory exhaustion while validating oversized constrained collections. The advisory range is <4.6.6 and zod published no 3.x backport, so the only closure was the zod 3 -> 4 migration: services/tasks-api and services/content-scheduler-api now run zod 4.6.7. zod is used in both services only for env-schema parsing (src/config/env.ts), so the migration changes no request contract."
     }
   ]
 }
