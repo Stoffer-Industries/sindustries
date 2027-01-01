@@ -1614,6 +1614,16 @@ jobs:
             sudo apt-get install -y --no-install-recommends perl
           fi
 
+      - name: Run Express body-parser limit contract test
+        # Task 1cbf0b19: every shipped Express service must set an explicit,
+        # VALID body-parser limit. GHSA-v422-hmwv-36x6: body-parser silently
+        # disables size enforcement when the `limit` option is not a valid
+        # byte-size value, so a service that passes a missing or malformed
+        # limit is unbounded. The test reads the service sources from the
+        # checked-out tree, so it needs no install, no credential and no
+        # network.
+        run: node --test scripts/test/express-body-limits.test.mjs
+
       - name: Run PR opener identity contract test
         run: bash agents/skills/dev/pr-open/tests/test_assert_opener_identity.sh
 

@@ -50,10 +50,18 @@ node scripts/audit/production-dependency-audit.mjs --report
 node scripts/audit/production-dependency-audit.mjs --write-baseline
 ```
 
-CI runs the gate on every change that touches `package.json`,
-`package-lock.json`, `apps/**`, `packages/**` or `services/**` — the same
-filter the platform release uses, so a dependency bump cannot ship without the
-gate running against it.
+CI wiring status, stated plainly:
+
+- The **body-parser limit guard** (`scripts/test/express-body-limits.test.mjs`)
+  runs in the `offline-contract-tests` CI job. It is offline by construction: it
+  reads the service sources from the checked-out tree.
+- The **audit gate itself is not yet wired into CI.** `npm audit` needs network
+  access and the gate needs its own merge-gate registration, so until that
+  exists the gate is a **documented manual gate** — run it before merging any
+  change that touches `package.json`, `package-lock.json`, `apps/**`,
+  `packages/**` or `services/**`. That is the fallback the approved tech
+  design allows ("a documented manual gate if CI wiring is heavier than the
+  policy"), and the CI job is the tracked follow-up.
 
 ## What is NOT covered
 
