@@ -18,12 +18,14 @@
 # **UNSAFE ON THIS HOST:** `env -u GH_TOKEN -u GITHUB_TOKEN gh ...` WITHOUT
 # `GH_CONFIG_DIR` is not a safe way to drop an ambient credential. It strips
 # the token AND leaves `GH_CONFIG_DIR` unset, so `gh` falls back to the
-# DEFAULT profile `~/.config/gh` — on this host that profile's account is
-# the DEFAULT profile's account instead of the agent's own. At the time of the
-# #1354 incident (2026-12-31T22:41Z) that account was `quinnstoffer`; measured
-# live on 2027-01-01 it resolves to `rowanstoffer` — wrong for every agent
-# except Rowan either way. That is
-# exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
+# DEFAULT profile `~/.config/gh` — a profile whose account is NOT the calling
+# agent's own. Measured live on 2027-01-01 with the profile dir unset
+# (`env -u GH_TOKEN -u GITHUB_TOKEN -u GH_CONFIG_DIR gh api user --jq .login`)
+# that default profile resolves to `quinnstoffer`; at the time of the #1354
+# incident (2026-12-31T22:41Z) it also resolved to `quinnstoffer`. Which
+# account the default profile holds is beside the point: it is never the
+# agent's own account, so a write that lands there acts as somebody else.
+# That is exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
 # `merged actor=quinnstoffer` on merge commit `d67dcd83`.
 #
 # Two defects are closed here:
@@ -52,8 +54,10 @@
 # `agents/lib/tests/test_gh_with_agent_token.sh` with a stubbed `gh` on PATH.
 
 # Allow-list of agents whose `gh` calls this shim re-scopes. Unknown agents and
-# agents without a dedicated profile fail closed when an ambient credential is
-# present instead of silently impersonating the host's default account.
+# agents without a dedicated profile fail closed instead of silently
+# impersonating the host's default account: a WRITE is refused when the agent
+# identity cannot be resolved at all, and when it can be resolved but has no
+# profile of its own.
 # Detect the calling agent. Resolution order:
 #   1. `GH_SHIM_AGENT` env var (explicit override; tests use this).
 #   2. `OPENCLAW_AGENT_ID` when the runtime exposes it directly.
@@ -148,16 +152,36 @@ __gh_shim_is_write_command() {
     cache)    case "${sub}" in delete) return 0 ;; esac ;;
     git-push) return 0 ;;
     api)
-      # `gh api` mutates when a method, a field, or a GraphQL mutation is
-      # present. A bare `gh api <path>` defaults to GET and stays a read.
-      for a in "$@"; do
-        case "${a}" in
-          -X|--method|-f|--field|-F|--raw-field) return 0 ;;
-          POST|PUT|PATCH|DELETE) return 0 ;;
+      # `gh api` mutates when a method, a field, a request body, or a GraphQL
+      # mutation is present. A bare `gh api <path>` defaults to GET and stays
+      # a read, but `gh api <path> --input <file>` POSTs even with NO method
+      # flag (measured on this host 2027-01-01:
+      # `gh api --verbose <path> --input body.json` -> `> POST <path>`), so
+      # `--input` counts as a write. An explicit `--method GET` is a read;
+      # anything else is a write.
+      local api_arg api_method="" api_next_is_method=0
+      for api_arg in "$@"; do
+        if [[ "${api_next_is_method}" -eq 1 ]]; then
+          api_method="$(printf '%s' "${api_arg}" | tr '[:upper:]' '[:lower:]')"
+          api_next_is_method=0
+          continue
+        fi
+        case "${api_arg}" in
+          -X|--method) api_next_is_method=1 ;;
+          --method=*) api_method="$(printf '%s' "${api_arg#--method=}" | tr '[:upper:]' '[:lower:]')" ;;
+          --input|--input=*|-f|--field|-F|--raw-field) return 0 ;;
           *mutation*) return 0 ;;
         esac
       done
-      return 1 ;;
+      # A trailing `-X`/`--method` with no value is malformed; refuse to
+      # guess and treat it as a write.
+      if [[ "${api_next_is_method}" -eq 1 ]]; then
+        return 0
+      fi
+      case "${api_method}" in
+        get|"") return 1 ;;
+        *) return 0 ;;
+      esac ;;
   esac
   return 1
 }
@@ -169,7 +193,7 @@ __gh_shim_is_write_command() {
 __gh_shim_assert_write_identity() {
   local agent="${1:-}" wrapper="${2:-}" expected profile actual token_var token_value
   if [[ -z "${agent}" ]]; then
-    printf 'gh-with-agent-token: refusing write: agent identity could not be resolved\n' >&2
+    printf 'gh-with-agent-token: refusing write: agent identity could not be resolved — set GH_SHIM_AGENT=<agent> (or OPENCLAW_AGENT_ID / CODEX_HOME / AGENT_ID) so the write can be proved to act as that agent\n' >&2
     return 1
   fi
   expected="$(__gh_shim_expected_login "${agent}" || true)"
@@ -247,7 +271,16 @@ gh() {
   # runs (task b1d98dc5, PR #1354).
   local agent
   agent="$(__gh_shim_resolve_agent || true)"
-  if [[ -n "${agent}" ]] && __gh_shim_is_write_command "$@"; then
+  if __gh_shim_is_write_command "$@"; then
+    # FAIL CLOSED when the agent identity cannot be resolved. There is no
+    # expected login, no profile and therefore no way to prove which account
+    # the write would act as — so the write is refused rather than allowed to
+    # fall through to the default profile's account (task b1d98dc5, the #1354
+    # failure mode).
+    if [[ -z "${agent}" ]]; then
+      printf 'gh-with-agent-token: refusing write: agent identity could not be resolved — set GH_SHIM_AGENT=<agent> (or OPENCLAW_AGENT_ID / CODEX_HOME / AGENT_ID) so the write can be proved to act as that agent\n' >&2
+      return 1
+    fi
     __gh_shim_assert_write_identity "${agent}" "${wrapper}" || return 1
   fi
 

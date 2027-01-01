@@ -120,6 +120,39 @@ run_shim_write() {
   ) >"${LOG_FILE}" 2>&1
 }
 
+# Runs an arbitrary gh invocation through the shim and records the exit code.
+# Usage: run_shim_cmd <env-assignment>... -- <gh args...>
+# An env assignment of the form `VAR=` exports an empty value, which the
+# agent resolver treats as unset (that is how the "unresolved agent" case is
+# expressed).
+run_shim_cmd() {
+  : >"${LOG_FILE}"
+  unset -f gh gh-with-agent-token 2>/dev/null || true
+
+  (
+    export PATH="${STUB_DIR}:/usr/bin:/bin"
+    export HOME="${TMPDIR_TEST}/agent-home"
+    mkdir -p "${HOME}"
+    cmd_args=()
+    seen_sep=0
+    for kv in "$@"; do
+      if [[ "${seen_sep}" -eq 1 ]]; then
+        cmd_args+=("${kv}")
+        continue
+      fi
+      if [[ "${kv}" == "--" ]]; then
+        seen_sep=1
+        continue
+      fi
+      export "${kv?}"
+    done
+    source "${SHIM}"
+    local_code=0
+    gh "${cmd_args[@]}" || local_code=$?
+    printf 'EXIT=%s\n' "${local_code}"
+  ) >"${LOG_FILE}" 2>&1
+}
+
 # Creates a per-agent gh profile directory inside the test HOME.
 make_profile() {
   mkdir -p "${TMPDIR_TEST}/agent-home/.config/gh-${1}"
@@ -338,6 +371,75 @@ run_shim \
   "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped"
 assert_log_contains 'argv: api|user|--jq|.login'
 pass "rowan read without a profile: reads are not identity-gated"
+
+# Case 15: `gh api <path> --input <file>` POSTs with no method flag, so it
+# must be classified as a WRITE and identity-gated. A mismatched acting
+# account is refused before the request reaches GitHub (task b1d98dc5).
+make_profile rowan
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=quinnstoffer" \
+  -- api /repos/x/y --input body.json
+assert_log_contains 'refusing write: acting account quinnstoffer does not match the expected account rowanstoffer'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: api|/repos/x/y|--input|body.json'
+pass "gh api --input is gated as a write and refused on identity mismatch"
+
+# Case 15b: the same call with the agent's OWN account is allowed through.
+make_profile rowan
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=rowanstoffer" \
+  -- api /repos/x/y --input body.json
+assert_log_contains 'argv: api|/repos/x/y|--input|body.json'
+assert_log_contains 'EXIT=0'
+pass "gh api --input allowed when the acting account is the agent's own"
+
+# Case 16: an explicitly-GET `gh api` call is still a READ and is not gated.
+rm -rf "${TMPDIR_TEST}/agent-home/.config/gh-rowan"
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=quinnstoffer" \
+  -- api --method GET /repos/x/y
+assert_log_contains 'argv: api|--method|GET|/repos/x/y'
+assert_log_contains 'EXIT=0'
+pass "gh api --method GET stays a read and is not identity-gated"
+
+# Case 17: when the agent identity cannot be resolved at all, a write is
+# REFUSED instead of running under the default profile's account (the #1354
+# failure mode). There is no expected login and no profile, so the write
+# cannot be proved — it must not run.
+run_shim_cmd \
+  "GH_SHIM_AGENT=" \
+  "OPENCLAW_AGENT_ID=" \
+  "CODEX_HOME=" \
+  "AGENT_ID=" \
+  -- pr create --title x --body y
+assert_log_contains 'refusing write: agent identity could not be resolved'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: pr|create|--title|x|--body|y'
+pass "unresolved agent: write refused, no default-profile fallback"
+
+# Case 18: an unresolved agent does NOT break reads — a read still runs
+# (the ambient credential is cleared because an ambient token with no agent
+# identity is refused by design, see case 8).
+run_shim_cmd \
+  "GH_SHIM_AGENT=" \
+  "OPENCLAW_AGENT_ID=" \
+  "CODEX_HOME=" \
+  "AGENT_ID=" \
+  "GITHUB_TOKEN=" \
+  "GH_TOKEN=" \
+  -- api user --jq .login
+assert_log_contains 'argv: api|user|--jq|.login'
+assert_log_contains 'EXIT=0'
+pass "unresolved agent: reads still run"
 
 echo
 echo "All gh-with-agent-token.sh tests passed."
