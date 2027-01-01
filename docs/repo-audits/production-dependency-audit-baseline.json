@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2027-01-01T13:10:51.863Z",
+  "generatedAt": "2027-01-01T21:08:53.950Z",
   "lockfileVersion": 3,
   "auditTotals": {
     "info": 0,
     "low": 0,
     "moderate": 62,
-    "high": 24,
+    "high": 23,
     "critical": 3,
-    "total": 89
+    "total": 88
   },
   "counts": {
-    "productionFindings": 89,
-    "recordedFindings": 92,
-    "inScopeCriticalHigh": 11
+    "productionFindings": 88,
+    "recordedFindings": 91,
+    "inScopeCriticalHigh": 10
   },
   "serverRoots": [
     "services/tasks-api",
@@ -1641,22 +1641,6 @@
       ],
       "advisories": [],
       "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
-    },
-    {
-      "package": "zod",
-      "severity": "high",
-      "isDirect": true,
-      "closure": "server-closure",
-      "onRequestPath": true,
-      "decision": "accepted",
-      "reachableFrom": [
-        "services/content-scheduler-api",
-        "services/tasks-api"
-      ],
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "rationale": "GHSA-mrhx-c7xc-m3w5: memory exhaustion while validating oversized constrained collections. The advisory range is <4.6.6 and zod published no 3.x backport, so closing it is a zod 3 -> 4 migration of tasks-api and content-scheduler-api. ACCEPTED pending that migration: the request body that feeds the validator is already bounded (tasks-api 100kb, content-scheduler-api 1mb), so a collection large enough to exhaust memory cannot be delivered in one request. Owner: Rowan."
     }
   ]
 }
