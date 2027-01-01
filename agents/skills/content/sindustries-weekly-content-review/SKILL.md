@@ -198,18 +198,21 @@ The script stages the shared working tree through an **isolated index** (`GIT_IN
 1. **The daily memory note is APPENDED, never overwritten.** The summary line goes in with `>>`. A whole-file write replaces the note's contents and loses the day's append-only history; that is a second, independent way the roll-up destroys shared runtime state. The script asserts, after the write, that the note did not shrink and that every pre-run bullet anchor survived.
 2. **The roll-up never leaves the shared checkout on a branch and never checks out.** `git checkout -b <branch>` inside `~/.openclaw/workspace`, followed by `git checkout main`, deletes every path the branch tracked that main lacks — including `memory/YYYY-MM-DD.md` and its `.bak` backups, because `git add --all` had just staged them onto the branch. Do not reintroduce a checkout-back.
 3. **A roll-up run must never delete a shared runtime file.** If a change to this step can remove a file from the shared working tree, it is wrong, however convenient it looks. `scripts/verify_rollup_preserves_memory.sh` proves that property against the live workspace and must stay green.
+4. **The roll-up stages an explicit ALLOW-LIST, then verifies the STAGED set.** The staging block in `scripts/rollup_workspace.sh` names the intended content (the docs, the root and per-agent memory notes, the agent definitions, the skills, the runbooks and the tracked app/service content) and excludes scratch artifacts (`*.bak*`, `*.tar.gz`, `*.tgz`, `*.zip`, `*.gz`, `.worktree-dirty-backup/**`, `.DS_Store`). After staging, the script inspects the STAGED SET — not the working tree — and fails loudly, naming the offending path, if a binary blob or a backup artifact still reached it. `git add --all` must not come back: it is what put 826 files of scratch and binaries into workspace#124.
+5. **The roll-up builds on the REMOTE branch ref.** A local branch left behind by an earlier run can be a pre-rebuild tip that is not an ancestor of what was merged; building on it makes the push fail as non-fast-forward. The script fetches the branch and prefers `refs/remotes/origin/<branch>`; the local ref is used only for a branch that was never pushed.
 
 **Verification.**
 
 ```bash
 /Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/skills/content/sindustries-weekly-content-review/scripts/verify_rollup_preserves_memory.sh
+/Users/quinnstoffer/.openclaw/workspace/codebases/sindustries/agents/skills/content/sindustries-weekly-content-review/scripts/verify_rollup_staging_scope.sh
 ```
 
 The check runs against the live shared checkout: it first reproduces the old deletion in a throwaway linked worktree (so the defect is shown to be real, not hypothetical), then proves that the new path leaves HEAD on `main`, keeps `memory/YYYY-MM-DD.md` and every `.bak` intact, and appends rather than overwrites.
 
 The mechanism leg (1/4) **skips** once its precondition is gone — when the shared checkout's local `main` is reconciled and now tracks the note, or when the roll-up branch is cleaned up. "The bug is fixed" is not a regression: a `SKIP` on that leg is the expected result after the fix lands, and the fix legs (2/4, 3/4, 4/4) must still pass. A `FAIL` anywhere is a real regression.
 
-**Sibling task.** `3ebd08dc` owns the staging allow-list — the `git add --all` scope block marked in `scripts/rollup_workspace.sh`. Keep changes to that block confined to the marked region so the two tasks do not conflict.
+**Staging scope.** `scripts/verify_rollup_staging_scope.sh` proves the staging scope on throwaway workspaces: the allow-list stages the intended content, the #124 payload shapes (`.worktree-dirty-backup/**`, agent scratch scripts, `*.bak-*`, `*.tar.gz`) stay unstaged, a binary blob that reaches the staged set fails the run with the offending path named, and the roll-up base is the remote ref rather than a stale local tip. It never touches the shared checkout.
 
 ---
 

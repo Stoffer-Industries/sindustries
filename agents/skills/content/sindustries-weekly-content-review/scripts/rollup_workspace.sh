@@ -144,22 +144,89 @@ done < "$TMP_PRE_BAKS"
 export GIT_INDEX_FILE="$TMP_INDEX"
 
 git fetch --quiet origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null || true
-if git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
-  BASE="$(git rev-parse "refs/heads/${BRANCH}")"
-elif git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
+# Prefer the REMOTE ref. A local branch left behind by an earlier run can be a
+# pre-rebuild tip that is NOT an ancestor of what was actually merged (Quinn's
+# review note on PR #1361: the local `chore/weekly-rollup-2027-01-01` tip was
+# 234a3b95 while the merged remote was 91a37733). Building on that stale tip
+# makes the push fail as non-fast-forward, so a same-date re-run breaks. The
+# local ref is only used when the branch has never been pushed.
+if git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
   BASE="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+elif git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
+  BASE="$(git rev-parse "refs/heads/${BRANCH}")"
 else
   BASE="$(git rev-parse HEAD)"
 fi
 
 git read-tree "$BASE"
 
-# --- STAGING SCOPE -------------------------------------------------------------
-# `git add --all` sweeps every untracked path in the shared checkout, including
-# scratch files, binaries and .bak backups. Task 3ebd08dc (the sibling task) owns
-# the allow-list for this block; keep the change confined to this marked region so
-# the two tasks do not conflict.
-git add --all
+# --- STAGING SCOPE (task 3ebd08dc) ---------------------------------------------
+# `git add --all` swept EVERY untracked path in the shared checkout - scratch
+# scripts, binary tarballs and .bak backups. Live payload: workspace#124 ("chore
+# (docs): weekly workspace roll-up 2027-01-01"), 826 changed files, including
+# `.worktree-dirty-backup/**/dirty-state.tar.gz`, `agents/ash/memory/*.bak-p*`
+# and ad-hoc scratch scripts such as `agents/ash/q284.py`.
+#
+# The roll-up now stages an EXPLICIT ALLOW-LIST of intended content, and then
+# verifies the STAGED SET (not the working tree): a binary blob or a backup
+# artifact that still reaches the staged set fails the run and names the path.
+#
+# The allow-list is the intended content of a workspace roll-up: the docs, the
+# memory notes (root and per-agent), the agent definitions, the skills, the
+# runbooks and the tracked app/service content. Everything else - agent scratch
+# scripts, shims, .err/.out logs, tarballs, .bak copies, .DS_Store - stays out.
+ALLOW_PATHS=()
+for p in \
+  "docs/" "memory/" "infra/" "scripts/" "media/" "skills/" "apps/" \
+  "services/" "tests/" "tools/" "finance/" ".github/" ".clawhub/" \
+  "agents/definitions/" "agents/lib/" \
+  "MEMORY.md" "AGENTS.md" "APP_IDEAS.md"
+do
+  [ -e "$p" ] && ALLOW_PATHS+=("$p")
+done
+for d in agents/*/memory; do
+  [ -d "$d" ] && ALLOW_PATHS+=("${d}/")
+done
+
+# Junk that must never reach the roll-up commit, even inside an allowed path.
+EXCLUDE_PATHS=(
+  ":(exclude,glob)**/*.bak*"
+  ":(exclude,glob)**/*.tar"
+  ":(exclude,glob)**/*.tar.gz"
+  ":(exclude,glob)**/*.tgz"
+  ":(exclude,glob)**/*.zip"
+  ":(exclude,glob)**/*.gz"
+  ":(exclude,glob).worktree-dirty-backup/**"
+  ":(exclude,glob)**/.worktree-dirty-backup/**"
+  ":(exclude,glob)**/.DS_Store"
+)
+
+if [ "${#ALLOW_PATHS[@]}" -eq 0 ]; then
+  fail "staging allow-list is empty - refusing to stage the whole tree"
+fi
+
+git add --all -- "${ALLOW_PATHS[@]}" "${EXCLUDE_PATHS[@]}"
+
+# --- AC3: refuse binary blobs and backup artifacts in the STAGED set -----------
+# The check runs against what would be COMMITTED, not against the working tree:
+# a path that is merely present on disk must not fail the roll-up.
+STAGED_PATHS="$(git diff --cached --name-only --diff-filter=d "$BASE")"
+
+JUNK_RE='(\.bak([.-]|$))|(\.tar(\.gz)?$)|(\.tgz$)|(\.zip$)|(\.gz$)|(^|/)\.worktree-dirty-backup/'
+STAGED_JUNK="$(printf '%s\n' "$STAGED_PATHS" | grep -E "$JUNK_RE" || true)"
+if [ -n "$STAGED_JUNK" ]; then
+  fail "roll-up staged backup/binary artifact(s) - refusing to commit:
+$(printf '%s\n' "$STAGED_JUNK" | sed -n '1,10p')"
+fi
+
+# Binary blobs are refused too. `media/` is the one intended binary content
+# directory (images); everything else in the roll-up stays text.
+STAGED_BINARIES="$(git diff --cached --numstat --diff-filter=d "$BASE" \
+  | awk -F'\t' '$1=="-" && $2=="-" && $3 !~ /^media\// {print $3}' || true)"
+if [ -n "$STAGED_BINARIES" ]; then
+  fail "roll-up staged binary blob(s) - refusing to commit:
+$(printf '%s\n' "$STAGED_BINARIES" | sed -n '1,10p')"
+fi
 # --------------------------------------------------------------------------------
 
 # Belt-and-braces: never let a local env file into the roll-up commit. These paths
@@ -177,6 +244,9 @@ MESSAGE="chore(docs): weekly workspace roll-up ${DATE}
 COMMIT="$(git commit-tree "$TREE" -p "$BASE" -m "$MESSAGE")"
 
 echo "rollup_workspace.sh: staged tree ${TREE}"
+STAGED_COUNT="$(printf '%s\n' "$STAGED_PATHS" | grep -c . || true)"
+echo "rollup_workspace.sh: staged ${STAGED_COUNT} path(s) in the roll-up commit:"
+printf '%s\n' "$STAGED_PATHS" | grep . | sed -n '1,100p' | sed 's/^/  staged: /' 
 echo "rollup_workspace.sh: base ${BASE} -> commit ${COMMIT}"
 echo "rollup_workspace.sh: daily memory ${MEM_REL} ${PRE_SIZE} B -> ${POST_SIZE} B, anchors preserved"
 
