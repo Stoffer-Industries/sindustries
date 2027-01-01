@@ -80,9 +80,12 @@ python3 agents/skills/dev/pr-process/scripts/assert_merge_identity.py <number> \
   --repo Stoffer-Industries/sindustries
 ```
 
-It compares `gh pr view <number> --json assignee --jq .assignee.login` with
+It compares `gh pr view <number> --json assignees --jq '.assignees[].login'` with
 `gh api user --jq '.login'` and **refuses** (non-zero exit, no merge, no
-enqueue) when they differ, and fails closed when either lookup fails. The role
+enqueue) when they differ, and fails closed when either lookup fails. Note the
+field is `assignees` (a list): `gh pr view` has no singular `assignee` field,
+and asking for one makes gh fail with `Unknown JSON field: assignee` - which
+would refuse every merge rather than compare accounts. The role
 precondition passing is NOT enough: refusing the merge because the account
 differs is the point. Run the check in the same shell and environment as the
 merge, and run the merge itself through the per-agent gh profile

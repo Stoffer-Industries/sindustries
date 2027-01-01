@@ -37,7 +37,16 @@ def section(text: str, heading: str, next_heading: str) -> str:
 
 
 def write_stub_gh(directory: Path, acting: str, assignee: str | None, fail: bool = False) -> Path:
-    """Write a stub `gh` that answers the two identity lookups."""
+    """Write a stub `gh` that answers the two identity lookups.
+
+    The stub emulates real `gh pr view` field validation: it reads the
+    `--json <field>` argument and REJECTS an unknown field exactly the way
+    gh does ("Unknown JSON field: <field>", exit 1). The previous stub
+    answered any `pr view` invocation with the assignee login regardless of
+    the argv, so the gate's `--json assignee` typo (gh exposes `assignees`,
+    a list - there is no singular `assignee` field) was invisible to the
+    suite and the shipped gate refused EVERY merge with exit 4.
+    """
     stub = directory / "gh"
     body = f"""#!/usr/bin/env bash
 if [[ "${{FAIL:-0}}" == "1" ]]; then
@@ -49,6 +58,19 @@ if [[ "$1" == "api" && "$2" == "user" ]]; then
   exit 0
 fi
 if [[ "$1" == "pr" && "$2" == "view" ]]; then
+  json_field=""
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "--json" ]]; then
+      json_field="$arg"
+    fi
+    prev="$arg"
+  done
+  json_field="${{GH_JSON_FIELD:-$json_field}}"
+  if [[ -n "$json_field" && "$json_field" != "assignees" ]]; then
+    echo "Unknown JSON field: $json_field" >&2
+    exit 1
+  fi
   printf '%s\\n' '{assignee or ""}'
   exit 0
 fi
@@ -81,6 +103,38 @@ class MergeIdentityGateTests(unittest.TestCase):
 
     def test_gate_script_exists(self):
         self.assertTrue(GATE_PATH.is_file(), f"missing {GATE_PATH}")
+
+    def test_gate_reads_a_real_gh_json_field(self):
+        """The gate must ask gh for `assignees`.
+
+        gh exposes `assignees` (a list). `assignee` is not a field, so
+        `gh pr view --json assignee` fails with "Unknown JSON field" and
+        the shipped gate refused EVERY merge (exit 4) instead of comparing
+        accounts. The stub rejects unknown fields like gh does, so a
+        regression to the singular field fails this suite.
+        """
+        proc = self._run_gate(acting="rowanstoffer", assignee="rowanstoffer")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Unknown JSON field", proc.stderr)
+
+    def test_unknown_json_field_fails_closed(self):
+        """A lookup that gh rejects must refuse the merge (exit 4), not pass."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            write_stub_gh(tmp_path, acting="rowanstoffer", assignee="rowanstoffer")
+            env = dict(os.environ)
+            env["PATH"] = f"{tmp_path}:{env.get('PATH', '')}"
+            env["GH_BIN"] = str(tmp_path / "gh")
+            env["GH_JSON_FIELD"] = "assignee"
+            proc = subprocess.run(
+                [sys.executable, str(GATE_PATH), "1354", "--repo", "Stoffer-Industries/sindustries"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 4, proc.stderr)
+            self.assertIn("REFUSED", proc.stderr)
 
     def test_role_passes_but_acting_account_differs_is_rejected(self):
         """The #1354 case: the PR is assigned to rowanstoffer, the write acts as quinnstoffer."""
