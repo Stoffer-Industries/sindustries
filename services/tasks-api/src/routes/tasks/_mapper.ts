@@ -1,4 +1,5 @@
 import { taskTypeTitlePrefixes } from './_constants.ts';
+import { mapAcceptanceCriteria } from './_acceptanceCriteria.ts';
 import { workflowHandoffOwnerFor } from '../../config/workflowHandoffs.ts';
 import { gateOwnerFor, requiredApprovalsFor, type RequiredApprovalsConfig } from '../../config/requiredApprovals.ts';
 
@@ -207,6 +208,13 @@ export function mapTask(task, options) {
     : [];
   const workflowGates = options ? derivedGates : legacyGates;
 
+  // Structured acceptance criteria (task `221d02ad`, M1b). The field is
+  // present ONLY when the relation was loaded: `mapAcceptanceCriteria`
+  // returns `undefined` for a relation the caller did not include, so a
+  // response that did not read the criteria says nothing about them
+  // instead of claiming the task has none.
+  const acceptanceCriteria = mapAcceptanceCriteria(task.acceptanceCriteria);
+
   return {
     id: task.id,
     title: formatTaskTitle(task.title, task.taskType),
@@ -232,7 +240,8 @@ export function mapTask(task, options) {
     attentionOwnerDetails: attentionOwnerRows.map(mapTaskAttentionOwner),
     dependsOn,
     dependsOnIds: dependsOn.map((dependency) => dependency.id),
-    dependencyBlocked: dependsOn.some((dependency) => dependency.status !== 'done')
+    dependencyBlocked: dependsOn.some((dependency) => dependency.status !== 'done'),
+    ...(acceptanceCriteria ? { acceptanceCriteria } : {})
   };
 }
 
