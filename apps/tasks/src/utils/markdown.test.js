@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import DOMPurify from 'dompurify';
 import { renderMarkdown, toggleMarkdownTaskCheckbox } from '../utils/markdown.js';
 
 describe('renderMarkdown', () => {
@@ -95,6 +96,81 @@ describe('renderMarkdown', () => {
   it('handles plain text without errors', () => {
     const html = renderMarkdown('just plain text');
     expect(html).toContain('just plain text');
+  });
+});
+
+describe('dompurify advisory shapes (task 1cbf0b19)', () => {
+  // GHSA-55q2-fjhq-7xh7: an IN_PLACE hook that removes a node leaves the
+  // detached subtree executable.
+  // GHSA-c2j3-45gr-mqc4: CUSTOM_ELEMENT_HANDLING bypasses afterSanitizeElements.
+  // Both are fixed in dompurify >= 3.4.19. The floor is pinned here so a
+  // downgrade fails in CI rather than in a browser.
+  const MINIMUM_VERSION = '3.4.19';
+
+  const versionAtLeast = (actual, minimum) => {
+    const a = actual.split('.').map(Number);
+    const b = minimum.split('.').map(Number);
+    for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+      const left = a[i] ?? 0;
+      const right = b[i] ?? 0;
+      if (left > right) return true;
+      if (left < right) return false;
+    }
+    return true;
+  };
+
+  it('runs a dompurify that fixes the IN_PLACE and CUSTOM_ELEMENT_HANDLING advisories', () => {
+    expect(DOMPurify.version).toBeTruthy();
+    expect(versionAtLeast(DOMPurify.version, MINIMUM_VERSION)).toBe(true);
+  });
+
+  it('leaves no armed handler on a subtree removed by an IN_PLACE hook', () => {
+    const container = document.createElement('div');
+    container.innerHTML = '<div id="keep"><img id="victim" src="x" onerror="alert(1)"></div>';
+    document.body.appendChild(container);
+
+    const victim = container.querySelector('#victim');
+    expect(victim).toBeTruthy();
+
+    DOMPurify.sanitize(container, {
+      IN_PLACE: true,
+      afterSanitizeElements: (node) => {
+        // Remove the parent of the image. The removed subtree must not stay
+        // executable: this is exactly the advisory's shape.
+        if (node.tagName === 'DIV' && node.id === 'keep') node.remove();
+      },
+    });
+
+    const detached = victim.closest('div') || victim.parentElement;
+    const detachedHtml = detached ? detached.innerHTML : '';
+    expect(detachedHtml).not.toMatch(/\sonerror\s*=/i);
+    expect(victim.getAttribute('onerror')).toBeNull();
+
+    document.body.removeChild(container);
+  });
+
+  it('never lets a custom element carry an event handler', () => {
+    const html = DOMPurify.sanitize('<my-widget onclick="alert(1)">x</my-widget>', {
+      CUSTOM_ELEMENT_HANDLING: {
+        tagNameCheck: /^my-/,
+        attributeNameCheck: /^data-.*$/,
+        allowCustomizedBuiltInElements: false,
+      },
+    });
+
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(html).toContain('my-widget');
+  });
+
+  it('never emits a javascript: URL from rendered markdown', () => {
+    const html = renderMarkdown('[click](javascript:alert(1))');
+    expect(html.toLowerCase()).not.toContain('javascript:');
+  });
+
+  it('does not allow custom elements through the markdown allow-list', () => {
+    const html = renderMarkdown('<my-widget onclick="alert(1)">x</my-widget>');
+    expect(html).not.toMatch(/<my-widget/i);
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i);
   });
 });
 
