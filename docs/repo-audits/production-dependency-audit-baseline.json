@@ -1,0 +1,1662 @@
+{
+  "generatedAt": "2027-01-01T13:10:51.863Z",
+  "lockfileVersion": 3,
+  "auditTotals": {
+    "info": 0,
+    "low": 0,
+    "moderate": 62,
+    "high": 24,
+    "critical": 3,
+    "total": 89
+  },
+  "counts": {
+    "productionFindings": 89,
+    "recordedFindings": 92,
+    "inScopeCriticalHigh": 11
+  },
+  "serverRoots": [
+    "services/tasks-api",
+    "services/budget-api",
+    "services/content-scheduler-api",
+    "services/gymtrack-mcp",
+    "infra/cloud/observability/health-probe",
+    "packages/otel-node",
+    "packages/service-auth",
+    "packages/budget-domain"
+  ],
+  "webRoots": [
+    "apps/tasks",
+    "apps/mission-control",
+    "apps/website",
+    "apps/gymtrack"
+  ],
+  "mobileRoots": [
+    "apps/budget-mobile"
+  ],
+  "findings": [
+    {
+      "package": "@clerk/expo",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/cli",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/config",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/config-plugins",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/fingerprint",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/metro-config",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@expo/prebuild-config",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@grpc/grpc-js",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "accepted",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-m9gg-hp2v-232j",
+        "https://github.com/advisories/GHSA-f596-whhp-79r4"
+      ],
+      "rationale": "GHSA-m9gg-hp2v-232j / GHSA-f596-whhp-79r4: certificate authorisation and error-message disclosure in the gRPC server. Reached only through the OpenTelemetry gRPC exporters, which the services initialise at process start and never expose to request input. ACCEPTED: no request path reaches the gRPC server surface."
+    },
+    {
+      "package": "@opentelemetry/auto-instrumentations-node",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/configuration",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/core",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-8988-4f7v-96qf"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-logs-otlp-grpc",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-logs-otlp-http",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-logs-otlp-proto",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-metrics-otlp-grpc",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-metrics-otlp-http",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-metrics-otlp-proto",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-prometheus",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-trace-otlp-grpc",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-trace-otlp-http",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-trace-otlp-proto",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/exporter-zipkin",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-cassandra-driver",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-http",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-3v2p-hm54-8qcq"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-knex",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-mongoose",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-mysql",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-mysql2",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-oracledb",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-pg",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/instrumentation-tedious",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qqmp-wf37-98f9"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/otlp-exporter-base",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/otlp-grpc-exporter-base",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/otlp-transformer",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/propagator-b3",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/propagator-jaeger",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "accepted",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-45rx-2jwx-cxfr"
+      ],
+      "rationale": "GHSA-45rx-2jwx-cxfr: DoS in JaegerPropagator via an unhandled exception on a malformed header. The header is request input, so this IS on a request path. ACCEPTED pending the @opentelemetry/sdk-node 0.303.0 upgrade (the only release that carries the fix): the fix version of @opentelemetry/propagator-jaeger is >=2.9.0, which pulls a second @opentelemetry/core into the tree and would desynchronise the SDK context from the propagator, so it is not safe as a standalone pin. Owner: Rowan."
+    },
+    {
+      "package": "@opentelemetry/resources",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/sdk-logs",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/sdk-metrics",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/sdk-node",
+      "severity": "high",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "accepted",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "GHSA-45rx-2jwx-cxfr is reported against @opentelemetry/propagator-jaeger, which sdk-node pulls in. sdk-node itself only ships a 0.303.0 fix, which is a major jump for the four services. ACCEPTED pending that upgrade, tracked as its own slice. Owner: Rowan."
+    },
+    {
+      "package": "@opentelemetry/sdk-trace-base",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@opentelemetry/sdk-trace-node",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "@react-navigation/core",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "@xmldom/xmldom",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-6gmq-8vp8-gcm6",
+        "https://github.com/advisories/GHSA-6gmq-8vp8-gcm6",
+        "https://github.com/advisories/GHSA-6mj3-qw4j-hgrw",
+        "https://github.com/advisories/GHSA-g53g-w8rj-fmg7",
+        "https://github.com/advisories/GHSA-w2rr-34g9-rvrj",
+        "https://github.com/advisories/GHSA-w2rr-34g9-rvrj",
+        "https://github.com/advisories/GHSA-4w3w-2rp5-g8jm",
+        "https://github.com/advisories/GHSA-4w3w-2rp5-g8jm",
+        "https://github.com/advisories/GHSA-c7q8-3ch8-vqpv",
+        "https://github.com/advisories/GHSA-c7q8-3ch8-vqpv",
+        "https://github.com/advisories/GHSA-27p8-2357-5qqv",
+        "https://github.com/advisories/GHSA-27p8-2357-5qqv",
+        "https://github.com/advisories/GHSA-3px3-54cx-rmw9",
+        "https://github.com/advisories/GHSA-vr34-hp96-76pp",
+        "https://github.com/advisories/GHSA-6h8r-xr42-gp59",
+        "https://github.com/advisories/GHSA-6h8r-xr42-gp59",
+        "https://github.com/advisories/GHSA-8344-3jmq-59r6",
+        "https://github.com/advisories/GHSA-8344-3jmq-59r6",
+        "https://github.com/advisories/GHSA-x4fp-j954-r2f4",
+        "https://github.com/advisories/GHSA-965w-775f-mr7g",
+        "https://github.com/advisories/GHSA-965w-775f-mr7g",
+        "https://github.com/advisories/GHSA-93r5-fhx6-vmg9",
+        "https://github.com/advisories/GHSA-93r5-fhx6-vmg9"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "baseline-browser-mapping",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-w5vr-8v7q-w6rv"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "body-parser",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "fixed",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "services/budget-api",
+        "services/content-scheduler-api",
+        "services/gymtrack-mcp",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-v422-hmwv-36x6",
+        "https://github.com/advisories/GHSA-27r3-jxmh-p828"
+      ],
+      "rationale": "GHSA-v422-hmwv-36x6 (an invalid `limit` silently disables size enforcement) and GHSA-27r3-jxmh-p828 (DoS via trailing bytes after a compressed request body). Reached through express in every shipped service. Pinned to >=1.20.9, and every Express service now asserts an explicit, valid body-parser limit."
+    },
+    {
+      "package": "brace-expansion",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "accepted",
+      "reachableFrom": [
+        "apps/budget-mobile",
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+        "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+        "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+        "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+        "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+        "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+        "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+        "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+        "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+        "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+        "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+        "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+        "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+        "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+        "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+        "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+        "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+        "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p"
+      ],
+      "rationale": "GHSA-3jxr-9vmj-r5cp and siblings: exponential/quadratic expansion DoS in glob patterns. Reached through the glob/child-process tooling tree used by build and release tooling, where the pattern comes from configuration, not from request input. ACCEPTED."
+    },
+    {
+      "package": "browserslist",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-c83g-rgw3-j3cx",
+        "https://github.com/advisories/GHSA-73wf-gq98-2v4g"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "bullmq",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "services/content-scheduler-api"
+      ],
+      "advisories": [],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "compression",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-vc2v-76pw-4v95"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "cron-parser",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "services/content-scheduler-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-r9w7-75q6-r884"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "cross-spawn",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "accepted",
+      "reachableFrom": [
+        "apps/budget-mobile",
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-ghv9-86vm-4v8m",
+        "https://github.com/advisories/GHSA-m6qr-m48x-3xhh",
+        "https://github.com/advisories/GHSA-w3gc-668g-rf8f"
+      ],
+      "rationale": "GHSA-ghv9-86vm-4v8m: command injection on Windows when spawning batch files, and GHSA-w3gc-668g-rf8f: command injection on Windows via a non-plain program name. The advisory is Windows-only and this platform deploys Linux; the package is reached through the glob/child-process tooling tree, not a request path. ACCEPTED: not exploitable on the deploy target."
+    },
+    {
+      "package": "css-select",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "css-what",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-4x64-245j-54h4",
+        "https://github.com/advisories/GHSA-2xp8-p559-r942",
+        "https://github.com/advisories/GHSA-9j36-46c5-8qff"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "decode-uri-component",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-vcc3-ghjq-m6fr",
+        "https://github.com/advisories/GHSA-qr28-fpjm-wq7f"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "dompurify",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "web-closure",
+      "onRequestPath": true,
+      "decision": "fixed",
+      "reachableFrom": [
+        "apps/tasks"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-55q2-fjhq-7xh7",
+        "https://github.com/advisories/GHSA-c2j3-45gr-mqc4",
+        "https://github.com/advisories/GHSA-hrxw-jjj6-2g2j"
+      ],
+      "rationale": "GHSA-55q2-fjhq-7xh7 (IN_PLACE hook removal leaves a detached subtree executable), GHSA-c2j3-45gr-mqc4 (CUSTOM_ELEMENT_HANDLING bypasses afterSanitizeElements) and GHSA-hrxw-jjj6-2g2j (SAFE_FOR_TEMPLATES bypass). apps/tasks renders user-authored markdown through DOMPurify. Pinned to >=3.4.19 with a regression test for the named shapes."
+    },
+    {
+      "package": "domutils",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
+        "https://github.com/advisories/GHSA-qx47-vpjg-465w",
+        "https://github.com/advisories/GHSA-f3vc-4w2g-4762",
+        "https://github.com/advisories/GHSA-5pwf-qwq7-cwxj",
+        "https://github.com/advisories/GHSA-pvqx-4ghw-x6gp",
+        "https://github.com/advisories/GHSA-67qx-9g9r-35qr"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-asset",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-auth-session",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-constants",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-linking",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-manifests",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-notifications",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "expo-updates",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "fast-uri",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "web-closure",
+      "onRequestPath": false,
+      "decision": "accepted",
+      "reachableFrom": [
+        "apps/website"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-v2hh-gcrm-f6hx",
+        "https://github.com/advisories/GHSA-7p8r-x3mc-p8w7",
+        "https://github.com/advisories/GHSA-f65p-4m7j-42xc",
+        "https://github.com/advisories/GHSA-fph4-wmhf-6fwf",
+        "https://github.com/advisories/GHSA-jqff-g426-hqxp",
+        "https://github.com/advisories/GHSA-4c8g-83qw-93j6",
+        "https://github.com/advisories/GHSA-qw65-cvwx-89v3",
+        "https://github.com/advisories/GHSA-hrr3-gc8f-f4qj",
+        "https://github.com/advisories/GHSA-w74x-v6f9-j3xg",
+        "https://github.com/advisories/GHSA-xhq7-xmqj-769h",
+        "https://github.com/advisories/GHSA-333x-w4r6-6crp"
+      ],
+      "rationale": "GHSA-v2hh-gcrm-f6hx and siblings: host confusion and SSRF in URI parsing. Reached through ajv URI validation in apps/website, where the URI comes from the schema (configuration), not from a request. ACCEPTED pending the ajv upgrade."
+    },
+    {
+      "package": "glob",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "apps/budget-mobile",
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+        "https://github.com/advisories/GHSA-qxr8-q827-836c",
+        "https://github.com/advisories/GHSA-ph72-6qx5-m2gq",
+        "https://github.com/advisories/GHSA-w4g8-mp59-hhc3"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "image-size",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-5p2g-fcmc-qvqq",
+        "https://github.com/advisories/GHSA-w3rx-r6r6-pgpr"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "ip-address",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "services/budget-api",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-rpw4-54j3-4h4q",
+        "https://github.com/advisories/GHSA-2vr4-cq9g-pvrc",
+        "https://github.com/advisories/GHSA-j6r3-76f7-8jcv",
+        "https://github.com/advisories/GHSA-h3mg-xc3c-68pw",
+        "https://github.com/advisories/GHSA-rxp7-6hxx-x8q5"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "js-yaml",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-h67p-54hq-rp68",
+        "https://github.com/advisories/GHSA-52cp-r559-cp3m",
+        "https://github.com/advisories/GHSA-52cp-r559-cp3m",
+        "https://github.com/advisories/GHSA-5p4m-2wfm-xmqj",
+        "https://github.com/advisories/GHSA-5p4m-2wfm-xmqj",
+        "https://github.com/advisories/GHSA-2883-xcg3-v3hh",
+        "https://github.com/advisories/GHSA-2883-xcg3-v3hh",
+        "https://github.com/advisories/GHSA-2xrw-5p2q-h55j",
+        "https://github.com/advisories/GHSA-2xrw-5p2q-h55j"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "minimatch",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "apps/budget-mobile",
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+        "https://github.com/advisories/GHSA-c859-jr93-m5j4"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "nanoid",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-28wg-ghj8-5hjv",
+        "https://github.com/advisories/GHSA-2v37-7h3g-55p8"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "node-forge",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-4642-5mcj-2rqw",
+        "https://github.com/advisories/GHSA-6wvx-3r32-xmcg",
+        "https://github.com/advisories/GHSA-525v-9gp9-w22h",
+        "https://github.com/advisories/GHSA-7wch-p9px-956x",
+        "https://github.com/advisories/GHSA-h6cr-wjv9-3cpp",
+        "https://github.com/advisories/GHSA-4487-j8r4-4g2f",
+        "https://github.com/advisories/GHSA-5cwg-6vw7-rj6p",
+        "https://github.com/advisories/GHSA-jc66-7q78-782g",
+        "https://github.com/advisories/GHSA-8hrf-8g6f-7xwp",
+        "https://github.com/advisories/GHSA-hqq3-7jhf-c5jx",
+        "https://github.com/advisories/GHSA-5x38-2vff-x55p",
+        "https://github.com/advisories/GHSA-9wg5-mj3p-v49q",
+        "https://github.com/advisories/GHSA-2vgq-wchc-25w7",
+        "https://github.com/advisories/GHSA-6qrw-m8cv-hcxf",
+        "https://github.com/advisories/GHSA-6889-vf6x-f3g5",
+        "https://github.com/advisories/GHSA-w4xr-hqv8-ch44",
+        "https://github.com/advisories/GHSA-j8rw-jp99-435v",
+        "https://github.com/advisories/GHSA-6cv4-p8m7-4r25",
+        "https://github.com/advisories/GHSA-w73w-hhm4-q25p",
+        "https://github.com/advisories/GHSA-rhr8-3pm8-cq29",
+        "https://github.com/advisories/GHSA-2g46-22mc-6gwp",
+        "https://github.com/advisories/GHSA-h46v-rmh6-fq4f",
+        "https://github.com/advisories/GHSA-4f24-j528-49r3",
+        "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+        "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+        "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+        "https://github.com/advisories/GHSA-4f2g-8g52-xpr2",
+        "https://github.com/advisories/GHSA-c2f4-jhh5-6jxf",
+        "https://github.com/advisories/GHSA-7748-3pxh-4r6r",
+        "https://github.com/advisories/GHSA-mvv2-m5qf-cfcc",
+        "https://github.com/advisories/GHSA-x728-49rf-gm68",
+        "https://github.com/advisories/GHSA-ch2x-r546-f75q",
+        "https://github.com/advisories/GHSA-hvfg-x766-5wj9",
+        "https://github.com/advisories/GHSA-6pgf-8pq2-6hv6",
+        "https://github.com/advisories/GHSA-c8g7-6j84-27x3",
+        "https://github.com/advisories/GHSA-fmgx-xj44-xhxr",
+        "https://github.com/advisories/GHSA-2j99-9xr9-8qvj",
+        "https://github.com/advisories/GHSA-2c5r-wgj8-9fr5",
+        "https://github.com/advisories/GHSA-6jp5-wpxx-g65c",
+        "https://github.com/advisories/GHSA-gf9w-p28v-g2cc",
+        "https://github.com/advisories/GHSA-w9q8-q27m-pgqx",
+        "https://github.com/advisories/GHSA-wh4r-fjr5-fj52",
+        "https://github.com/advisories/GHSA-7v6x-962f-pq9p"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "postcss",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-qx2v-qp2m-jg93",
+        "https://github.com/advisories/GHSA-6g55-p6wh-862q",
+        "https://github.com/advisories/GHSA-fxqj-rqcc-2cmp",
+        "https://github.com/advisories/GHSA-r28c-9q8g-f849"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "protobufjs",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "packages/otel-node",
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-j3f2-48v5-ccww",
+        "https://github.com/advisories/GHSA-vr58-973w-rrxh",
+        "https://github.com/advisories/GHSA-85hq-9rm8-3w8q"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "proxy-addr",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "fixed",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "services/budget-api",
+        "services/content-scheduler-api",
+        "services/gymtrack-mcp",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-jqcg-44mw-7w3h"
+      ],
+      "rationale": "GHSA-jqcg-44mw-7w3h: IPv4-mapped IPv6 bypasses the trust-subnet computation. services/gymtrack-mcp sets `trust proxy` and rate-limits the OAuth write surface on req.ip, so the per-IP limit was bypassable with `X-Forwarded-For: ::ffff:<v4>`. Pinned to >=2.0.8 through an npm overrides entry (express pins ~2.0.7)."
+    },
+    {
+      "package": "qs",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "infra/cloud/observability/health-probe",
+        "services/budget-api",
+        "services/content-scheduler-api",
+        "services/gymtrack-mcp",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-x5fp-wj9c-mxmx",
+        "https://github.com/advisories/GHSA-4mjr-xmp4-gh2g",
+        "https://github.com/advisories/GHSA-6pq8-jhm2-2vcw"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "query-string",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "react-native-svg",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "react-router",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "web-closure",
+      "onRequestPath": true,
+      "decision": "accepted",
+      "reachableFrom": [
+        "apps/gymtrack"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-wrjc-x8rr-h8h6",
+        "https://github.com/advisories/GHSA-337j-9hxr-rhxg",
+        "https://github.com/advisories/GHSA-7m2v-44vx-v55w",
+        "https://github.com/advisories/GHSA-x8j4-g9rr-8j87"
+      ],
+      "rationale": "GHSA-wrjc-x8rr-h8h6 / GHSA-337j-9hxr-rhxg / GHSA-7m2v-44vx-v55w / GHSA-x8j4-g9rr-8j87: open redirect and polynomial-time ReDoS in matchPath/matchRoutes. Reached through react-router-dom in the shipped apps/gymtrack web app. The fixed line is 7.18.x, a major upgrade from the pinned 6.30.4. ACCEPTED pending that upgrade. Owner: Rowan."
+    },
+    {
+      "package": "react-router-dom",
+      "severity": "moderate",
+      "isDirect": true,
+      "closure": "web-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "apps/gymtrack"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-jjmj-jmhj-qwj2"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "semver",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "server-closure",
+      "onRequestPath": false,
+      "decision": "triaged",
+      "reachableFrom": [
+        "apps/budget-mobile",
+        "services/content-scheduler-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6",
+        "https://github.com/advisories/GHSA-rfgr-cjwv-66j6"
+      ],
+      "rationale": "In the production closure of a shipped workspace, but no request path in the shipped code reaches this package's parsing surface. Moderate severity, so it is recorded rather than gated."
+    },
+    {
+      "package": "shell-quote",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-395f-4hp3-45gv",
+        "https://github.com/advisories/GHSA-pqg4-j6r4-53mv"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "source-map-js",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-68fv-2mgg-jv7q"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "tar",
+      "severity": "critical",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-w8wr-v893-vjvp",
+        "https://github.com/advisories/GHSA-23hp-3jrh-7fpw",
+        "https://github.com/advisories/GHSA-8x88-c5mf-7j5w",
+        "https://github.com/advisories/GHSA-gvwx-54wh-qm9j",
+        "https://github.com/advisories/GHSA-r292-9mhp-454m",
+        "https://github.com/advisories/GHSA-mhqm-9wj8-w7r4",
+        "https://github.com/advisories/GHSA-jmj2-9c5q-vw73",
+        "https://github.com/advisories/GHSA-hqgx-p3r3-2cfg",
+        "https://github.com/advisories/GHSA-gvrf-jx37-rjv5",
+        "https://github.com/advisories/GHSA-4pf9-5fpx-xmr6",
+        "https://github.com/advisories/GHSA-3wwj-8j6r-q339",
+        "https://github.com/advisories/GHSA-wpwg-r92p-fjjh",
+        "https://github.com/advisories/GHSA-rgjp-p5j7-w36x",
+        "https://github.com/advisories/GHSA-qv2w-fc3h-pm27",
+        "https://github.com/advisories/GHSA-p96f-8xj2-g85p",
+        "https://github.com/advisories/GHSA-mpg7-vg3p-wc3m",
+        "https://github.com/advisories/GHSA-ffhw-4r4q-5cwv",
+        "https://github.com/advisories/GHSA-7c32-79xj-j3jp",
+        "https://github.com/advisories/GHSA-ph3c-p786-j4rp",
+        "https://github.com/advisories/GHSA-xm6h-2993-3ch9",
+        "https://github.com/advisories/GHSA-9hmx-4f52-v64x",
+        "https://github.com/advisories/GHSA-5qxq-cgm8-6j7r",
+        "https://github.com/advisories/GHSA-343g-5v7x-x325",
+        "https://github.com/advisories/GHSA-9239-v992-p74f",
+        "https://github.com/advisories/GHSA-hjrx-998g-jwmr",
+        "https://github.com/advisories/GHSA-9pfw-68pj-348w",
+        "https://github.com/advisories/GHSA-2h56-6pjq-xv8m",
+        "https://github.com/advisories/GHSA-5vw7-xqq4-x9hg",
+        "https://github.com/advisories/GHSA-5mp5-f8vr-fwgg",
+        "https://github.com/advisories/GHSA-qm2x-gh7j-rqqf",
+        "https://github.com/advisories/GHSA-8282-h5g3-523j",
+        "https://github.com/advisories/GHSA-844h-fxvq-x544",
+        "https://github.com/advisories/GHSA-p4w4-63wp-74wq",
+        "https://github.com/advisories/GHSA-fv35-hr65-fh5c",
+        "https://github.com/advisories/GHSA-q375-c72j-q2hj"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "terser",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-6jpm-p5cq-9q44"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "undici",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-8xcm-r25x-g524",
+        "https://github.com/advisories/GHSA-m8rv-5g2x-5cg5",
+        "https://github.com/advisories/GHSA-v3r7-h72x-cjcm",
+        "https://github.com/advisories/GHSA-3wwx-pv8p-q78v",
+        "https://github.com/advisories/GHSA-r53p-7pc4-xj5r",
+        "https://github.com/advisories/GHSA-rfgv-xxqx-mfg5",
+        "https://github.com/advisories/GHSA-4qv8-2p9j-2685",
+        "https://github.com/advisories/GHSA-xjj6-f33q-929c",
+        "https://github.com/advisories/GHSA-2m5v-pch6-74hx",
+        "https://github.com/advisories/GHSA-qrxm-fqhp-jwvm",
+        "https://github.com/advisories/GHSA-9fm3-97px-rjf6"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "uuid",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-w5hq-g745-h8pq"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "viem",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "ws",
+      "severity": "high",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "https://github.com/advisories/GHSA-rx28-c24h-x234",
+        "https://github.com/advisories/GHSA-rx28-c24h-x234",
+        "https://github.com/advisories/GHSA-rx28-c24h-x234",
+        "https://github.com/advisories/GHSA-w7p6-25gg-jppr",
+        "https://github.com/advisories/GHSA-w7p6-25gg-jppr",
+        "https://github.com/advisories/GHSA-w7p6-25gg-jppr",
+        "https://github.com/advisories/GHSA-8862-65x6-997w",
+        "https://github.com/advisories/GHSA-8862-65x6-997w",
+        "https://github.com/advisories/GHSA-8862-65x6-997w",
+        "https://github.com/advisories/GHSA-25qv-j4h4-x525",
+        "https://github.com/advisories/GHSA-25qv-j4h4-x525",
+        "https://github.com/advisories/GHSA-25qv-j4h4-x525"
+      ],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "xcode",
+      "severity": "moderate",
+      "isDirect": false,
+      "closure": "mobile-bundle",
+      "onRequestPath": false,
+      "decision": "not-actionable",
+      "reachableFrom": [
+        "apps/budget-mobile"
+      ],
+      "advisories": [],
+      "rationale": "Only in the Expo mobile app's dependency closure (apps/budget-mobile). The advisory is build tooling or browser-side, not a server request path."
+    },
+    {
+      "package": "zod",
+      "severity": "high",
+      "isDirect": true,
+      "closure": "server-closure",
+      "onRequestPath": true,
+      "decision": "accepted",
+      "reachableFrom": [
+        "services/content-scheduler-api",
+        "services/tasks-api"
+      ],
+      "advisories": [
+        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
+      ],
+      "rationale": "GHSA-mrhx-c7xc-m3w5: memory exhaustion while validating oversized constrained collections. The advisory range is <4.6.6 and zod published no 3.x backport, so closing it is a zod 3 -> 4 migration of tasks-api and content-scheduler-api. ACCEPTED pending that migration: the request body that feeds the validator is already bounded (tasks-api 100kb, content-scheduler-api 1mb), so a collection large enough to exhaust memory cannot be delivered in one request. Owner: Rowan."
+    }
+  ]
+}

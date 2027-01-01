@@ -15,7 +15,7 @@
     "@clerk/react": "6.17.0",
     "@sindustries/design-tokens": "file:../../packages/design-tokens",
     "@sindustries/ui": "file:../../packages/ui",
-    "dompurify": "^3.3.3",
+    "dompurify": "^3.4.19",
     "marked": "^17.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
