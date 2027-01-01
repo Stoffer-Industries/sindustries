@@ -23,6 +23,16 @@ enum TaskPriority {
   urgent
 }
 
+/// Status of a single structured acceptance criterion (task 221d02ad).
+/// `pending` = not yet met, `met` = satisfied, `maybe` = uncertain,
+/// `deferred` = intentionally postponed.
+enum AcStatus {
+  pending
+  met
+  maybe
+  deferred
+}
+
 model Task {
   id              String       @id @default(uuid()) @db.Uuid
   title           String
@@ -40,17 +50,25 @@ model Task {
 
   taskType              String? // content | code | research | feature
   specChecksum          String?
+  /// sha256 over the canonical serialisation of the task's structured
+  /// acceptance criteria (label, text, status) in position order (task
+  /// 221d02ad, AC6). It replaces the AC part of description-based drift
+  /// detection: prose edits elsewhere in the description never move it, a
+  /// criterion's own text or status always does. Nullable because the
+  /// backfill migration (AC4) populates it.
+  acDigest              String?
   workflowHandoffRoleId String?
   workflowHandoffGate   String?
   workflowHandoffReason String?
 
-  tags            TaskTag[]
-  comments        TaskComment[]
-  dependencies    TaskDependency[]            @relation("TaskDependsOn")
-  dependedOnBy    TaskDependency[]            @relation("TaskDependedOnBy")
-  analyticsEvents FeatureTaskAnalyticsEvent[]
-  approvals       TaskApproval[]
-  attentionOwners TaskAttentionOwner[]
+  tags               TaskTag[]
+  comments           TaskComment[]
+  dependencies       TaskDependency[]            @relation("TaskDependsOn")
+  dependedOnBy       TaskDependency[]            @relation("TaskDependedOnBy")
+  analyticsEvents    FeatureTaskAnalyticsEvent[]
+  approvals          TaskApproval[]
+  attentionOwners    TaskAttentionOwner[]
+  acceptanceCriteria TaskAcceptanceCriterion[]
 
   @@index([archivedAt, priority])
   @@index([status, statusChangedAt])
@@ -80,6 +98,34 @@ model TaskAttentionOwner {
   @@unique([taskId, position])
   @@index([owner])
   @@index([taskId, position])
+}
+
+/// A single acceptance criterion of a task, as structured data rather than
+/// markdown parsed out of the description (task 221d02ad, AC1).
+///
+/// A relational child table, not a JSON column on `Task`: criteria need
+/// stable identity (one criterion's status can be written without a
+/// whole-array read-modify-write, so two editors cannot lose each other's
+/// change), ordered display, and per-row audit.
+///
+/// `label` is assigned in position order at create time ("AC1", "AC2", ...)
+/// and is stable thereafter. It is the join key the PR body already uses
+/// (`- [x] AC3: ...`), so the delivery-evidence matcher can key on it
+/// (AC7). `text` is the criterion's verbatim text.
+model TaskAcceptanceCriterion {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @db.Uuid
+  label     String
+  text      String
+  status    AcStatus @default(pending)
+  position  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, label])
+  @@index([taskId])
 }
 
 model TaskDependency {
@@ -207,21 +253,21 @@ enum QaApprovalGrantSource {
 /// foreign key. See the Tasks API Native Approvals tech design for the
 /// rationale.
 model TaskApproval {
-  id         String        @id @default(uuid()) @db.Uuid
-  taskId     String        @db.Uuid
-  type       ApprovalType
-  owner      String
-  state      ApprovalState @default(approved)
-  approvedAt DateTime      @default(now())
-  revokedAt  DateTime?
+  id                      String                 @id @default(uuid()) @db.Uuid
+  taskId                  String                 @db.Uuid
+  type                    ApprovalType
+  owner                   String
+  state                   ApprovalState          @default(approved)
+  approvedAt              DateTime               @default(now())
+  revokedAt               DateTime?
   /// Optional note from the approver — why this was approved or revoked.
-  note       String?
+  note                    String?
   /// PR head SHA this `qa_agent` approval was verified against (task
   /// ad8346ee, AC2). Pins the *code*. Nullable: non-`qa_agent` approvals
   /// never populate it, and rows written before the migration read as
   /// "verified nothing" — which the invalidation pass treats as stale
   /// (re-route) rather than trusted.
-  verifiedPrHeadSha String?
+  verifiedPrHeadSha       String?
   /// PR number this `qa_agent` approval was verified against (task ad8346ee,
   /// review feedback 2026-10-22). `verifiedPrHeadSha` records what was
   /// checked, but not *which* PR it was checked on — so AC3's invalidation
@@ -229,7 +275,7 @@ model TaskApproval {
   /// is the #803 -> replacement-PR shape: the evidence pins still match a PR
   /// that no longer belongs to the task, and a stale grant survives a swap.
   /// Nullable only for non-`qa_agent` approvals and pre-migration rows.
-  verifiedPrNumber Int?
+  verifiedPrNumber        Int?
   /// SHA-256 over the normalised AC-evidence section of the PR body at
   /// verification time (task ad8346ee, AC3). Pins the *evidence*,
   /// independently of the head SHA: the 39667e62 incident was a PR *body*
@@ -242,26 +288,26 @@ model TaskApproval {
   /// write path and the override fulfilment route set it, and both clear
   /// the four `override*` fields below so the two grant paths never leave
   /// stale request state lying around on a granted row.
-  qaGrantSource QaApprovalGrantSource?
+  qaGrantSource           QaApprovalGrantSource?
   /// Identifies the current pending human-override request for this row's
   /// `qa_agent` gate, if any. Server-generated (never client-supplied) by
   /// the public request route. Compared by the private fulfilment route to
   /// detect a stale request (e.g. an attested grant raced and won in the
   /// meantime) — see `qaAgentOverrides.ts`. Cleared to null on fulfilment
   /// or whenever an ordinary attested grant lands on this row.
-  overrideRequestId String? @db.Uuid
+  overrideRequestId       String?                @db.Uuid
   /// Server-derived actor who requested the override. Always "Tom" today —
   /// only Tom may request one — but stored rather than hard-coded so the
   /// audit trail is explicit about who, not just policy-implied.
-  overrideRequestedBy String?
+  overrideRequestedBy     String?
   /// Server timestamp of the override request.
-  overrideRequestedAt DateTime?
+  overrideRequestedAt     DateTime?
   /// Required, non-empty reason Tom supplied for the override request.
   /// Permanent structured data, not scrubbed — callers must not put
   /// secrets in it.
-  overrideReason String?
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
+  overrideReason          String?
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
 
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
