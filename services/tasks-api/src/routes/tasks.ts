@@ -25,6 +25,7 @@ import {
   parseLimit,
   parseTaskId
 } from './tasks/_validation.ts';
+import { acDigestFor, parseCreateCriteria } from './tasks/_acceptanceCriteria.ts';
 import { decodeCursor, encodeCursor } from './tasks/_pagination.ts';
 import {
   BOARD_ORDER_BY,
@@ -690,6 +691,10 @@ tasksRouter.get('/tasks/:id', async (req, res, next) => {
         },
         approvals: true,
         attentionOwners: { orderBy: { position: 'asc' } },
+        // Structured acceptance criteria (task `221d02ad`, M1b). The detail
+        // route is the read surface for the criteria; the relation is
+        // ordered by position so the response order matches the label order.
+        acceptanceCriteria: { orderBy: { position: 'asc' } },
         ...dependencyInclude
       }
     });
@@ -787,6 +792,15 @@ tasksRouter.post('/tasks', async (req, res, next) => {
     const taskType = req.body?.taskType || null;
     const specChecksum = normalizeString(req.body?.specChecksum) || null;
 
+    // Structured acceptance criteria (task `221d02ad`, M1b). The create path
+    // assigns the LABELS SERVER-SIDE by position, so the submitted payload
+    // carries only `text` and an optional `status`.
+    const parsedAcceptanceCriteria = parseCreateCriteria(req.body?.acceptanceCriteria);
+    if (!parsedAcceptanceCriteria.ok) {
+      return badRequest(res, parsedAcceptanceCriteria.code, parsedAcceptanceCriteria.message);
+    }
+    const acceptanceCriteria = parsedAcceptanceCriteria.criteria;
+
     // Validation
     if (!rawTitle) return badRequest(res, 'TITLE_REQUIRED', 'title is required');
     if (taskType && !validTaskTypes.has(taskType)) {
@@ -816,7 +830,7 @@ tasksRouter.post('/tasks', async (req, res, next) => {
       // ZERO criteria and passes vacuously. `research`/`content` tasks have
       // no coverage gate and are exempt, and an untyped task is not graded
       // either.
-      requireAcSection: acCoverageRequiredForTaskType(taskType)
+      requireAcSection: acCoverageRequiredForTaskType(taskType) && acceptanceCriteria.length === 0
     });
     if (acFormatViolation) {
       return badRequest(res, acFormatViolation.code, acFormatViolation.message);
@@ -858,6 +872,19 @@ tasksRouter.post('/tasks', async (req, res, next) => {
           blocked,
           taskType,
           specChecksum,
+          // Structured acceptance criteria (task `221d02ad`, M1b). The rows
+          // are created in the SAME transaction as the task, so a task can
+          // never exist with a criteria set that was only half written, and
+          // `acDigest` describes exactly the rows that were persisted.
+          acDigest: acceptanceCriteria.length > 0 ? acDigestFor(acceptanceCriteria) : null,
+          acceptanceCriteria: {
+            create: acceptanceCriteria.map((criterion, index) => ({
+              label: criterion.label,
+              text: criterion.text,
+              status: criterion.status,
+              position: index
+            }))
+          },
           tags: {
             create: tagRecords.map((tag) => ({ tag: { connect: { id: tag.id } } }))
           }
@@ -870,6 +897,7 @@ tasksRouter.post('/tasks', async (req, res, next) => {
           },
           approvals: true,
           attentionOwners: { orderBy: { position: 'asc' } },
+          acceptanceCriteria: { orderBy: { position: 'asc' } },
           ...dependencyInclude
         }
       });
@@ -1363,6 +1391,9 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
           tags: { include: { tag: true } },
           approvals: true,
           attentionOwners: { orderBy: { position: 'asc' } },
+          // Structured acceptance criteria (task `221d02ad`, M1b) so a PATCH
+          // response describes the same task shape as a GET.
+          acceptanceCriteria: { orderBy: { position: 'asc' } },
           ...dependencyInclude
         }
       });
