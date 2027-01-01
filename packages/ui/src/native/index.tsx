@@ -2,6 +2,7 @@ import React, { type ReactNode, useMemo } from 'react';
 import {
   Alert,
   Modal,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -388,7 +389,12 @@ export function InlineAlertEditor({
       <TextInput
         value={amount}
         onChangeText={onAmountChange}
-        keyboardType="decimal-pad"
+        // `decimal-pad` has no `-` key on iOS, which made a negative
+        // threshold (needed for a credit-card account's naturally negative
+        // balance) impossible to type. `numbers-and-punctuation` keeps
+        // digits/decimal entry and adds the minus key on iOS; Android's
+        // `numeric` keyboard already exposes "-" on common layouts.
+        keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
         placeholder="$0.00"
         placeholderTextColor={b.text.disabled}
         style={styles.amountInput}
