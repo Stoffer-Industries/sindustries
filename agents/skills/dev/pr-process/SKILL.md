@@ -63,6 +63,31 @@ action, and a hand-edit is the manual path this mechanism replaces.
 
 **Role gate — assignee only.** Everything in this section applies ONLY when the acting agent is the PR's **assignee** (`gh pr view <number> --json assignees` names you). If you are acting as the **reviewer**, stop after `gh pr review`: do not run `gh pr merge`, do not enqueue the PR, do not pass `--auto`.
 
+**Identity gate — the acting account must BE the assignee.** The role gate above
+checks the ROLE (the PR names you as assignee). It does not check the ACCOUNT the
+write actually runs as, and the two can differ. On this host the default `gh`
+config is `~/.config/gh`, whose account is `quinnstoffer`, so a write that falls
+back to it acts as Quinn even when the PR is assigned to someone else. That is
+exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
+`merged actor=quinnstoffer` on merge commit `d67dcd83` (task `b1d98dc5`).
+
+Before you merge, assert the acting account equals the PR assignee's login:
+
+```bash
+python3 agents/skills/dev/pr-process/scripts/assert_merge_identity.py <number> \
+  --repo Stoffer-Industries/sindustries
+```
+
+It compares `gh pr view <number> --json assignee --jq .assignee.login` with
+`gh api user --jq '.login'` and **refuses** (non-zero exit, no merge, no
+enqueue) when they differ, and fails closed when either lookup fails. The role
+precondition passing is NOT enough: refusing the merge because the account
+differs is the point. Run the check in the same shell and environment as the
+merge, and run the merge itself through the per-agent gh profile
+(`agents/lib/gh-with-agent-token.sh`) — `env -u GH_TOKEN -u GITHUB_TOKEN gh ...`
+without `GH_CONFIG_DIR` is unsafe on this host, because stripping the token
+without scoping the profile falls back to the default `quinnstoffer` account.
+
 Every precondition in this section — `approvedBy` populated, `reviewDecision: APPROVED`, `mergeStateStatus: CLEAN`, CI green — describes **the PR's state, not who is allowed to merge it.** An approval is permission for the assignee to merge; it is never a trigger for the reviewer to merge.
 
 Poll for review state in your heartbeat. If a PR appears in the unified queue's
