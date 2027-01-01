@@ -57,8 +57,14 @@ def acting_login() -> str:
     return out.strip()
 
 
-def assignee_login(pr_number: int, repo: str) -> str:
-    """The login GitHub records as the PR's assignee."""
+def assignee_logins(pr_number: int, repo: str) -> list[str]:
+    """The logins GitHub records as the PR's assignees.
+
+    `gh pr view --json` exposes `assignees` (a LIST); there is no singular
+    `assignee` field. Asking for `assignee` makes gh fail with
+    "Unknown JSON field: assignee", so the gate refused EVERY merge
+    (exit 4) instead of comparing accounts - the guard was inert.
+    """
     code, out, err = _run_gh(
         [
             "pr",
@@ -67,14 +73,14 @@ def assignee_login(pr_number: int, repo: str) -> str:
             "--repo",
             repo,
             "--json",
-            "assignee",
+            "assignees",
             "--jq",
-            ".assignee.login",
+            ".assignees[].login",
         ]
     )
-    if code != 0 or not out:
+    if code != 0:
         raise RuntimeError(f"could not resolve the assignee of PR #{pr_number}: {err or out}")
-    return out.strip()
+    return [line.strip() for line in out.splitlines() if line.strip()]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,20 +103,32 @@ def main(argv: list[str] | None = None) -> int:
     expected = args.expected
     if expected is None:
         try:
-            expected = assignee_login(args.pr_number, args.repo)
+            assignees = assignee_logins(args.pr_number, args.repo)
         except RuntimeError as exc:
             print(f"pr-process identity gate: REFUSED - {exc}", file=sys.stderr)
             return 4
 
-    if not expected:
-        print(
-            f"pr-process identity gate: REFUSED - PR #{args.pr_number} has no assignee, "
-            "so nobody may merge it",
-            file=sys.stderr,
-        )
-        return 4
+        if not assignees:
+            print(
+                f"pr-process identity gate: REFUSED - PR #{args.pr_number} has no assignee, "
+                "so nobody may merge it",
+                file=sys.stderr,
+            )
+            return 4
 
-    if acting != expected:
+        if acting not in assignees:
+            print(
+                "pr-process identity gate: REFUSED - acting account "
+                f"{acting!r} is not the PR #{args.pr_number} assignee "
+                f"{', '.join(repr(a) for a in assignees)}. "
+                "The role precondition alone is not enough: a write that falls back to the "
+                "default gh profile acts as the default account. Use the per-agent gh "
+                "profile (agents/lib/gh-with-agent-token.sh) and re-run.",
+                file=sys.stderr,
+            )
+            return 3
+        expected = acting
+    elif acting != expected:
         print(
             "pr-process identity gate: REFUSED - acting account "
             f"{acting!r} is not the PR #{args.pr_number} assignee {expected!r}. "
