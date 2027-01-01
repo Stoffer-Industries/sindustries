@@ -15,6 +15,10 @@
 #      branch that tracks memory/YYYY-MM-DD.md to a main that lacks it deletes the file.
 #      Reproduced in a throwaway linked worktree (shared objects, no clone), so the
 #      shared checkout is never put at risk to make the point.
+#      This leg SKIPS (it does not fail) once the precondition is gone - e.g. when
+#      the shared checkout's local main is reconciled and now tracks the note, or
+#      when the roll-up branch is cleaned up. "The bug is fixed" is not a regression;
+#      legs 2-4 are the legs that prove the fix, and they must still pass.
 #   2. THE FIX. The new roll-up (rollup_workspace.sh --dry-run) leaves the shared
 #      checkout's HEAD, branch and working tree untouched, while still building a tree
 #      that TRACKS memory/YYYY-MM-DD.md - i.e. it reproduces the exact condition that
@@ -51,6 +55,7 @@ done
 
 fail() { echo "verify_rollup_preserves_memory.sh: FAIL: $*" >&2; exit 1; }
 ok()   { echo "  PASS  $*"; }
+skip() { echo "  SKIP  $*"; }
 
 [ -d "$WORKSPACE" ] || fail "workspace not found: $WORKSPACE"
 cd "$WORKSPACE"
@@ -59,6 +64,27 @@ git rev-parse --git-dir >/dev/null 2>&1 || fail "not a git repository: $WORKSPAC
 [ -n "$DATE" ] || DATE="$(date +%Y-%m-%d)"
 MEM_REL="memory/${DATE}.md"
 MEM_ABS="${WORKSPACE}/${MEM_REL}"
+
+# If no note exists for the chosen date, fall back to the newest note that does
+# exist. Otherwise the verification reports a false red ("the new roll-up script
+# failed") for a reason that has nothing to do with the fix, and a reader takes
+# that as "the fix regressed". An explicit --date is never overridden.
+if [ ! -f "$MEM_ABS" ]; then
+  REQUESTED_DATE="$DATE"
+  NEWEST=""
+  for f in "${WORKSPACE}"/memory/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
+    [ -f "$f" ] || continue
+    NEWEST="$f"
+  done
+  if [ -z "$NEWEST" ]; then
+    fail "no daily memory note found in ${WORKSPACE}/memory - there is nothing to verify"
+  fi
+  NEWEST_BASE="$(basename "$NEWEST")"
+  DATE="${NEWEST_BASE%.md}"
+  MEM_REL="memory/${DATE}.md"
+  MEM_ABS="${WORKSPACE}/${MEM_REL}"
+  echo "verify_rollup_preserves_memory.sh: no note for ${REQUESTED_DATE} - using the newest note instead: ${DATE}"
+fi
 
 TMP="$(mktemp -d -t rollup-verify.XXXXXX)"
 cleanup() {
@@ -94,22 +120,24 @@ for ref in $(git for-each-ref --format='%(refname)' 'refs/heads/chore/weekly-rol
     break
   fi
 done
-[ -n "$LIVE_REF" ] || fail "no live roll-up ref tracks ${MEM_REL} - cannot reproduce the failure"
-echo "  live roll-up ref that tracks ${MEM_REL}: ${LIVE_REF} ($(git rev-parse "${LIVE_REF}:${MEM_REL}"))"
-
 MAIN_SHA="$(git rev-parse main)"
-git rev-parse --verify --quiet "${MAIN_SHA}:${MEM_REL}" >/dev/null 2>&1 \
-  && fail "main now tracks ${MEM_REL} - the live failure no longer reproduces"
+if [ -z "$LIVE_REF" ]; then
+  skip "precondition gone - no live roll-up ref tracks ${MEM_REL}; the mechanism leg is skipped, not failed"
+elif git rev-parse --verify --quiet "${MAIN_SHA}:${MEM_REL}" >/dev/null 2>&1; then
+  skip "precondition gone - main now tracks ${MEM_REL}; the mechanism leg is skipped, not failed"
+else
+  echo "  live roll-up ref that tracks ${MEM_REL}: ${LIVE_REF} ($(git rev-parse "${LIVE_REF}:${MEM_REL}"))"
 
-git worktree add --detach "$TMP/wt" "$LIVE_REF" >/dev/null 2>&1 || fail "could not create the throwaway worktree"
-[ -f "$TMP/wt/${MEM_REL}" ] || fail "the roll-up branch does not track ${MEM_REL} in the worktree"
-git -C "$TMP/wt" checkout --detach "$MAIN_SHA" >/dev/null 2>&1 || fail "checkout-back failed in the throwaway worktree"
-if [ -f "$TMP/wt/${MEM_REL}" ]; then
-  fail "the checkout-back did NOT delete ${MEM_REL} - the failure no longer reproduces, re-measure"
+  git worktree add --detach "$TMP/wt" "$LIVE_REF" >/dev/null 2>&1 || fail "could not create the throwaway worktree"
+  [ -f "$TMP/wt/${MEM_REL}" ] || fail "the roll-up branch does not track ${MEM_REL} in the worktree"
+  git -C "$TMP/wt" checkout --detach "$MAIN_SHA" >/dev/null 2>&1 || fail "checkout-back failed in the throwaway worktree"
+  if [ -f "$TMP/wt/${MEM_REL}" ]; then
+    fail "the checkout-back did NOT delete ${MEM_REL} - the failure no longer reproduces, re-measure"
+  fi
+  ok "checkout-back from ${LIVE_REF} to main deleted ${MEM_REL} (the defect is real)"
+  git worktree remove --force "$TMP/wt"
+  git worktree prune 2>/dev/null || true
 fi
-ok "checkout-back from ${LIVE_REF} to main deleted ${MEM_REL} (the defect is real)"
-git worktree remove --force "$TMP/wt"
-git worktree prune 2>/dev/null || true
 
 # ================================================================== 2. the new path
 echo "[2/4] the new roll-up leaves the shared checkout untouched"
@@ -125,7 +153,10 @@ BRANCH_AFTER="$(git rev-parse --abbrev-ref HEAD)"
 [ "$BRANCH_BEFORE" = "main" ] || fail "the shared checkout was not on main before the run (${BRANCH_BEFORE})"
 ok "HEAD unchanged (${HEAD_AFTER}) and the checkout is still on main - no checkout-back happened"
 
-TREE="$(echo "$OUT" | sed -n 's/^rollup_workspace.sh: staged tree //p' | head -1)"
+# `sed -n '1p'` rather than `head -1`: head closes the pipe early and the upstream
+# can get SIGPIPE (exit 141), which pipefail turns into a silent exit 1.
+TREE="$(printf '%s\n' "$OUT" | sed -n 's/^rollup_workspace.sh: staged tree //p')"
+TREE="${TREE%%$'\n'*}"
 [ -n "$TREE" ] || fail "the roll-up did not report a tree"
 git rev-parse --verify --quiet "${TREE}:${MEM_REL}" >/dev/null 2>&1 \
   || fail "the built tree does not track ${MEM_REL} - the roll-up would no longer capture the daily note"
@@ -138,7 +169,10 @@ POST_SIZE="$(wc -c < "$MEM_ABS" | tr -d ' ')"
 [ "$POST_SIZE" -ge "$PRE_SIZE" ] || fail "the daily memory note shrank: ${PRE_SIZE} B -> ${POST_SIZE} B"
 POST_ANCHORS="$(mktemp -t verify-post-anchors.XXXXXX)"
 grep -E '^[[:space:]]*[-*][[:space:]]' "$MEM_ABS" | sed -e 's/[[:space:]]*$//' | sort -u > "$POST_ANCHORS" || true
-LOST="$(comm -23 "$PRE_ANCHORS" "$POST_ANCHORS" | head -5)"
+# `sed -n '1,5p'` rather than `head -5`: head closes the pipe early, comm gets
+# SIGPIPE (exit 141), pipefail propagates it and the assignment aborts the script
+# with a silent exit 1. sed reads the whole stream, so no SIGPIPE.
+LOST="$(comm -23 "$PRE_ANCHORS" "$POST_ANCHORS" | sed -n '1,5p')"
 [ -z "$LOST" ] || fail "bullet anchors lost from ${MEM_REL}: $LOST"
 ok "${MEM_REL} exists, ${POST_SIZE} B (>= ${PRE_SIZE} B), every pre-run bullet anchor preserved"
 while IFS= read -r bak; do
