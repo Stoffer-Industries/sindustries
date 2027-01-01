@@ -2108,6 +2108,14 @@ jobs:
         # never produce because it stripped the leading "-" before parsing.
         run: node --test scripts/test/budget-mobile-balance-alert-threshold.test.mjs
 
+      - name: Run Budget Mobile weekly spending bars unit tests
+        # The per-week bucketing logic behind the Spend tab's weekly bar chart
+        # (apps/budget-mobile/src/state/weeklySpendingBars.ts). Task
+        # bdd000e5: the chart used to slice one aggregate category list and
+        # multiply two of the slices by arbitrary constants, so every bar
+        # described the same total and a bar could render empty.
+        run: node --test scripts/test/budget-mobile-weekly-spending-bars.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]
