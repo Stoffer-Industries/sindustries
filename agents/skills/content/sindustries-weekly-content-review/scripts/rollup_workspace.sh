@@ -93,7 +93,10 @@ trap cleanup EXIT
 # set, so a whole-file rewrite is detected as "anchors lost" even when the file grows.
 anchor_set() {
   [ -f "$1" ] || return 0
-  grep -E '^[[:space:]]*[-*][[:space:]]' "$1" | sed -e 's/[[:space:]]*$//' | sort -u
+  # `|| true` is REQUIRED: under `set -euo pipefail` a note with no bullet line makes
+  # grep exit 1, pipefail propagates it, and the bare `anchor_set ... > file` call
+  # would abort the whole roll-up with a silent exit 1 and no message.
+  { grep -E '^[[:space:]]*[-*][[:space:]]' "$1" || true; } | sed -e 's/[[:space:]]*$//' | sort -u
 }
 
 # ---------------------------------------------------------------- pre-run inventory
@@ -124,7 +127,10 @@ ls "$WORKSPACE"/memory/"${DATE}.md".bak* 2>/dev/null | sort > "$TMP_POST_BAKS" |
 
 [ "$POST_EXIST" -eq 1 ] || fail "daily memory note disappeared: $MEM_REL"
 [ "$POST_SIZE" -ge "$PRE_SIZE" ] || fail "daily memory note shrank: ${PRE_SIZE} B -> ${POST_SIZE} B"
-LOST="$(comm -23 "$TMP_PRE_ANCHORS" "$TMP_POST_ANCHORS" | head -5)"
+# `sed -n '1,5p'` rather than `head -5`: head closes the pipe early, comm gets
+# SIGPIPE (exit 141), pipefail propagates it and the assignment aborts the script
+# with a silent exit 1. sed reads the whole stream, so no SIGPIPE.
+LOST="$(comm -23 "$TMP_PRE_ANCHORS" "$TMP_POST_ANCHORS" | sed -n '1,5p')"
 [ -z "$LOST" ] || fail "daily memory note lost bullet anchors: $LOST"
 while IFS= read -r bak; do
   [ -n "$bak" ] || continue

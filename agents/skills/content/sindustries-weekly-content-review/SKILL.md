@@ -207,6 +207,8 @@ The script stages the shared working tree through an **isolated index** (`GIT_IN
 
 The check runs against the live shared checkout: it first reproduces the old deletion in a throwaway linked worktree (so the defect is shown to be real, not hypothetical), then proves that the new path leaves HEAD on `main`, keeps `memory/YYYY-MM-DD.md` and every `.bak` intact, and appends rather than overwrites.
 
+The mechanism leg (1/4) **skips** once its precondition is gone — when the shared checkout's local `main` is reconciled and now tracks the note, or when the roll-up branch is cleaned up. "The bug is fixed" is not a regression: a `SKIP` on that leg is the expected result after the fix lands, and the fix legs (2/4, 3/4, 4/4) must still pass. A `FAIL` anywhere is a real regression.
+
 **Sibling task.** `3ebd08dc` owns the staging allow-list — the `git add --all` scope block marked in `scripts/rollup_workspace.sh`. Keep changes to that block confined to the marked region so the two tasks do not conflict.
 
 ---
