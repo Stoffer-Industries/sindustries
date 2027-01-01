@@ -481,7 +481,12 @@ fail closed with that pointer instead of falling back to the default profile.
 The merge path has its own second gate:
 `agents/skills/dev/pr-process/scripts/assert_merge_identity.py` refuses to
 merge when the acting account is not the PR's assignee, even when the
-assignee-only role precondition is satisfied.
+assignee-only role precondition is satisfied. It reads the assignee from
+`gh pr view --json assignees` (a LIST - `gh pr view` has no singular
+`assignee` field, and asking for one makes gh fail with `Unknown JSON
+field: assignee`, which would refuse every merge instead of comparing
+accounts) and compares it with `gh api user --jq .login`. It exits 4 and
+refuses the merge when either lookup fails.
 
 **Failure modes and checks:**
 
