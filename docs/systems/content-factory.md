@@ -397,6 +397,17 @@ The weekly content review cron flags experiments and systems with `updatedAt` ol
 
 ---
 
+## Weekly Roll-Up Safety
+
+The weekly content review ends with a workspace roll-up commit. Two rules govern it, and both exist because a checkout-back in the shared workspace checkout destroys shared runtime state on a schedule:
+
+1. **The roll-up never leaves `~/.openclaw/workspace` on a branch and never checks out.** Staging the shared working tree with `git add --all` puts untracked runtime files — `memory/YYYY-MM-DD.md` and its `.bak` backups — onto the roll-up branch. A `git checkout main` afterwards deletes every path the branch tracks that main lacks, which is exactly those files. The roll-up therefore stages through an isolated index (`GIT_INDEX_FILE`) and builds its commit with `git commit-tree`; the shared checkout's HEAD, index and working tree are never touched.
+2. **The daily memory note is appended, never overwritten.** The cron's summary line goes in with `>>`. A whole-file write replaces the note and loses the day's append-only history.
+
+**A roll-up run must never delete a shared runtime file.** `agents/skills/content/sindustries-weekly-content-review/scripts/verify_rollup_preserves_memory.sh` proves this against the live workspace: it reproduces the old deletion in a throwaway linked worktree, then checks that the new path leaves HEAD on `main`, keeps `memory/YYYY-MM-DD.md` and every `.bak` intact, and appends rather than overwrites. Keep it green.
+
+---
+
 ## Key File Locations
 
 | What | Where |
@@ -405,6 +416,8 @@ The weekly content review cron flags experiments and systems with `updatedAt` ol
 | Content notes skill | `agents/skills/content-notes/SKILL.md` |
 | Content authoring skill | `agents/skills/content/sindustries-copy/SKILL.md` |
 | Weekly content review skill | `agents/skills/content/sindustries-weekly-content-review/SKILL.md` |
+| Weekly roll-up script | `agents/skills/content/sindustries-weekly-content-review/scripts/rollup_workspace.sh` |
+| Roll-up safety check | `agents/skills/content/sindustries-weekly-content-review/scripts/verify_rollup_preserves_memory.sh` |
 | Lobster YAML | `agents/workflows/content-tasks/content-task.lobster.yaml` |
 | Lobster entry point | `agents/workflows/content-tasks/run.py` |
 | Transition scripts | `agents/workflows/content-tasks/scripts/` |
