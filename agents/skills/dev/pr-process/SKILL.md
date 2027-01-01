@@ -63,6 +63,41 @@ action, and a hand-edit is the manual path this mechanism replaces.
 
 **Role gate — assignee only.** Everything in this section applies ONLY when the acting agent is the PR's **assignee** (`gh pr view <number> --json assignees` names you). If you are acting as the **reviewer**, stop after `gh pr review`: do not run `gh pr merge`, do not enqueue the PR, do not pass `--auto`.
 
+**Identity gate — the acting account must BE the assignee.** The role gate above
+checks the ROLE (the PR names you as assignee). It does not check the ACCOUNT the
+write actually runs as, and the two can differ. On this host the default `gh`
+config is `~/.config/gh`, and that profile resolves to `quinnstoffer`
+(measured 2027-01-01 with `GH_CONFIG_DIR` unset), so a write that falls back
+to it runs as the DEFAULT profile's account even when the PR is assigned
+to someone else. That is
+exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
+`merged actor=quinnstoffer` on merge commit `d67dcd83` (task `b1d98dc5`).
+
+Before you merge, assert the acting account equals the PR assignee's login:
+
+```bash
+python3 agents/skills/dev/pr-process/scripts/assert_merge_identity.py <number> \
+  --repo Stoffer-Industries/sindustries
+```
+
+It compares `gh pr view <number> --json assignees --jq '.assignees[].login'` with
+`gh api user --jq '.login'` and **refuses** (non-zero exit, no merge, no
+enqueue) when they differ, and fails closed when either lookup fails. Note the
+field is `assignees` (a list): `gh pr view` has no singular `assignee` field,
+and asking for one makes gh fail with `Unknown JSON field: assignee` - which
+would refuse every merge rather than compare accounts. The role
+precondition passing is NOT enough: refusing the merge because the account
+differs is the point. Run the check in the same shell and environment as the
+merge, and run the merge itself through the per-agent gh profile
+(`agents/lib/gh-with-agent-token.sh`) — `env -u GH_TOKEN -u GITHUB_TOKEN gh ...`
+without `GH_CONFIG_DIR` is unsafe on this host, because stripping the token
+without scoping the profile falls back to the default profile's account. That
+shim's write gate fails closed in three cases: the agent identity cannot be
+resolved at all, the agent's own profile is missing, or the acting account is
+not that agent's expected login. A cron or a script with no session context
+must export `GH_SHIM_AGENT=<agent>` before sourcing the shim, or the write is
+refused rather than attributed to the default profile.
+
 Every precondition in this section — `approvedBy` populated, `reviewDecision: APPROVED`, `mergeStateStatus: CLEAN`, CI green — describes **the PR's state, not who is allowed to merge it.** An approval is permission for the assignee to merge; it is never a trigger for the reviewer to merge.
 
 Poll for review state in your heartbeat. If a PR appears in the unified queue's

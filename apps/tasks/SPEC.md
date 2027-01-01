@@ -29,6 +29,7 @@ A focused task management surface for Tom and the agent team. Supports capturing
 2. Title is required; priority, description, assignee, due date, and tags are optional
 3. Task appears in the backlog at the correct priority position immediately
 4. A toast confirms creation
+5. A `code` or `feature` task must declare its acceptance criteria: the Tasks API rejects a description that declares none with `AC_SECTION_MISSING`, and the create surfaces the API's own message in the error toast instead of a generic failure. Leaving the description box empty on a `code`/`feature` task is the same rejection — the API treats an absent description as a task that declares no criteria. `research`, `content` and untyped tasks are exempt, and the create form's default type (untyped) is therefore unaffected (task `14c91c63`).
 
 ### 2. View and edit a task
 1. User clicks a task card to expand it inline (accordion)
@@ -51,7 +52,7 @@ A focused task management surface for Tom and the agent team. Supports capturing
    - Each row updates optimistically and only the mutating row is disabled. A failed mutation rolls that row back and exposes an accessible row-level error; success refreshes the parent task to reconcile approvals and audit comments.
    - Archived and done tasks have immutable approval controls.
    - Checkbox checked = `approved`; unchecked = `pending` or `revoked` (state is distinguished by avatar opacity / strike-through rather than inline text).
-   - Editing acceptance criteria automatically revokes the structured `spec` approval and records the change in task history; the approval must be granted again after the revised scope is reviewed.
+   - Editing the TEXT of an acceptance criterion automatically revokes the structured `spec`, `tech_design`, `qa_agent` and `accepted` approvals and records the change in task history; each of those approvals must be granted again after the revised scope is reviewed. The trigger is the acceptance-criteria TEXT: ticking a checkbox or toggling the retired marker changes nothing, and a task whose acceptance criteria do not parse has no binding and is never revoked (task `7ef87027`).
    - Owner display name and timestamp remain in the `aria-label` / hover tooltip so the visual stays uncluttered.
    - The required-approvals list is fetched from `GET /task-types/:type/required-approvals` when a `taskType` is set; if none are required the section shows a friendly empty state.
    - When the task has no `taskType` set yet, the section shows a placeholder asking the user to select one.

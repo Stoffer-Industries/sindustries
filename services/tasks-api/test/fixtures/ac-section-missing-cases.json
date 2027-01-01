@@ -1,0 +1,59 @@
+{
+  "$comment": "Regression fixture for task 14c91c63 (AC4): the acceptance-criteria COVERAGE requirement. A `code`/`feature` task whose description declares NO acceptance criteria is rejected with AC_SECTION_MISSING; the same description with one canonical `- [ ] AC1: ...` line is accepted; a `content`/`research` task with zero acceptance criteria is accepted (those types have no AC-coverage gate). The `expectedCode` field is the error code the API must surface for the case, or null when the description must be accepted. A `null` description is the ABSENCE case (Quinn review must-fix 1): a `code`/`feature` task with no description at all declares no acceptance criteria, so it carries the same code.",
+  "cases": [
+    {
+      "id": "code-task-zero-acs-rejected",
+      "taskType": "code",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": "## Why this task exists\n\nA code task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "feature-task-zero-acs-rejected",
+      "taskType": "feature",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": "A feature task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "code-task-one-canonical-ac-accepted",
+      "taskType": "code",
+      "expectedCode": null,
+      "description": "## Why this task exists\n\nA code task that declares no acceptance criteria at all.\n\n## Acceptance Criteria\n\n- [ ] AC1: Creating a code task with zero acceptance criteria is rejected.\n"
+    },
+    {
+      "id": "content-task-zero-acs-accepted",
+      "taskType": "content",
+      "expectedCode": null,
+      "description": "## Why this task exists\n\nA content task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "research-task-zero-acs-accepted",
+      "taskType": "research",
+      "expectedCode": null,
+      "description": "## Why this task exists\n\nA research task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "untyped-task-zero-acs-accepted",
+      "taskType": null,
+      "expectedCode": null,
+      "description": "## Why this task exists\n\nAn untyped task that declares no acceptance criteria at all.\n"
+    },
+    {
+      "id": "code-task-no-description-at-all-rejected",
+      "taskType": "code",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": null
+    },
+    {
+      "id": "feature-task-no-description-at-all-rejected",
+      "taskType": "feature",
+      "expectedCode": "AC_SECTION_MISSING",
+      "description": null
+    },
+    {
+      "id": "code-task-heading-without-criteria-uses-the-existing-code",
+      "taskType": "code",
+      "expectedCode": "AC_SECTION_NOT_GRADEABLE",
+      "description": "## Why this task exists\n\nA code task that declares an acceptance-criteria section but no criterion in it.\n\n## Acceptance Criteria\n\n- The parser recognises both forms\n"
+    }
+  ]
+}

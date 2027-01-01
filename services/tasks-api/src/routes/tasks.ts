@@ -3,7 +3,7 @@ import type { Prisma, TaskPriority } from '../../generated/prisma/index.js';
 import { prisma } from '../lib/prisma.ts';
 import { recordTaskChange } from '../lib/changeCursor.ts';
 import { badRequest, notFound, sendError } from '../lib/http.ts';
-import { findAcFormatViolation } from '../lib/taskAcFormat.ts';
+import { acCoverageRequiredForTaskType, findAcFormatViolation } from '../lib/taskAcFormat.ts';
 
 import {
   dependencyInclude,
@@ -45,6 +45,7 @@ import {
 } from './tasks/_etag.ts';
 import { mapTaskSummary, TASK_SUMMARY_SELECT } from './tasks/_summary.ts';
 import { descriptionHasSpecDrift, specChecksumForDescription } from './tasks/_spec.ts';
+import { acSectionDigestForDescription, isStaleAcApproval } from './tasks/_acBinding.ts';
 import { PR_STATES, applyWorkstreamFields } from './tasks/_workstreams.ts';
 import { statusTransitionError } from './tasks/_statusTransitions.ts';
 import {
@@ -808,7 +809,15 @@ tasksRouter.post('/tasks', async (req, res, next) => {
     // criteria and passes vacuously. Reject rather than normalise: the
     // caller's specChecksum is computed over the description text, so a
     // server-side rewrite would silently invalidate it.
-    const acFormatViolation = findAcFormatViolation(description);
+    const acFormatViolation = findAcFormatViolation(description, {
+      // Task 14c91c63: a `code`/`feature` task must declare acceptance
+      // criteria AT ALL. The AC-coverage gate grades a task against the
+      // criteria it can parse, so a task with zero criteria is graded against
+      // ZERO criteria and passes vacuously. `research`/`content` tasks have
+      // no coverage gate and are exempt, and an untyped task is not graded
+      // either.
+      requireAcSection: acCoverageRequiredForTaskType(taskType)
+    });
     if (acFormatViolation) {
       return badRequest(res, acFormatViolation.code, acFormatViolation.message);
     }
@@ -964,8 +973,40 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     // Same acceptance-criteria format gate as POST /tasks (task 6bf6e9a4):
     // a task must not be able to be re-described into a shape the AC-coverage
     // gate cannot grade.
-    if (description !== undefined) {
-      const acFormatViolation = findAcFormatViolation(description);
+    //
+    // Task 14c91c63 AC2 (Quinn review, must-fix 2): the gate is conditioned on
+    // the EFFECTIVE type requiring criteria, NOT on this request carrying a
+    // description. The old `if (description !== undefined)` wrapper meant a
+    // PATCH that changed ONLY the type never reached the gate, so a task could
+    // be flipped from `content` to `code` while carrying no criteria at all.
+    // Both inputs are therefore taken in their EFFECTIVE form:
+    //   - the effective type: this PATCH's `taskType` when supplied, else the
+    //     stored one;
+    //   - the effective description: this PATCH's `description` when supplied,
+    //     else the stored one.
+    //
+    // WHEN the gate runs: whenever this request can change the coverage
+    // RELEVANT state — it carries a description, or it carries a taskType.
+    // A request that carries neither (an attention-owner write, a workflow
+    // handoff, a status change) leaves the task's type and description
+    // exactly as they were, so the pre-existing shape of a legacy task is not
+    // this request's business; the gate fires the moment anyone touches
+    // either field. Running it unconditionally instead would reject EVERY
+    // write to a legacy `code`/`feature` task whose stored description is not
+    // gradeable — measured live, 11 of the 86 active `code`/`feature` tasks —
+    // and it broke 10 of the shipped route tests that PATCH a code task
+    // without touching its description (the Lobster's own attention-owner and
+    // workflow-handoff writes). One-line widening if that is still wanted.
+    const patchedTaskType = req.body?.taskType === undefined
+      ? existing.taskType
+      : (req.body.taskType || null);
+    const effectiveDescription = description === undefined
+      ? existing.description
+      : (description || null);
+    if (description !== undefined || req.body?.taskType !== undefined) {
+      const acFormatViolation = findAcFormatViolation(effectiveDescription, {
+        requireAcSection: acCoverageRequiredForTaskType(patchedTaskType)
+      });
       if (acFormatViolation) {
         return badRequest(res, acFormatViolation.code, acFormatViolation.message);
       }
@@ -984,6 +1025,20 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
     }
     const specApprovalRevocationRequired = !resyncSpecChecksum && description !== undefined
       && descriptionHasSpecDrift(existing, nextDescription ?? '');
+    // D4 (task 7ef87027): the AC-section binding trigger. It is NOT gated on
+    // `task.specChecksum` being non-null (the gap that let two live tasks
+    // change their ACs with no revocation at all), and it is built from the
+    // AC TEXT list, so a checkbox flip or a marker toggle does not fire it.
+    //
+    // `resyncSpecChecksum` is deliberately NOT an exemption: the
+    // deliberate-revision path changes the AC text too, so the rows that
+    // certified the old text are stale there as well (tech design section 9).
+    // The `spec` row keeps its existing behaviour either way (D6).
+    const prevAcDigest = acSectionDigestForDescription(existing.description ?? '');
+    const nextAcDigest = description === undefined
+      ? prevAcDigest
+      : acSectionDigestForDescription(nextDescription ?? '');
+    const acApprovalInvalidationRequired = description !== undefined && prevAcDigest !== nextAcDigest;
     if (nextDescription !== undefined) updates.description = nextDescription;
     if (resyncSpecChecksum) updates.specChecksum = specChecksumForDescription(nextDescription ?? '');
     if (assignee !== undefined) {
@@ -1169,6 +1224,7 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
       || shouldPersistDependencies
       || shouldPersistAttentionOwners
       || specApprovalRevocationRequired
+      || acApprovalInvalidationRequired
       || resyncSpecChecksum
       || attentionOwnersCollapsed.length > 0;
 
@@ -1207,6 +1263,36 @@ tasksRouter.patch('/tasks/:id', async (req, res, next) => {
             body: `Acceptance criteria intentionally revised and specChecksum atomically relocked by ${req.user.actor}.`
           }
         });
+      }
+
+      if (acApprovalInvalidationRequired) {
+        // D4: every APPROVED row that certified the OLD acceptance-criteria
+        // text is revoked, with one audit comment per revoked row. Pending
+        // rows are never touched - a pending row has certified nothing.
+        //
+        // The `spec` row is NOT part of this pass: it keeps its existing,
+        // specChecksum-driven revocation exactly as it was (D6).
+        const staleCandidates = (await tx.taskApproval.findMany({
+          where: {
+            taskId: id,
+            state: 'approved',
+            type: { in: ['tech_design', 'qa_agent', 'accepted'] }
+          }
+        })) ?? [];
+        for (const row of staleCandidates) {
+          if (!isStaleAcApproval(row, nextAcDigest)) continue;
+          await tx.taskApproval.update({
+            where: { taskId_type: { taskId: id, type: row.type } },
+            data: { state: 'revoked', revokedAt: new Date() }
+          });
+          await tx.taskComment.create({
+            data: {
+              taskId: id,
+              author: 'Tasks API',
+              body: `Approval ${row.type} revoked by Tasks API after acceptance criteria changed.`
+            }
+          });
+        }
       }
 
       if (shouldPersistTags) {

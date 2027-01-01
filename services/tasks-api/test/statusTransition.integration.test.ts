@@ -26,7 +26,18 @@ const createdTaskIds: string[] = [];
 async function createCodeTask(title: string): Promise<string> {
   const created = await authedRequest(app)
     .post('/api/v1/tasks')
-    .send({ title, taskType: 'code', priority: 'high' });
+    // Task 14c91c63: the creation-time AC-coverage gate rejects a `code`
+    // create whose description declares no acceptance criteria — and an
+    // ABSENT description is the same omission case — so the fixture has to
+    // declare them.
+    .send({
+      title,
+      taskType: 'code',
+      priority: 'high',
+      description:
+        '## Why\n\nCI code task for the status-transition guard.\n\n' +
+        '- [ ] AC1: The code task declares its acceptance criteria.\n'
+    });
   expect(created.status).toBe(201);
   createdTaskIds.push(created.body.data.id);
   return created.body.data.id;
@@ -196,7 +207,15 @@ describe('status transition enforcement — the atomic task-type bypass', () => 
       .send({
         title: 'CI atomic task type bypass',
         taskType: 'research',
-        priority: 'high'
+        priority: 'high',
+        // The combined write below flips this task to `code`, and a type
+        // flip is checked against the EFFECTIVE description (task
+        // 14c91c63), so the fixture must already declare criteria — the
+        // refusal under test is the TRANSITION guard's 409, not the
+        // AC-coverage gate's 400.
+        description:
+          '## Why\n\nCI atomic task type bypass.\n\n' +
+          '- [ ] AC1: The task declares its acceptance criteria.\n'
       });
     expect(created.status).toBe(201);
     createdTaskIds.push(created.body.data.id);

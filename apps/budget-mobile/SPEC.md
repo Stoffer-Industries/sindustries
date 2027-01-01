@@ -60,6 +60,7 @@ The sync route reports whether the requested window was covered in full. The app
 - Header `more` button opens Settings.
 - A compact build/update banner appears above the navigator and remains visible while moving between screens.
 - Selecting an account opens an inline editor for that account's balance alert.
+- The alert's threshold amount accepts a negative value (for example `-500.00`), so a credit-card account — which carries a naturally negative balance — can be alerted on a "less than -$500" condition. Zero and empty input remain invalid.
 - A signed-in account's inline editor carries a **Remove account** action (alongside **Remove balance alert**). It asks for confirmation, then calls `DELETE /cards/:cardId` for the selected card and reloads the account list. The removal is permanent and takes the account's transactions with it; it does not close the account at the bank.
 - Demo accounts (the unsigned-in placeholder balances) carry no **Remove account** action.
 

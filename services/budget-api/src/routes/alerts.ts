@@ -98,8 +98,12 @@ alertsRouter.post(
     if (condition !== 'more-than' && condition !== 'less-than') {
       return jsonError(res, 400, 'BAD_REQUEST', 'condition must be more-than or less-than');
     }
-    if (typeof thresholdCents !== 'number' || thresholdCents <= 0) {
-      return jsonError(res, 400, 'BAD_REQUEST', 'thresholdCents must be > 0');
+    // A credit-card account carries a naturally negative balance, so a
+    // "less than -$500" alert needs a negative thresholdCents. Task
+    // 1a06bfdc: reject NaN/zero, not negative values — the mobile client
+    // fix is a no-op if this route still 400s on a negative threshold.
+    if (typeof thresholdCents !== 'number' || !Number.isFinite(thresholdCents) || thresholdCents === 0) {
+      return jsonError(res, 400, 'BAD_REQUEST', 'thresholdCents must be a non-zero number');
     }
 
     const card = await prisma.linkedCard.findUnique({ where: { id: cardId } });

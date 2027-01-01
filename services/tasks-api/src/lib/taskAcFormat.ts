@@ -50,6 +50,22 @@
  *
  * The gate parses the WHOLE task description, not just a heading section, so
  * the checks here are description-wide for the same reason.
+ *
+ * THE OMISSION GAP (task 14c91c63)
+ *
+ * Rules 1 and 2 both fire on something that LOOKS like an attempt at a
+ * criterion: an AC-labelled item in the wrong shape (rule 1), or an
+ * "Acceptance Criteria" heading with nothing parseable under it (rule 2). A
+ * description with NO AC-labelled line at all and NO such heading returned
+ * `null` — no violation — so a `code`/`feature` task could still be created
+ * with ZERO acceptance criteria. That is the same vacuous-grading risk rule 2
+ * exists to prevent, arriving by omission instead of malformation.
+ *
+ *  3. `AC_SECTION_MISSING` — OPT-IN, and only for the task types the
+ *     acceptance-criteria COVERAGE gate actually grades (`code`, `feature`).
+ *     `research` and `content` have no coverage gate and are exempt, so the
+ *     requirement is never forced on them. The caller opts in with
+ *     `requireAcSection`; `research`/`content`/untyped tasks never set it.
  */
 
 /**
@@ -80,14 +96,78 @@ const AC_SECTION_HEADING =
 
 export type AcFormatViolation = {
   /** Stable machine-readable code, surfaced as the API error code. */
-  code: 'AC_FORMAT_NOT_CANONICAL' | 'AC_SECTION_NOT_GRADEABLE';
+  code: 'AC_FORMAT_NOT_CANONICAL' | 'AC_SECTION_NOT_GRADEABLE' | 'AC_SECTION_MISSING';
   /** Human-readable reason, naming the required format. */
   message: string;
-  /** 1-based line number in the submitted description. */
-  line: number;
-  /** The offending source line, trimmed. */
-  text: string;
+  /**
+   * 1-based line number in the submitted description, or `null` when the
+   * violation is not tied to a line (`AC_SECTION_MISSING`).
+   */
+  line: number | null;
+  /**
+   * The offending source line, trimmed, or `null` when the violation is not
+   * tied to a line (`AC_SECTION_MISSING`).
+   */
+  text: string | null;
 };
+
+/**
+ * The task types the acceptance-criteria COVERAGE gate actually grades.
+ *
+ * `research` and `content` tasks have no AC-coverage gate
+ * (`docs/systems/tasks.md`), so the "you declared no acceptance criteria at
+ * all" rule must not be forced on them (task 14c91c63 AC3).
+ */
+export const AC_COVERAGE_REQUIRED_TASK_TYPES = ['code', 'feature'] as const;
+
+/**
+ * Whether the AC-COVERAGE requirement applies to a task type.
+ *
+ * An untyped task (`taskType: null`) is NOT covered: the coverage gate does
+ * not grade it, so demanding criteria it will never be graded against would
+ * reject descriptions the gate is happy with.
+ */
+export function acCoverageRequiredForTaskType(
+  taskType: string | null | undefined
+): boolean {
+  if (!taskType) return false;
+  return (AC_COVERAGE_REQUIRED_TASK_TYPES as readonly string[]).includes(taskType);
+}
+
+/** Options for `findAcFormatViolation`. */
+export type AcFormatCheckOptions = {
+  /**
+   * When true, a description that declares NO acceptance criteria at all (no
+   * canonical criterion, no AC-labelled item, no AC heading) is a violation
+   * with code `AC_SECTION_MISSING` (task 14c91c63).
+   *
+   * It ALSO covers an ABSENT description: a `code`/`feature` task with no
+   * description at all declares no acceptance criteria, which is the same
+   * omission case (task 14c91c63, Quinn review must-fix 1).
+   */
+  requireAcSection?: boolean;
+};
+
+/**
+ * The `AC_SECTION_MISSING` violation.
+ *
+ * Factored out because the omission case has TWO entry points that must carry
+ * the SAME message: a description that is present but declares no criteria,
+ * and a description that is absent entirely (task 14c91c63, Quinn review
+ * must-fix 1).
+ */
+function acSectionMissingViolation(): AcFormatViolation {
+  return {
+    code: 'AC_SECTION_MISSING',
+    message:
+      'The description declares no acceptance criteria. A code/feature task must declare its ' +
+      'acceptance criteria as canonical `- [ ] AC<n>: <outcome>` lines, because the ' +
+      'acceptance-criteria gate grades a task against the criteria it can parse — a task with ' +
+      'ZERO criteria is graded against ZERO criteria and passes vacuously.',
+    line: null,
+    text: null
+  };
+}
 
 /**
  * Inspect a task description and return the first acceptance-criteria format
@@ -96,9 +176,20 @@ export type AcFormatViolation = {
  * Read-only: it never mutates the description.
  */
 export function findAcFormatViolation(
-  description: string | null | undefined
+  description: string | null | undefined,
+  options?: AcFormatCheckOptions
 ): AcFormatViolation | null {
-  if (!description) return null;
+  const requireAcSection = options?.requireAcSection === true;
+
+  // Task 14c91c63 (Quinn review, must-fix 1): the requirement must win over
+  // the early return for an absent description. A `code`/`feature` task with
+  // NO description (or a whitespace-only one) declares no acceptance criteria
+  // at all — that IS the omission case, not an exemption. The old early
+  // return let `POST /tasks` create an AC-less code task, which the app
+  // reaches whenever the create form's description box is left empty.
+  if (!description || !description.trim()) {
+    return requireAcSection ? acSectionMissingViolation() : null;
+  }
 
   const lines = description.split(/\r?\n/);
   let labelledCount = 0;
@@ -149,6 +240,16 @@ export function findAcFormatViolation(
       line: heading.line,
       text: heading.text
     };
+  }
+
+  // Task 14c91c63: the description declares NO acceptance criteria at all —
+  // no canonical criterion, no AC-labelled item, no AC heading. (A heading
+  // with nothing parseable under it was already rejected above with
+  // `AC_SECTION_NOT_GRADEABLE`, so reaching here means there is no heading
+  // either.) Opt-in, because `research`/`content` tasks have no AC-coverage
+  // gate and are exempt.
+  if (requireAcSection && labelledCount === 0) {
+    return acSectionMissingViolation();
   }
 
   return null;

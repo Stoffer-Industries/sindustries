@@ -2100,6 +2100,14 @@ jobs:
         # ACTIVE, so the prompt cannot be produced on the real account.
         run: node --test scripts/test/budget-mobile-akahu-reconnect.test.mjs
 
+      - name: Run Budget Mobile balance alert threshold unit tests
+        # The parsing logic behind the balance-alert amount editor
+        # (apps/budget-mobile/src/state/balanceAlertThreshold.ts). Task
+        # 1a06bfdc: a credit-card account's naturally negative balance needs
+        # a negative thresholdCents, which the previous implementation could
+        # never produce because it stripped the leading "-" before parsing.
+        run: node --test scripts/test/budget-mobile-balance-alert-threshold.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]

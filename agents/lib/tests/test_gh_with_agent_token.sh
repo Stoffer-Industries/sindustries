@@ -56,6 +56,11 @@ emit_argv "$@"
 printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN-<unset>}"
 printf 'GH_TOKEN=%s\n' "${GH_TOKEN-<unset>}"
 printf 'GH_CONFIG_DIR=%s\n' "${GH_CONFIG_DIR-<unset>}"
+# `gh api user --jq .login` prints exactly one line: the login. The stub prints
+# it last so the wrapper's last-line comparison works.
+if [[ "${1:-}" == "api" && "${2:-}" == "user" ]]; then
+  printf '%s\n' "${GH_STUB_LOGIN:-rowanstoffer}"
+fi
 exit 0
 STUB
 chmod +x "${STUB_DIR}/gh"
@@ -93,6 +98,64 @@ run_shim() {
     # Invoke the wrapper.
     gh api user --jq .login || true
   ) >"${LOG_FILE}" 2>&1
+}
+
+# Runs a write command through the shim and records the exit code. The write
+# identity gate must refuse (non-zero) before the write reaches the stub.
+run_shim_write() {
+  : >"${LOG_FILE}"
+  unset -f gh gh-with-agent-token 2>/dev/null || true
+
+  (
+    export PATH="${STUB_DIR}:/usr/bin:/bin"
+    export HOME="${TMPDIR_TEST}/agent-home"
+    mkdir -p "${HOME}"
+    for kv in "$@"; do
+      export "${kv?}"
+    done
+    source "${SHIM}"
+    local_code=0
+    gh pr merge 123 --auto || local_code=$?
+    printf 'EXIT=%s\n' "${local_code}"
+  ) >"${LOG_FILE}" 2>&1
+}
+
+# Runs an arbitrary gh invocation through the shim and records the exit code.
+# Usage: run_shim_cmd <env-assignment>... -- <gh args...>
+# An env assignment of the form `VAR=` exports an empty value, which the
+# agent resolver treats as unset (that is how the "unresolved agent" case is
+# expressed).
+run_shim_cmd() {
+  : >"${LOG_FILE}"
+  unset -f gh gh-with-agent-token 2>/dev/null || true
+
+  (
+    export PATH="${STUB_DIR}:/usr/bin:/bin"
+    export HOME="${TMPDIR_TEST}/agent-home"
+    mkdir -p "${HOME}"
+    cmd_args=()
+    seen_sep=0
+    for kv in "$@"; do
+      if [[ "${seen_sep}" -eq 1 ]]; then
+        cmd_args+=("${kv}")
+        continue
+      fi
+      if [[ "${kv}" == "--" ]]; then
+        seen_sep=1
+        continue
+      fi
+      export "${kv?}"
+    done
+    source "${SHIM}"
+    local_code=0
+    gh "${cmd_args[@]}" || local_code=$?
+    printf 'EXIT=%s\n' "${local_code}"
+  ) >"${LOG_FILE}" 2>&1
+}
+
+# Creates a per-agent gh profile directory inside the test HOME.
+make_profile() {
+  mkdir -p "${TMPDIR_TEST}/agent-home/.config/gh-${1}"
 }
 
 assert_log_contains() {
@@ -258,6 +321,125 @@ if command -v zsh >/dev/null 2>&1; then
   fi
   pass "zsh: silent sourcing and CODEX_HOME-scoped Rowan identity"
 fi
+
+# Case 11: a write with a MISSING per-agent profile fails closed. It must not
+# fall back to the default profile (~/.config/gh, account quinnstoffer) and the
+# write must never reach the stub (task b1d98dc5, AC1 + AC3).
+rm -rf "${TMPDIR_TEST}/agent-home/.config/gh-rowan"
+run_shim_write \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped"
+assert_log_contains 'refusing write: per-agent gh profile'
+assert_log_contains 'is missing for agent rowan'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: pr|merge|123|--auto'
+pass "rowan write with missing profile: fails closed, no write, no default-profile fallback"
+
+# Case 12: a write where the acting account differs from the expected account
+# for that agent is REFUSED even though the role precondition is satisfied
+# (task b1d98dc5, AC3 — the #1354 case).
+make_profile rowan
+run_shim_write \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=quinnstoffer"
+assert_log_contains 'refusing write: acting account quinnstoffer does not match the expected account rowanstoffer'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: pr|merge|123|--auto'
+pass "rowan write acting as quinnstoffer: refused before the write"
+
+# Case 13: a write where the acting account matches the agent's expected
+# account is allowed through.
+make_profile rowan
+run_shim_write \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=rowanstoffer"
+assert_log_contains 'argv: pr|merge|123|--auto'
+assert_log_contains 'EXIT=0'
+pass "rowan write acting as rowanstoffer: allowed through"
+
+# Case 14: a READ is not identity-gated — it must still work with no profile
+# present, so read paths are not broken by the write gate.
+rm -rf "${TMPDIR_TEST}/agent-home/.config/gh-rowan"
+run_shim \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped"
+assert_log_contains 'argv: api|user|--jq|.login'
+pass "rowan read without a profile: reads are not identity-gated"
+
+# Case 15: `gh api <path> --input <file>` POSTs with no method flag, so it
+# must be classified as a WRITE and identity-gated. A mismatched acting
+# account is refused before the request reaches GitHub (task b1d98dc5).
+make_profile rowan
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=quinnstoffer" \
+  -- api /repos/x/y --input body.json
+assert_log_contains 'refusing write: acting account quinnstoffer does not match the expected account rowanstoffer'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: api|/repos/x/y|--input|body.json'
+pass "gh api --input is gated as a write and refused on identity mismatch"
+
+# Case 15b: the same call with the agent's OWN account is allowed through.
+make_profile rowan
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=rowanstoffer" \
+  -- api /repos/x/y --input body.json
+assert_log_contains 'argv: api|/repos/x/y|--input|body.json'
+assert_log_contains 'EXIT=0'
+pass "gh api --input allowed when the acting account is the agent's own"
+
+# Case 16: an explicitly-GET `gh api` call is still a READ and is not gated.
+rm -rf "${TMPDIR_TEST}/agent-home/.config/gh-rowan"
+run_shim_cmd \
+  "GH_SHIM_AGENT=rowan" \
+  "GITHUB_TOKEN=ghp_quinn_ambient" \
+  "ROWAN_GITHUB_TOKEN=ghp_rowan_scoped" \
+  "GH_STUB_LOGIN=quinnstoffer" \
+  -- api --method GET /repos/x/y
+assert_log_contains 'argv: api|--method|GET|/repos/x/y'
+assert_log_contains 'EXIT=0'
+pass "gh api --method GET stays a read and is not identity-gated"
+
+# Case 17: when the agent identity cannot be resolved at all, a write is
+# REFUSED instead of running under the default profile's account (the #1354
+# failure mode). There is no expected login and no profile, so the write
+# cannot be proved — it must not run.
+run_shim_cmd \
+  "GH_SHIM_AGENT=" \
+  "OPENCLAW_AGENT_ID=" \
+  "CODEX_HOME=" \
+  "AGENT_ID=" \
+  -- pr create --title x --body y
+assert_log_contains 'refusing write: agent identity could not be resolved'
+assert_log_contains 'EXIT=1'
+assert_log_not_contains 'argv: pr|create|--title|x|--body|y'
+pass "unresolved agent: write refused, no default-profile fallback"
+
+# Case 18: an unresolved agent does NOT break reads — a read still runs
+# (the ambient credential is cleared because an ambient token with no agent
+# identity is refused by design, see case 8).
+run_shim_cmd \
+  "GH_SHIM_AGENT=" \
+  "OPENCLAW_AGENT_ID=" \
+  "CODEX_HOME=" \
+  "AGENT_ID=" \
+  "GITHUB_TOKEN=" \
+  "GH_TOKEN=" \
+  -- api user --jq .login
+assert_log_contains 'argv: api|user|--jq|.login'
+assert_log_contains 'EXIT=0'
+pass "unresolved agent: reads still run"
 
 echo
 echo "All gh-with-agent-token.sh tests passed."

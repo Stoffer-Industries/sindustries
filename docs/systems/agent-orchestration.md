@@ -443,9 +443,50 @@ For allow-listed agents (`rowan`, `ash`, `ivy`), it removes ambient
 `GITHUB_TOKEN`/`GH_TOKEN` from the child environment, selects
 `~/.config/gh-<agent>`, and supplies `<AGENT>_GITHUB_TOKEN` as `GH_TOKEN` when
 available. Quinn and Lox are intentionally outside the allow-list, preserving
-their explicit ambient-token workflow. The wrapper is compatible with both
-bash and zsh and must not change caller shell options or print function bodies
-during shell startup.
+their explicit ambient-token workflow; Lox's **writes** are still identity-gated
+by the write gate below. The wrapper is compatible with both bash and zsh and
+must not change caller shell options or print function bodies during shell
+startup.
+
+**Write identity gate (task `b1d98dc5`).** Before any *write* — for every
+agent, allow-listed or not — the wrapper resolves the per-agent profile
+`~/.config/gh-<agent>`, asserts that the acting account
+(`gh api user --jq .login`) equals that agent's expected login, and **fails
+closed**: non-zero exit, no write, when the agent identity cannot be resolved
+at all, when the profile is missing, or when the account differs. Reads are
+not gated, so read paths are unaffected. Two host facts
+make this necessary:
+
+- `env -u GH_TOKEN -u GITHUB_TOKEN gh ...` **without** `GH_CONFIG_DIR` is not a
+  safe way to drop an ambient credential. It strips the token and leaves the
+  default profile `~/.config/gh` in place, so the write runs as the DEFAULT
+  profile's account instead of the agent's own. Measured on PR #1354: authored
+  and assigned to `rowanstoffer`, merged as `quinnstoffer` (merge commit
+  `d67dcd83`); the default profile's account was `quinnstoffer` at that time
+  and resolves to `quinnstoffer` when measured on 2027-01-01 with
+  `GH_CONFIG_DIR` unset — wrong for every agent except Quinn either way.
+  Which account the default profile holds is beside the point: it is never
+  the calling agent's own account.
+- An ambient `GH_TOKEN`/`GITHUB_TOKEN` makes `GH_CONFIG_DIR` a **no-op**: `gh`
+  prefers the environment token over the selected profile's credential, so the
+  profile is never consulted and a "scoped" identity is only a label.
+- `gh api <path> --input <file>` **POSTs** with no method flag (measured on
+  this host 2027-01-01: `gh api --verbose <path> --input body.json` ->
+  `> POST <path> HTTP/1.1`), so the write gate must classify `--input` as a
+  write. The gate treats an explicit `--method GET` as a read and a bare
+  `gh api <path>` as a read; every other `gh api` shape is a write.
+
+`~/.config/gh-lox` is not provisioned yet (task `f09d9c62`), so Lox's writes
+fail closed with that pointer instead of falling back to the default profile.
+The merge path has its own second gate:
+`agents/skills/dev/pr-process/scripts/assert_merge_identity.py` refuses to
+merge when the acting account is not the PR's assignee, even when the
+assignee-only role precondition is satisfied. It reads the assignee from
+`gh pr view --json assignees` (a LIST - `gh pr view` has no singular
+`assignee` field, and asking for one makes gh fail with `Unknown JSON
+field: assignee`, which would refuse every merge instead of comparing
+accounts) and compares it with `gh api user --jq .login`. It exits 4 and
+refuses the merge when either lookup fails.
 
 **Failure modes and checks:**
 
@@ -456,7 +497,16 @@ during shell startup.
   the installed shared shim is stale; rerun
   `scripts/ops/sync-agent-definitions.sh` from current `main`.
 - A cron has no per-agent runtime context: set `GH_SHIM_AGENT=<agent>` before
-  sourcing the shared shim.
+  sourcing the shared shim. A write attempted with no resolvable agent
+  identity is REFUSED (`refusing write: agent identity could not be resolved`)
+  rather than attributed to the default profile.
+- A write is refused with `refusing write: acting account ... does not match
+  the expected account ...`: the profile at `~/.config/gh-<agent>` resolves to
+  another account, or the call ran without the per-agent shim. A refusal with
+  `per-agent gh profile ... is missing` means the profile is not provisioned —
+  fix that, never fall back to `~/.config/gh`. A refusal with `agent identity
+  could not be resolved` means the session carried no agent context at all —
+  export `GH_SHIM_AGENT=<agent>` (or `OPENCLAW_AGENT_ID`) for that call.
 
 Operational recovery and credential-precedence detail live in
 `infra/runbooks/github-ambient-token-override.md`.
