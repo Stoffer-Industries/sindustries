@@ -446,6 +446,7 @@ every card state and every content length.
 |---|---|
 | Summary/detail parity, cold-load blocked/avatar parity, relation-only refresh, the `304` background poll, a draft that survives revalidation, and representative payload size | `test/e2e/card-projection-cold-load.spec.js`, `test/e2e/summary-conditional-read.spec.js` |
 | Create task, move to doing, archive | `test/e2e/happy-path.spec.js` |
+| Create-flow acceptance-criteria gate (a `code`/`feature` task that declares no acceptance criteria is rejected, and the API's own `AC_SECTION_MISSING` message reaches the error toast; one canonical `- [ ] AC<n>: <outcome>` line is accepted; `research`, `content` and untyped tasks are exempt) | `test/e2e/ac-section-missing.spec.js` |
 | Rejected status transition (the board surfaces the API's error message and the card stays in its original column) | `test/e2e/board-rejection.spec.js` |
 | Assignee dropdown (reserved values) | `test/e2e/assignee-dropdown.spec.js` |
 | Filter by assignee | `test/e2e/assignee-filter.spec.js` |

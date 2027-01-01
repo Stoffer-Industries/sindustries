@@ -334,6 +334,27 @@ never introduce one. The rule lives in the crate that owns attention routing
 (`agents/workflows/feature-task/src/task_approvals.rs` — `classify_qa_block`,
 `qa_agent_blocked_after_latest_delivery`), not in the API or the UI.
 
+**A later QA-gate prompt never shadows a verifier's evidence verdict
+(2027-01-02, task `f0f88744`).** Both statements carry the SAME
+`[qa-agent-blocked]` tag, and the lobster re-posts its generic gate prompt on
+every sweep while the structured `qa_agent` row is still pending — so the
+NEWEST marker of the tag is routinely the gate prompt, posted *after* the
+verifier's verdict. Deciding the routing from "the newest marker of the tag"
+therefore dropped the delivery owner off the attention stack for a block that
+was still fully valid. Measured on the live payload of task `14c91c63` with
+the pre-fix code: `qa_agent_blocked_after_latest_delivery` was `false`,
+`workflow_attention_owner` resolved to `None`, and `reconciled_attention_owners`
+resolved to `[]` — nobody was paged for a block Ash had never retracted.
+
+The rule now classifies EVERY `[qa-agent-blocked]` marker and keeps the newest
+**evidence verdict**. A gate prompt is a statement about the QA gate, not about
+the delivery, so it never retracts a verdict. The verdict's own staleness
+rules are unchanged: a newer delivery marker still makes the block stale, a
+newer `qa_agent` attestation still makes it stale, and a task carrying only a
+gate prompt is still a gate prompt and not a delivery block. The same rule
+lives in `agents/workflows/feature-task/src/task_approvals.rs`
+(`latest_evidence_verdict_marker`, `qa_agent_blocked_after_latest_delivery`).
+
 These QA markers are parsed by the feature-task router as workflow state; they
 are not generic audit comments. A capability-resolution marker must therefore
 be followed by a new Ash verdict, never treated as evidence that QA already
