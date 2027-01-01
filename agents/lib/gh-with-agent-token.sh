@@ -13,6 +13,33 @@
 # in the child environment, (b) scoping `GH_CONFIG_DIR` to the agent, and
 # (c) re-exporting the per-agent token as `GH_TOKEN` when one is provided.
 #
+# WRITE IDENTITY GATE (task b1d98dc5, evidence: PR #1354).
+#
+# **UNSAFE ON THIS HOST:** `env -u GH_TOKEN -u GITHUB_TOKEN gh ...` WITHOUT
+# `GH_CONFIG_DIR` is not a safe way to drop an ambient credential. It strips
+# the token AND leaves `GH_CONFIG_DIR` unset, so `gh` falls back to the
+# DEFAULT profile `~/.config/gh` — on this host that profile's account is
+# `quinnstoffer`. An agent that is not Quinn then acts as Quinn. That is
+# exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
+# `merged actor=quinnstoffer` on merge commit `d67dcd83`.
+#
+# Two defects are closed here:
+#
+#   1. An ambient `GH_TOKEN` / `GITHUB_TOKEN` makes `GH_CONFIG_DIR` a NO-OP —
+#      `gh` prefers the environment token over the selected profile's
+#      credential, so a "scoped" profile is never even consulted. Every
+#      invocation here unsets both ambient variables in the child env.
+#   2. A write that falls back to the DEFAULT profile acts as the default
+#      account. BEFORE any write this shim resolves the per-agent profile
+#      `~/.config/gh-<agent>` for EVERY agent, asserts the acting account
+#      (`gh api user --jq .login`) equals that agent's expected login, and
+#      FAILS CLOSED (non-zero exit, no write) when the profile is missing or
+#      the account differs. A missing profile is REPORTED, never silently
+#      replaced by the default profile.
+#
+# `~/.config/gh-lox` does not exist yet (provisioning is task f09d9c62), so
+# Lox's writes fail closed with that pointer until the profile is provisioned.
+#
 # Quinn is included because her dedicated `gh-quinn` profile is the source of
 # truth. Lox has no GitHub profile and must not inherit a parent credential.
 #
@@ -72,6 +99,112 @@ __gh_shim_agent_allowed() {
   esac
 }
 
+# The GitHub login each agent's own per-agent profile must resolve to.
+# Used by the write identity gate. `lox` is listed even though its profile is
+# not provisioned yet: the gate must fail closed and REPORT the missing
+# profile rather than fall back to the default `quinnstoffer` profile.
+__gh_shim_expected_login() {
+  case "${1:-}" in
+    quinn) printf 'quinnstoffer\n' ;;
+    rowan) printf 'rowanstoffer\n' ;;
+    ash)   printf 'ashstoffer\n' ;;
+    ivy)   printf 'ivystoffer\n' ;;
+    lox)   printf 'loxstoffer\n' ;;
+    *)     return 1 ;;
+  esac
+}
+
+# The per-agent gh profile directory for EVERY agent (not only the
+# allow-listed ones).
+__gh_shim_profile_dir() {
+  printf '%s\n' "${HOME}/.config/gh-${1:-}"
+}
+
+# True when the gh invocation mutates something. Reads are not identity-gated
+# so the check costs one extra round trip only where a write can happen.
+# Conservative on purpose: an unclassified command is treated as a write.
+__gh_shim_is_write_command() {
+  local cmd="${1:-}" sub="${2:-}" a
+  case "${cmd}" in
+    pr)
+      case "${sub}" in
+        create|merge|close|reopen|ready|edit|comment|review|lock|unlock|update-branch) return 0 ;;
+      esac ;;
+    issue)
+      case "${sub}" in
+        create|close|reopen|edit|comment|transfer|lock|unlock|pin|unpin) return 0 ;;
+      esac ;;
+    release)  case "${sub}" in create|edit|upload|delete) return 0 ;; esac ;;
+    repo)     case "${sub}" in create|edit|delete|rename|archive) return 0 ;; esac ;;
+    gist)     case "${sub}" in create|edit|delete) return 0 ;; esac ;;
+    label)    case "${sub}" in create|edit|delete) return 0 ;; esac ;;
+    secret)   case "${sub}" in set|delete) return 0 ;; esac ;;
+    variable) case "${sub}" in set|delete) return 0 ;; esac ;;
+    workflow) case "${sub}" in run|enable|disable) return 0 ;; esac ;;
+    ruleset)  case "${sub}" in create|update|delete) return 0 ;; esac ;;
+    cache)    case "${sub}" in delete) return 0 ;; esac ;;
+    git-push) return 0 ;;
+    api)
+      # `gh api` mutates when a method, a field, or a GraphQL mutation is
+      # present. A bare `gh api <path>` defaults to GET and stays a read.
+      for a in "$@"; do
+        case "${a}" in
+          -X|--method|-f|--field|-F|--raw-field) return 0 ;;
+          POST|PUT|PATCH|DELETE) return 0 ;;
+          *mutation*) return 0 ;;
+        esac
+      done
+      return 1 ;;
+  esac
+  return 1
+}
+
+# BEFORE any write: resolve the per-agent profile, assert the acting account
+# is that agent's own login, and fail closed (no write) when the profile is
+# missing or the account differs. The assertion runs under exactly the env the
+# write will run under, so it reports the identity the write would really use.
+__gh_shim_assert_write_identity() {
+  local agent="${1:-}" wrapper="${2:-}" expected profile actual token_var token_value
+  if [[ -z "${agent}" ]]; then
+    printf 'gh-with-agent-token: refusing write: agent identity could not be resolved\n' >&2
+    return 1
+  fi
+  expected="$(__gh_shim_expected_login "${agent}" || true)"
+  if [[ -z "${expected}" ]]; then
+    printf 'gh-with-agent-token: refusing write: no expected GitHub login is registered for agent %s\n' "${agent}" >&2
+    return 1
+  fi
+  profile="$(__gh_shim_profile_dir "${agent}")"
+  if [[ ! -d "${profile}" ]]; then
+    printf 'gh-with-agent-token: refusing write: per-agent gh profile %s is missing for agent %s (expected account %s). Provision that profile — do NOT fall back to the default profile %s (default account: quinnstoffer). Provisioning is tracked in task f09d9c62.\n' \
+      "${profile}" "${agent}" "${expected}" "${HOME}/.config/gh" >&2
+    return 1
+  fi
+
+  token_var="$(printf '%s' "${agent}" | tr '[:lower:]' '[:upper:]')_GITHUB_TOKEN"
+  token_value="$(command printenv "${token_var}" 2>/dev/null || true)"
+
+  actual="$(env -u GITHUB_TOKEN -u GH_TOKEN \
+      GH_CONFIG_DIR="${profile}" \
+      OPENCLAW_GH_TOKEN="${token_value}" \
+      "${wrapper}" api user --jq .login 2>/dev/null || true)"
+  # `gh api user --jq .login` prints exactly one line: the login. Take the last
+  # non-empty line so a wrapper that prints extra context does not defeat the
+  # comparison.
+  actual="$(printf '%s\n' "${actual}" | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
+  actual="$(printf '%s' "${actual}" | tr -d '[:space:]')"
+  if [[ -z "${actual}" ]]; then
+    printf 'gh-with-agent-token: refusing write: could not resolve the acting GitHub account for agent %s from profile %s\n' "${agent}" "${profile}" >&2
+    return 1
+  fi
+  if [[ "${actual}" != "${expected}" ]]; then
+    printf 'gh-with-agent-token: refusing write: acting account %s does not match the expected account %s for agent %s (profile %s)\n' \
+      "${actual}" "${expected}" "${agent}" "${profile}" >&2
+    return 1
+  fi
+  return 0
+}
+
 # Refuse to pass an ambient credential through an unresolved or unsupported
 # agent identity. Passing through here is how a Rowan heartbeat can open a PR
 # as Quinn. The caller must select a dedicated profile or approved lobster
@@ -105,6 +238,16 @@ __gh_shim_shared_wrapper() {
 gh() {
   local wrapper
   wrapper="$(__gh_shim_shared_wrapper)"
+
+  # WRITE IDENTITY GATE — runs for EVERY agent, allow-listed or not, before
+  # any write. A write that cannot prove it acts as the resolved agent never
+  # runs (task b1d98dc5, PR #1354).
+  local agent
+  agent="$(__gh_shim_resolve_agent || true)"
+  if [[ -n "${agent}" ]] && __gh_shim_is_write_command "$@"; then
+    __gh_shim_assert_write_identity "${agent}" "${wrapper}" || return 1
+  fi
+
   if ! __gh_shim_agent_allowed; then
     __gh_shim_refuse_ambient || return 1
     "${wrapper}" "$@"
@@ -151,6 +294,7 @@ gh-with-agent-token() {
 if [[ -n "${BASH_VERSION:-}" ]]; then
   export -f gh gh-with-agent-token 2>/dev/null || true
   export -f __gh_shim_resolve_agent __gh_shim_agent_allowed __gh_shim_refuse_ambient __gh_shim_shared_wrapper 2>/dev/null || true
+  export -f __gh_shim_expected_login __gh_shim_profile_dir __gh_shim_is_write_command __gh_shim_assert_write_identity 2>/dev/null || true
 fi
 
 # Self-test hook — when `gh-with-agent-token.sh` is invoked as a command (not
