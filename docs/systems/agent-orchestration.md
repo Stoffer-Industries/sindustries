@@ -458,10 +458,12 @@ make this necessary:
 
 - `env -u GH_TOKEN -u GITHUB_TOKEN gh ...` **without** `GH_CONFIG_DIR` is not a
   safe way to drop an ambient credential. It strips the token and leaves the
-  default profile `~/.config/gh` in place, whose account on this host is
-  `quinnstoffer` — so an agent that is not Quinn acts as Quinn. Measured on PR
-  #1354: authored and assigned to `rowanstoffer`, merged as `quinnstoffer`
-  (merge commit `d67dcd83`).
+  default profile `~/.config/gh` in place, so the write runs as the DEFAULT
+  profile's account instead of the agent's own. Measured on PR #1354: authored
+  and assigned to `rowanstoffer`, merged as `quinnstoffer` (merge commit
+  `d67dcd83`); the default profile's account was `quinnstoffer` at that time and
+  resolves to `rowanstoffer` when measured on 2027-01-01 — wrong for every
+  agent except Rowan either way.
 - An ambient `GH_TOKEN`/`GITHUB_TOKEN` makes `GH_CONFIG_DIR` a **no-op**: `gh`
   prefers the environment token over the selected profile's credential, so the
   profile is never consulted and a "scoped" identity is only a label.

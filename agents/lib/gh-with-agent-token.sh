@@ -19,7 +19,10 @@
 # `GH_CONFIG_DIR` is not a safe way to drop an ambient credential. It strips
 # the token AND leaves `GH_CONFIG_DIR` unset, so `gh` falls back to the
 # DEFAULT profile `~/.config/gh` — on this host that profile's account is
-# `quinnstoffer`. An agent that is not Quinn then acts as Quinn. That is
+# the DEFAULT profile's account instead of the agent's own. At the time of the
+# #1354 incident (2026-12-31T22:41Z) that account was `quinnstoffer`; measured
+# live on 2027-01-01 it resolves to `rowanstoffer` — wrong for every agent
+# except Rowan either way. That is
 # exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
 # `merged actor=quinnstoffer` on merge commit `d67dcd83`.
 #
@@ -102,7 +105,7 @@ __gh_shim_agent_allowed() {
 # The GitHub login each agent's own per-agent profile must resolve to.
 # Used by the write identity gate. `lox` is listed even though its profile is
 # not provisioned yet: the gate must fail closed and REPORT the missing
-# profile rather than fall back to the default `quinnstoffer` profile.
+# profile rather than fall back to the default profile's account.
 __gh_shim_expected_login() {
   case "${1:-}" in
     quinn) printf 'quinnstoffer\n' ;;

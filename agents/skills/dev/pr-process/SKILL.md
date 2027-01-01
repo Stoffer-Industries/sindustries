@@ -66,8 +66,9 @@ action, and a hand-edit is the manual path this mechanism replaces.
 **Identity gate — the acting account must BE the assignee.** The role gate above
 checks the ROLE (the PR names you as assignee). It does not check the ACCOUNT the
 write actually runs as, and the two can differ. On this host the default `gh`
-config is `~/.config/gh`, whose account is `quinnstoffer`, so a write that falls
-back to it acts as Quinn even when the PR is assigned to someone else. That is
+config is `~/.config/gh`, so a write that falls
+back to it runs as the DEFAULT profile's account even when the PR is assigned
+to someone else. That is
 exactly how PR #1354 (author + assignee `rowanstoffer`) landed with
 `merged actor=quinnstoffer` on merge commit `d67dcd83` (task `b1d98dc5`).
 
@@ -86,7 +87,7 @@ differs is the point. Run the check in the same shell and environment as the
 merge, and run the merge itself through the per-agent gh profile
 (`agents/lib/gh-with-agent-token.sh`) — `env -u GH_TOKEN -u GITHUB_TOKEN gh ...`
 without `GH_CONFIG_DIR` is unsafe on this host, because stripping the token
-without scoping the profile falls back to the default `quinnstoffer` account.
+without scoping the profile falls back to the default profile's account.
 
 Every precondition in this section — `approvedBy` populated, `reviewDecision: APPROVED`, `mergeStateStatus: CLEAN`, CI green — describes **the PR's state, not who is allowed to merge it.** An approval is permission for the assignee to merge; it is never a trigger for the reviewer to merge.
 
