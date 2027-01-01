@@ -18,6 +18,12 @@ import { tokens } from '@sindustries/design-tokens/tokens';
 import { apiFetch } from '../api/http';
 import type { RootStackParamList } from '../navigation/types';
 import { useSession } from '../state/SessionContext';
+import {
+  buildWeekWindow,
+  buildWeeklySpendBars,
+  selectWindowTransactions,
+  WEEK_COUNT
+} from '../state/weeklySpendingBars';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Transactions'>;
 
@@ -27,6 +33,7 @@ type Txn = {
   description: string | null;
   amountCents: number;
   category: string;
+  occurredAt?: string | null;
   pending?: boolean;
 };
 
@@ -49,17 +56,24 @@ const categories = [
   'other'
 ];
 
-const demoTransactions: Txn[] = [
-  { id: 'demo-1', merchant: 'Countdown', description: null, amountCents: -8420, category: 'groceries' },
-  { id: 'demo-2', merchant: 'Netflix', description: null, amountCents: -2499, category: 'subscriptions' },
-  { id: 'demo-3', merchant: 'Auckland Transport', description: null, amountCents: -1180, category: 'transport' },
-  { id: 'demo-4', merchant: 'Payroll', description: null, amountCents: 328000, category: 'transfers' },
-  { id: 'demo-5', merchant: 'Best Ugly Bagels', description: null, amountCents: -2750, category: 'dining' }
-];
+/**
+ * Demo rows carry real dates spread across the trailing weeks, so the weekly
+ * chart has something honest to draw before the user signs in.
+ */
+function buildDemoTransactions(): Txn[] {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  return [
+    { id: 'demo-1', merchant: 'Countdown', description: null, amountCents: -8420, category: 'groceries', occurredAt: daysAgo(1) },
+    { id: 'demo-2', merchant: 'Netflix', description: null, amountCents: -2499, category: 'subscriptions', occurredAt: daysAgo(2) },
+    { id: 'demo-3', merchant: 'Auckland Transport', description: null, amountCents: -1180, category: 'transport', occurredAt: daysAgo(9) },
+    { id: 'demo-4', merchant: 'Payroll', description: null, amountCents: 328000, category: 'transfers', occurredAt: daysAgo(10) },
+    { id: 'demo-5', merchant: 'Best Ugly Bagels', description: null, amountCents: -2750, category: 'dining', occurredAt: daysAgo(16) }
+  ];
+}
 
 export function TransactionsScreen({ navigation }: Props) {
   const { session } = useSession();
-  const [data, setData] = useState<Txn[]>(demoTransactions);
+  const [data, setData] = useState<Txn[]>(() => buildDemoTransactions());
   const [loading, setLoading] = useState(false);
   const [detailTxn, setDetailTxn] = useState<Txn | null>(null);
   const [editingTxn, setEditingTxn] = useState<Txn | null>(null);
@@ -69,7 +83,7 @@ export function TransactionsScreen({ navigation }: Props) {
 
     async function run() {
       if (!session) {
-        setData(demoTransactions);
+        setData(buildDemoTransactions());
         return;
       }
       setLoading(true);
@@ -79,7 +93,13 @@ export function TransactionsScreen({ navigation }: Props) {
           { session }
         );
         const list = res?.transactions;
-        if (!cancelled) setData(Array.isArray(list) ? list : []);
+        if (!cancelled) {
+          setData(
+            Array.isArray(list)
+              ? list.map((txn) => ({ ...txn, category: txn.category || 'other' }))
+              : []
+          );
+        }
       } catch {
         if (!cancelled) setData([]);
       } finally {
@@ -93,10 +113,20 @@ export function TransactionsScreen({ navigation }: Props) {
     };
   }, [session]);
 
-  const categoryRows = useMemo(() => buildCategoryRows(data), [data]);
-  const totalSpend = data
-    .filter((txn) => txn.amountCents < 0)
-    .reduce((sum, txn) => sum + Math.abs(txn.amountCents), 0);
+  // The chart, the headline total and the category breakdown all describe the
+  // same trailing window: the last WEEK_COUNT calendar weeks.
+  const now = useMemo(() => new Date(), [data]);
+  const weekWindow = useMemo(() => buildWeekWindow(data, now, WEEK_COUNT), [data, now]);
+  const windowTransactions = useMemo(
+    () => selectWindowTransactions(data, weekWindow),
+    [data, weekWindow]
+  );
+  const bars = useMemo(
+    () => buildWeeklySpendBars(data, { colorForCategory, now, weeks: WEEK_COUNT }),
+    [data, now]
+  );
+  const categoryRows = useMemo(() => buildCategoryRows(windowTransactions), [windowTransactions]);
+  const totalSpend = windowTransactions.reduce((sum, txn) => sum + Math.abs(txn.amountCents), 0);
 
   async function updateCategory(txn: Txn, category: string) {
     setEditingTxn(null);
@@ -139,43 +169,11 @@ export function TransactionsScreen({ navigation }: Props) {
         left={<IconButton action="back" label="Back to accounts" onPress={() => navigation.navigate('Dashboard')} />}
       />
 
-      <MetricPanel title={formatCents(totalSpend)} subtitle="Spent this period">
-        <StackedCategoryBars
-          bars={[
-            {
-              label: 'W1',
-              segments: categoryRows.slice(0, 4).map((row) => ({
-                key: row.category,
-                value: row.amountCents,
-                color: row.color
-              }))
-            },
-            {
-              label: 'W2',
-              segments: categoryRows.slice(1, 5).map((row) => ({
-                key: row.category,
-                value: Math.round(row.amountCents * 0.72),
-                color: row.color
-              }))
-            },
-            {
-              label: 'W3',
-              segments: categoryRows.slice(0, 5).map((row) => ({
-                key: row.category,
-                value: Math.round(row.amountCents * 0.9),
-                color: row.color
-              }))
-            },
-            {
-              label: 'W4',
-              segments: categoryRows.slice(0, 5).map((row) => ({
-                key: row.category,
-                value: row.amountCents,
-                color: row.color
-              }))
-            }
-          ]}
-        />
+      <MetricPanel
+        title={formatCents(totalSpend)}
+        subtitle={`Spent over the last ${WEEK_COUNT} weeks`}
+      >
+        <StackedCategoryBars bars={bars} />
       </MetricPanel>
 
       <MetricPanel title="Categories" subtitle="Tap a category to review transactions">
@@ -268,14 +266,15 @@ function buildDetailRows(txn: Txn): { label: string; value: string }[] {
   ];
 }
 
-function buildCategoryRows(transactions: Txn[]) {
+function buildCategoryRows(transactions: { amountCents: number; category?: string | null }[]) {
   const spend = transactions.filter((txn) => txn.amountCents < 0);
   const grouped = new Map<string, { amountCents: number; count: number }>();
   for (const txn of spend) {
-    const current = grouped.get(txn.category) ?? { amountCents: 0, count: 0 };
+    const category = txn.category?.trim() || 'other';
+    const current = grouped.get(category) ?? { amountCents: 0, count: 0 };
     current.amountCents += Math.abs(txn.amountCents);
     current.count += 1;
-    grouped.set(txn.category, current);
+    grouped.set(category, current);
   }
 
   return [...grouped.entries()]

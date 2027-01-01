@@ -298,6 +298,12 @@ export function StackedCategoryBars({ bars, height = 160 }: StackedCategoryBarsP
           <View key={bar.label} style={styles.barColumn}>
             <View style={styles.barTrack}>
               <Svg width="100%" height="100%" viewBox="0 0 32 120">
+                {bar.segments.length === 0 ? (
+                  // A week with no spending is a real, empty week - draw a muted
+                  // baseline marker so it reads as "nothing spent" instead of a
+                  // bar that failed to render.
+                  <Rect x={7} y={115} width={18} height={2} rx={1} fill={b.border.default} />
+                ) : null}
                 {bar.segments.reduce<{ y: number; nodes: ReactNode[] }>(
                   (acc, segment) => {
                     const segmentHeight = (segment.value / maxTotal) * 112;

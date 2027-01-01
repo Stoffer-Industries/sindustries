@@ -70,6 +70,16 @@ The sync route reports whether the requested window was covered in full. The app
 - Shows `dev build / embedded` or `dev build` when Expo Updates has no update ID in local development.
 - Provides a manual update check action for TestFlight/debug validation.
 
+### Spend
+
+- The weekly bar chart shows the trailing four calendar weeks (Monday-based), oldest week first.
+- Every bar is computed from the transactions that actually happened in that week, bucketed on the transaction's own `occurredAt` date and grouped per category. No bar is a slice of, or a scaled copy of, another bar's totals.
+- Each bar is labelled with its real week-start date (for example `4 Jan`) so the weeks on screen can be checked against the transactions behind them.
+- A week with no spending is an empty bar with a muted baseline marker and a muted label: a real "nothing spent" week, not a bar that failed to render.
+- A week with spending in only one category shows that category's segment.
+- Only spend counts: credits (payroll, refunds received) never appear in the chart.
+- The headline total and the category breakdown below the chart cover the same trailing four weeks, so the headline never describes a different period from the chart above it.
+
 ## Launch diagnostics
 
 - When a launch ends in a JavaScript fatal error, expo-updates aborts the app before anything renders. The text of that failure only exists in the log store expo-updates keeps on the device.
