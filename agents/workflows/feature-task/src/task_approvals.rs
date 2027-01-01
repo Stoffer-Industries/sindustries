@@ -49,6 +49,16 @@
 //! during QA and may legitimately refine them; the spec-resync flow
 //! (unchecking "Approved by Tom" and requiring explicit re-approval)
 //! handles drift tracking.
+//!
+//! A later QA-gate prompt does not shadow a verifier's evidence verdict
+//! (task `f0f88744`). The lobster posts its generic `[qa-agent-blocked]`
+//! QA-gate prompt with the SAME tag on every sweep while the structured
+//! `qa_agent` row is still pending, so "the newest marker of the tag" can
+//! be the gate prompt even though a verifier's per-AC verdict stands. The
+//! blocked arm therefore classifies every marker and keeps the newest
+//! *evidence verdict*: a gate prompt is a statement about the QA gate, not
+//! about the delivery, so it never retracts a verdict. The verdict's own
+//! staleness rules are unchanged.
 
 use crate::{Task, TaskComment};
 use std::cmp::Ordering;
@@ -307,17 +317,52 @@ fn marker_is_current_against_attestation(marker: &QaMarker, attestation_at: Opti
     }
 }
 
-/// The newest comment carrying `tag` at the start of a line.
-fn latest_qa_marker(task: &Task, tag: &str) -> Option<QaMarker> {
+/// Every comment carrying `tag` at the start of a line, as QA markers.
+fn qa_markers<'a>(task: &'a Task, tag: &'a str) -> impl Iterator<Item = QaMarker> + 'a {
     task.comments
         .iter()
         .enumerate()
-        .filter(|(_, comment)| comment_carries_tag(comment_text(comment), tag))
+        .filter(move |(_, comment)| comment_carries_tag(comment_text(comment), tag))
         .map(|(index, comment)| QaMarker {
             index,
             created_at: comment.created_at.clone(),
             author: comment.author.clone(),
         })
+}
+
+/// The newest comment carrying `tag` at the start of a line.
+fn latest_qa_marker(task: &Task, tag: &str) -> Option<QaMarker> {
+    qa_markers(task, tag).max_by(compare_markers)
+}
+
+/// The newest `[qa-agent-blocked]` marker that is a verifier's evidence
+/// verdict.
+///
+/// Task `f0f88744`: the newest marker of the tag is not enough to decide
+/// whether the delivery is blocked. The lobster posts its generic QA-gate
+/// prompt with the same tag on every sweep while the structured `qa_agent`
+/// row is still pending, so a later gate prompt shadows an earlier verifier
+/// verdict. The blocked arm then reads the gate prompt, reports "not
+/// blocked", and the next sweep drops the delivery owner from the attention
+/// stack even though the verdict was never retracted.
+///
+/// Classify every marker and keep the newest *evidence verdict*. A gate
+/// prompt is not a statement about the delivery, so it never retracts a
+/// verdict. The verdict's own staleness rules (a newer delivery marker, a
+/// newer attestation) still apply to it, so an old verdict goes stale
+/// exactly as before.
+fn latest_evidence_verdict_marker(task: &Task) -> Option<QaMarker> {
+    // The newest marker of the tag decides when it is already a verdict.
+    if let Some(newest) = latest_qa_marker(task, "[qa-agent-blocked]") {
+        if classify_qa_block(task, &newest) == QaBlockKind::EvidenceVerdict {
+            return Some(newest);
+        }
+    }
+    // Otherwise the newest marker of the tag is the lobster's generic
+    // QA-gate prompt. It is a statement about the QA gate, not about the
+    // delivery, so it never retracts a verdict: keep the newest verdict.
+    qa_markers(task, "[qa-agent-blocked]")
+        .filter(|marker| classify_qa_block(task, marker) == QaBlockKind::EvidenceVerdict)
         .max_by(compare_markers)
 }
 
@@ -591,8 +636,15 @@ pub(crate) fn qa_agent_blocked(task: &Task) -> bool {
 /// owner, not a statement about the delivery, so it must not route to the
 /// delivery assignee. A verifier's per-AC verdict is a real evidence failure
 /// and keeps its owner.
+///
+/// Task `f0f88744`: the decision reads the newest *evidence verdict*, not
+/// the newest marker of the tag. Both markers carry `[qa-agent-blocked]`,
+/// and the lobster re-posts its generic prompt on every sweep while the
+/// `qa_agent` row is pending, so a later gate prompt used to shadow the
+/// verifier's verdict and silently dropped the delivery owner off the
+/// attention stack. A gate prompt never retracts a verdict.
 pub(crate) fn qa_agent_blocked_after_latest_delivery(task: &Task) -> bool {
-    let Some(blocked) = latest_qa_marker(task, "[qa-agent-blocked]") else {
+    let Some(blocked) = latest_evidence_verdict_marker(task) else {
         return false;
     };
 
@@ -1289,6 +1341,164 @@ mod tests {
         assert!(
             qa_agent_blocked_after_latest_delivery(&verdict),
             "a verifier's evidence verdict must still block the delivery assignee"
+        );
+    }
+
+    // ---- task f0f88744: a later QA-gate prompt must not shadow a
+    // verifier's evidence verdict ----
+
+    /// The live payload of task `14c91c63` exactly as the Tasks API served
+    /// it on 2027-01-01: Ash's per-AC evidence verdict at 02:21:19Z followed
+    /// by seven lobster QA-gate prompts carrying the SAME tag, with the
+    /// `qa_agent` row still pending. `description` is the only field omitted
+    /// from the fixture; the routing code never reads it.
+    const LIVE_COEXISTENCE_FIXTURE: &str =
+        include_str!("../fixtures/qa_routing/14c91c63-live-qa-marker-coexistence.json");
+
+    fn live_coexistence_task() -> Task {
+        serde_json::from_str(LIVE_COEXISTENCE_FIXTURE)
+            .unwrap_or_else(|error| panic!("the live fixture must deserialize: {error}"))
+    }
+
+    /// AC1: the live payload. The newest `[qa-agent-blocked]` marker is the
+    /// lobster's generic QA-gate prompt, but Ash's verdict is still the
+    /// newest *evidence verdict*, so the delivery stays blocked and the
+    /// delivery owner stays the attention owner.
+    #[test]
+    fn a_later_qa_gate_prompt_does_not_shadow_a_verifiers_evidence_verdict() {
+        let task = live_coexistence_task();
+
+        let newest = latest_qa_marker(&task, "[qa-agent-blocked]").expect("marker must exist");
+        assert_eq!(
+            classify_qa_block(&task, &newest),
+            QaBlockKind::QaGatePrompt,
+            "the newest marker of the tag is the lobster's generic QA-gate prompt"
+        );
+
+        assert!(
+            qa_agent_blocked_after_latest_delivery(&task),
+            "Ash's evidence verdict is still current and must still block the delivery owner"
+        );
+        assert_eq!(
+            crate::spec_check_ready::workflow_attention_owner(&task),
+            Some("Rowan".to_string()),
+            "the delivery owner must remain the routed attention owner"
+        );
+        assert!(
+            crate::spec_check_ready::reconciled_attention_owners(&task)
+                .iter()
+                .any(|owner| owner == "Rowan"),
+            "the delivery owner must not be dropped from the attention stack"
+        );
+    }
+
+    /// AC1 (control): the same live payload WITHOUT the later gate prompt
+    /// — the state immediately after Ash's verdict — is blocked for the same
+    /// reason. The fix must not change the control's answer.
+    #[test]
+    fn the_live_payload_control_state_stays_blocked() {
+        let mut task = live_coexistence_task();
+        let prompt_count = task
+            .comments
+            .iter()
+            .filter(|comment| {
+                comment_carries_tag(comment_text(comment), "[qa-agent-blocked]")
+                    && comment
+                        .author
+                        .as_deref()
+                        .is_some_and(|author| author.eq_ignore_ascii_case(LOBSTER_AUTHOR))
+            })
+            .count();
+        assert!(
+            prompt_count > 1,
+            "the live payload must carry more than one gate prompt"
+        );
+
+        task.comments.retain(|comment| {
+            !(comment_carries_tag(comment_text(comment), "[qa-agent-blocked]")
+                && comment
+                    .author
+                    .as_deref()
+                    .is_some_and(|author| author.eq_ignore_ascii_case(LOBSTER_AUTHOR)))
+        });
+
+        assert!(
+            qa_agent_blocked_after_latest_delivery(&task),
+            "the control state (verdict only) must stay blocked"
+        );
+    }
+
+    /// AC3: the synthetic coexistence case — a verifier's verdict and a LATER
+    /// lobster gate prompt on the same task. The gate prompt must not
+    /// shadow the verdict.
+    #[test]
+    fn a_gate_prompt_after_a_verdict_keeps_the_verdict_current() {
+        let mut task = qa_marker_task_authored(
+            vec![
+                ("2026-10-12T03:32:55.039Z", DELIVERY_MARKER),
+                ("2026-10-28T06:00:00.000Z", BLOCKED_MARKER),
+            ],
+            QA_VERIFIER_AUTHOR,
+            "pending",
+            None,
+        );
+        task.comments.push(crate::TaskComment {
+            author: Some(LOBSTER_AUTHOR.to_string()),
+            text: Some(BLOCKED_MARKER.to_string()),
+            created_at: Some("2026-10-28T06:05:00.000Z".to_string()),
+            ..Default::default()
+        });
+
+        assert!(
+            qa_agent_blocked_after_latest_delivery(&task),
+            "a later gate prompt must not shadow a verifier's verdict"
+        );
+    }
+
+    /// AC2: the gate prompt on its own is still not a delivery block, and a
+    /// verdict that a later delivery replaced is still stale. The fix must
+    /// not make an old verdict immortal.
+    #[test]
+    fn a_gate_prompt_alone_is_still_not_a_block_and_a_replaced_verdict_is_still_stale() {
+        let prompt_only = qa_marker_task_authored(
+            vec![
+                ("2026-10-12T03:32:55.039Z", DELIVERY_MARKER),
+                ("2026-10-28T06:00:00.000Z", BLOCKED_MARKER),
+            ],
+            LOBSTER_AUTHOR,
+            "pending",
+            None,
+        );
+        assert!(
+            !qa_agent_blocked_after_latest_delivery(&prompt_only),
+            "a gate prompt on its own must not block the delivery assignee"
+        );
+
+        let mut replaced = qa_marker_task_authored(
+            vec![
+                ("2026-10-12T03:32:55.039Z", DELIVERY_MARKER),
+                ("2026-10-28T06:00:00.000Z", BLOCKED_MARKER),
+            ],
+            QA_VERIFIER_AUTHOR,
+            "pending",
+            None,
+        );
+        replaced.comments.push(crate::TaskComment {
+            author: Some(LOBSTER_AUTHOR.to_string()),
+            text: Some(BLOCKED_MARKER.to_string()),
+            created_at: Some("2026-10-28T06:05:00.000Z".to_string()),
+            ..Default::default()
+        });
+        replaced.comments.push(crate::TaskComment {
+            author: Some("Rowan".to_string()),
+            text: Some("[implementer-prs] https://github.com/example/example/pull/2".to_string()),
+            created_at: Some("2026-10-28T07:00:00.000Z".to_string()),
+            ..Default::default()
+        });
+
+        assert!(
+            !qa_agent_blocked_after_latest_delivery(&replaced),
+            "a verdict replaced by a newer delivery must still go stale"
         );
     }
 }
