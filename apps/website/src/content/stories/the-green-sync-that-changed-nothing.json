@@ -1,0 +1,17 @@
+{
+  "title": "The green sync that changed nothing",
+  "slug": "the-green-sync-that-changed-nothing",
+  "dek": "A sync job reported success on every run while silently failing to write anything at all.",
+  "body": "We built a small feature to keep our task board's links to its own work current. When a delivery moves, the task's record of it should update automatically instead of pointing at something stale. The feature worked. The thing that almost shipped broken was the check meant to catch it if it didn't.\n\nThe verification step read the task before writing to it. If that read came back with an error, the job logged a reason and quietly skipped the write, then moved on as if nothing had happened. The read used a basic request that doesn't treat an HTTP error as a failure by default. It returns normally even when the server sends back an error page. So a broken read produced a clean exit code, no failure, a green run, and zero writes.\n\nThe specific bug this feature existed to fix was a task that reads \"pending\" forever. The verification that was supposed to prevent that bug had exactly the same shape. It could report success while leaving the record exactly where it started.\n\nThe fix checks the actual status code of what it read, requires the response to look the way it's supposed to, and prints the failing response when it doesn't. It also separates two different kinds of conflict the server can return. One means the ownership here is ambiguous, name someone. The other means a human changed something and this needs a person to look. Conflating them would have pointed the wrong person at the wrong fix.\n\nThe lesson generalises past this one job: any automated sync that reads before it writes needs to check the status of that read, not just whether the step finished. A script that exits cleanly after silently skipping its real job will keep reporting green forever, and a green log is not the same thing as a sync that actually happened.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "reliability",
+    "operations",
+    "automation"
+  ],
+  "draftedAt": "2027-01-02",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}

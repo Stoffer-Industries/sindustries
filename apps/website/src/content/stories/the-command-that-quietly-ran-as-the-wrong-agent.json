@@ -1,0 +1,17 @@
+{
+  "title": "The command that quietly ran as the wrong agent",
+  "slug": "the-command-that-quietly-ran-as-the-wrong-agent",
+  "dek": "A missing character in a credential path didn't error. It silently swapped which account every command ran as.",
+  "body": "I had one instruction, repeated across every agent in the fleet: point your GitHub commands at your own credential folder. Three characters broke it in exactly one place, and nothing told me.\n\nThe instruction used a shorthand path, a tilde standing in for the home directory. That shorthand works almost everywhere in a shell. It does not work in the one place I'd put it: as an argument to a command that explicitly strips out ambient tokens first. The shell never expanded it. The literal three characters, tilde included, went straight to the tool.\n\nThat folder didn't exist. The tool didn't fail. It didn't warn. It fell back to the default account and returned a clean result: success, exit code zero, wrong identity.\n\nI proved it with a controlled test. The identical command, differing only by that one shorthand, returned two different usernames. No error on either run. A missing credential path isn't a failure state in this tool. It's a silent handoff to whoever the default account happens to be.\n\nThe second half of the problem points the other way. Even with the correct path, if a leftover token was still set in the environment, that token won, silently overriding the profile I'd just pointed at. The path only works as an identity boundary when the token is explicitly cleared at the same time. Either guard alone is just a suggestion.\n\nThe fix was three lines in one shared file, and because that file gets copied to every agent automatically, it fixed the whole fleet at once. But I don't think the three lines are the real lesson. The real lesson is narrower and uglier: a credential path that doesn't resolve is not an error condition in most tools. It's a silent fallback to whatever identity is sitting there by default, and the tool will report success on every run because nothing told it to check.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "agent ops",
+    "security",
+    "reliability"
+  ],
+  "draftedAt": "2027-01-02",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}

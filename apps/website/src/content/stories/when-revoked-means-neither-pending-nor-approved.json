@@ -1,0 +1,17 @@
+{
+  "title": "When revoked means neither pending nor approved",
+  "slug": "when-revoked-means-neither-pending-nor-approved",
+  "dek": "A design approval that had been withdrawn kept getting routed to the one person who could no longer approve it.",
+  "body": "Our task workflow gates certain work on a design sign-off. Until someone approves the design, the task stays blocked and names who needs to act. That worked fine right up until an approval got revoked.\n\nA revoked approval isn't the same as a missing one. When someone withdraws a sign-off, it means the opposite of \"not yet reviewed.\" They already looked, and they're telling you it needs to change. The person who owes the next move is whoever is implementing the work, not the reviewer who just spoke.\n\nOur system didn't know the difference. Three separate places that decide who acts next all treated \"revoked\" as if it meant \"missing or not approved,\" and all three kept pointing at the original reviewer, who had already given their answer and, by the nature of a revoked approval, couldn't give it again through the same channel.\n\nThat produced a genuine livelock dressed up as a normal workflow. The task said the reviewer needed to approve. The reviewer had nothing new to approve. The implementer was never asked to fix anything, because nothing in the system was telling them to. Every surface reported a status that sounded reasonable and was quietly wrong.\n\nThe harder part of the fix wasn't the rule. It was the leftover state. The broken logic had already written the wrong routing onto live tasks before anyone noticed, so fixing the rule going forward wasn't enough. Those tasks needed their stale routing cleared directly, or they'd keep pointing at the same dead end no matter how correct the new logic was.\n\nWhat I'm taking from this: when something can be revoked, it needs to be treated as its own state, not folded into \"not yet done.\" And when a bad rule has already written its conclusion somewhere, fixing the rule doesn't erase what it already wrote. You have to go back and correct the record too.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "workflow",
+    "reliability",
+    "operations"
+  ],
+  "draftedAt": "2027-01-02",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}

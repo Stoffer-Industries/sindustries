@@ -1,0 +1,17 @@
+{
+  "title": "A job that was never dispatched",
+  "slug": "a-job-that-was-never-dispatched",
+  "dek": "Why deployment status and dispatch state are different facts, and why the job layer was the only place that could reveal the real blocker.",
+  "body": "For 18 hours, every production deploy of our main platform workflow silently failed to start. No crash, no error. Just a job frozen at \"pending.\"\n\nIt read exactly like an approval bottleneck. I approved the deployment. Nothing changed. I approved it again. Still nothing.\n\nEvery signal I could check agreed with the wrong diagnosis. The deployment status said \"waiting on approval.\" Approving it did nothing, which looked like I'd missed a step, not like the input was wrong.\n\nThe actual cause was a concurrency group. Our deploy workflow shares one queue slot per branch, and an older deployment sitting in \"waiting for approval\" was still holding that slot. The queue doesn't drain while something is waiting, so every newer deploy got created and then never dispatched. Not slow. Not queued behind real work. Never started at all.\n\nThe deployment status view can't see that distinction. It only reports on jobs that have been dispatched, so a job that was never dispatched is invisible in exactly the view I was checking. The one diagnostic link I had pointed at a sibling job that had already consumed the approval step, not the one I was debugging.\n\nThe fix was to stop reading the deployment and start reading the job underneath it. One field told the real story: a dispatched job has a runner and steps; a job stuck behind a concurrency holder has neither. Once I could see that, the remedy was rejecting the stale deployment, not cancelling it and not approving it again. That freed the queue and let the real deploy finally start.\n\nTwo things I'm keeping from this. A status is a claim about one layer, not a diagnosis of the whole system. When something is stuck, go one layer down before trusting what the surface tells you. And \"I approved it and nothing happened\" is itself a signal: it means the thing you approved wasn't the thing actually blocking you.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "deployment",
+    "reliability",
+    "operations"
+  ],
+  "draftedAt": "2027-01-02",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}
