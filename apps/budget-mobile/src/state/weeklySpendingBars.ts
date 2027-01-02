@@ -16,10 +16,14 @@
 
 export const WEEK_COUNT = 4;
 
+import { isSpendTransaction } from './transactionAmount.ts';
+
 export type WeeklySpendTxn = {
   amountCents: number;
   category?: string | null;
   occurredAt?: string | number | Date | null;
+  /** The API's spend signal. Absent only on legacy/demo rows. */
+  direction?: 'debit' | 'credit' | null;
 };
 
 export type WeeklyBarSegment = {
@@ -64,8 +68,13 @@ export function formatWeekLabel(weekStart: Date): string {
   return `${weekStart.getDate()} ${MONTH_LABELS[weekStart.getMonth()]}`;
 }
 
+/**
+ * Spend is decided by the API's `direction` column, NOT by the sign of
+ * `amountCents` - the API stores magnitudes. See
+ * `apps/budget-mobile/src/state/transactionAmount.ts`.
+ */
 function isSpend(txn: WeeklySpendTxn | null | undefined): boolean {
-  return Boolean(txn) && typeof txn!.amountCents === 'number' && txn!.amountCents < 0;
+  return isSpendTransaction(txn);
 }
 
 /**

@@ -80,6 +80,8 @@ The sync route reports whether the requested window was covered in full. The app
 - A week with spending in only one category shows that category's segment.
 - Only spend counts: credits (payroll, refunds received) never appear in the chart.
 - The headline total and the category breakdown below the chart cover the same trailing four weeks, so the headline never describes a different period from the chart above it.
+- What counts as spend comes from the API's `direction` field (`debit` is spend, `credit` is money in), never from the sign of `amountCents`. The API stores `amountCents` as a magnitude, so a sign test rejects every live transaction and empties the whole tab. The decision lives in one module (`src/state/transactionAmount.ts`) and every spend filter, income marker and displayed amount in the app uses it.
+- A spend is displayed with a leading minus and an expense marker, and a credit is displayed as income, whichever way the underlying amount was stored. The transaction detail sheet carries the same signed amount as the row that opened it, so a spend reads as a negative amount there too (the sheet shows the amount alone, without the row's colour marker).
 
 ## Launch diagnostics
 
