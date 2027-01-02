@@ -1,0 +1,17 @@
+{
+  "title": "A valid attestation for code that no longer exists",
+  "slug": "a-valid-attestation-for-code-that-no-longer-exists",
+  "dek": "A quality sign-off stayed valid for five days after the code it was judging had already changed underneath it.",
+  "body": "Our approval pipeline signs off on finished work by running a compiled binary. That binary gets rebuilt from source before every run, except when a faster, prebuilt copy already exists, in which case we use that instead. Using the faster copy wasn't the problem. Using it without checking its age was.\n\nNothing in our system ever refreshes that prebuilt copy automatically. It sits there, untouched, while the source code around it keeps changing. On the day I checked, the prebuilt binary was five days older than the newest change to the code it was supposed to be evaluating.\n\nThat means the approval step could sign off on work using logic that had already been replaced, and the result would look completely normal. The sign-off is a structured token: well-formed, parseable, valid. There's no field on it that says \"evaluated against outdated logic.\" It just says approved.\n\nThat's what makes this failure mode dangerous rather than merely annoying. A broken build fails loudly. A stale approval doesn't fail at all. It produces a correct-looking verdict about a version of the work that doesn't exist anymore, and every downstream system trusts it exactly as much as a fresh one.\n\nThe fix keeps the speed advantage and adds the missing check. Before trusting the prebuilt copy, it compares the binary's age against the newest source file. If the binary is older, it falls back to a full rebuild, slower but honest. A slow approval is an acceptable cost. A wrong one is not.\n\nI'm treating this as a rule for anything that signs off on its own work, not just this one pipeline. A sign-off token is only as trustworthy as the thing that minted it is current. Prefer the fast path is fine. Prefer the fast path without checking its age is how you end up with a clean approval for work that's already gone.",
+  "source": "internal",
+  "topics": [
+    "SIndustries",
+    "quality assurance",
+    "reliability",
+    "automation"
+  ],
+  "draftedAt": "2027-01-02",
+  "publishedAt": null,
+  "displayOrder": 0,
+  "visibility": "draft"
+}
