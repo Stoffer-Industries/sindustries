@@ -124,11 +124,27 @@ pub(crate) fn qa_agent_gate_eligible(
 /// Used by `verify_delivery` to short-circuit the transition with a
 /// `[qa-agent-blocked]` comment. Gate predicate (`task_approvals::qa_agent_verified`)
 /// lives in `task_approvals.rs` from PR-D onward.
+///
+/// Task `34ea46d4` (AC1): the gate needs a BLOCKED arm as well as the DEFERRED
+/// one. A verifier's per-AC blocked verdict means the gate HAS already run and
+/// the delivery is blocked, so the generic "Ash must run mechanical
+/// verification" prompt must not be re-issued: it states the opposite of what
+/// is true, and re-posting it on every sweep is what demoted the delivery
+/// owner's routing row on the live task `0e7a467f`.
+///
+/// The predicate is `qa_agent_blocked_after_latest_delivery`, NOT
+/// `qa_agent_blocked`: the lobster's own generic gate prompt carries the same
+/// `[qa-agent-blocked]` tag, so `latest_qa_verdict` reads it as a "blocked"
+/// verdict and `qa_agent_blocked` is true for a task that no verifier ever
+/// ruled on. The author-classified predicate is the one that answers "has a
+/// verifier blocked this delivery?".
 pub(crate) fn qa_agent_verified_failures(task: &crate::Task) -> Vec<String> {
     if task_approvals::qa_agent_verified(task) {
         vec![]
     } else if task_approvals::qa_agent_deferred(task) {
         vec!["Ash reported deferred acceptance criteria; the structured `qa_agent` approval is invalid until every AC is claimed addressed and verified. OpenClaw must resolve the deferred items before QA can approve. See the latest `[qa-agent-deferred]` report.".to_string()]
+    } else if task_approvals::qa_agent_blocked_after_latest_delivery(task) {
+        vec!["A verifier's per-AC blocked verdict stands on the delivered evidence; the delivery owner must address the blocked criteria before the QA gate can approve. The generic QA-gate prompt is not re-issued while this verdict stands. See the latest `[qa-agent-blocked]` verdict.".to_string()]
     } else {
         vec!["Structured `qa_agent` approval is missing or not approved; Ash must run mechanical verification (cited tests pass, cited files exist, evidence matches the diff) before this task reaches Tom's acceptance. See task `f6a4d56a` AC1.".to_string()]
     }
@@ -951,6 +967,14 @@ pub(crate) fn verify_delivery(args: StageArgs) -> Result<Envelope> {
                     task_approvals::qa_agent_deferred_waiting_on_capability_extension(&env.task);
                 let capability_extension_complete =
                     task_approvals::qa_agent_deferred_capability_extension_complete(&env.task);
+                // Task `34ea46d4` (AC1): a standing verifier verdict is
+                // already on the thread as the audit trail, so the prompt is
+                // not re-posted. Re-posting it is what kept the gate
+                // ping-ponging on every sweep: the stage's fingerprint is a
+                // single field that other stages overwrite between sweeps,
+                // so the same prompt was written again every two hours.
+                let verdict_stands =
+                    task_approvals::qa_agent_blocked_after_latest_delivery(&env.task);
                 let fingerprint_changed =
                     env.lobster_state.failure_fingerprint.as_deref() != Some(&qa_fingerprint);
                 if deferred && !waiting_on_capability_extension && !capability_extension_complete {
@@ -963,6 +987,7 @@ pub(crate) fn verify_delivery(args: StageArgs) -> Result<Envelope> {
                 if fingerprint_changed
                     && !waiting_on_capability_extension
                     && !capability_extension_complete
+                    && !verdict_stands
                 {
                     add_comment(
                         &args.base_url,
@@ -1333,6 +1358,111 @@ mod tests {
             &["PR contains checked ACs but is not merged.".to_string()]
         ));
         assert!(!qa_agent_gate_eligible(true, &[]));
+    }
+
+    // ---- task 34ea46d4 (AC1): the prompt stage must not re-issue the
+    // generic QA-gate prompt while a verifier's blocked verdict stands ----
+
+    /// A task carrying the live markers of the `0e7a467f` ping-pong, in the
+    /// order they arrived: the delivery handoff, Ash's per-AC verdict, then
+    /// the lobster's generic gate prompt on a later sweep.
+    fn qa_gate_task_with_markers(markers: Vec<(&str, &str, &str)>) -> Task {
+        Task {
+            id: "34ea46d4-e5cf-476c-9b2a-644989c40022".to_string(),
+            title: "QA-gate prompt precedence fixture".to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            approvals: vec![crate::TaskApproval {
+                approval_type: "qa_agent".to_string(),
+                state: "pending".to_string(),
+                ..Default::default()
+            }],
+            comments: markers
+                .into_iter()
+                .map(|(created_at, author, text)| crate::TaskComment {
+                    author: Some(author.to_string()),
+                    text: Some(text.to_string()),
+                    created_at: Some(created_at.to_string()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Task::default()
+        }
+    }
+
+    const LIVE_DELIVERY_MARKER: &str =
+        "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1318";
+    const LIVE_VERDICT_MARKER: &str = "[qa-agent-blocked] AC3 evidence is not supported by the diff.";
+    const LIVE_GATE_PROMPT_MARKER: &str =
+        "[qa-agent-blocked] Structured `qa_agent` approval is missing or not approved; Ash must run mechanical verification.";
+
+    /// AC1: the live sequence -- verdict, then a later generic gate prompt.
+    /// The gate has already run and is blocked, so the prompt is not
+    /// re-issued: the failure names the standing verdict instead.
+    #[test]
+    fn a_standing_verdict_replaces_the_generic_qa_gate_prompt() {
+        let task = qa_gate_task_with_markers(vec![
+            ("2026-12-25T16:14:36.000Z", "Rowan", LIVE_DELIVERY_MARKER),
+            ("2026-12-25T17:20:02.511Z", "Ash", LIVE_VERDICT_MARKER),
+            ("2026-12-25T18:55:42.363Z", "feature_task_lobster", LIVE_GATE_PROMPT_MARKER),
+        ]);
+
+        let failures = qa_agent_verified_failures(&task);
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].contains("blocked verdict stands"),
+            "the standing verdict must be named: {}",
+            failures[0]
+        );
+        assert!(
+            !failures[0].contains("Ash must run mechanical verification"),
+            "the generic prompt must not be re-issued while a verdict stands: {}",
+            failures[0]
+        );
+    }
+
+    /// AC1 negative control: a task that carries ONLY the lobster's generic
+    /// gate prompt still asks Ash to verify. The prompt arm must not fire on
+    /// the lobster's own marker -- the same tag carries two different
+    /// statements and only a verifier's marker is a verdict.
+    #[test]
+    fn a_generic_gate_prompt_alone_still_asks_ash_to_verify() {
+        let task = qa_gate_task_with_markers(vec![
+            ("2026-12-25T16:14:36.000Z", "Rowan", LIVE_DELIVERY_MARKER),
+            ("2026-12-25T18:55:42.363Z", "feature_task_lobster", LIVE_GATE_PROMPT_MARKER),
+        ]);
+
+        let failures = qa_agent_verified_failures(&task);
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].contains("Ash must run mechanical verification"),
+            "a task no verifier has ruled on must still prompt the gate owner: {}",
+            failures[0]
+        );
+    }
+
+    /// AC1 staleness: a verdict that a newer delivery replaced goes stale
+    /// exactly as before, so the gate prompt resumes for the new delivery.
+    /// The new arm must not make an old verdict immortal.
+    #[test]
+    fn a_verdict_replaced_by_a_newer_delivery_resumes_the_generic_prompt() {
+        let task = qa_gate_task_with_markers(vec![
+            ("2026-12-25T16:14:36.000Z", "Rowan", LIVE_DELIVERY_MARKER),
+            ("2026-12-25T17:20:02.511Z", "Ash", LIVE_VERDICT_MARKER),
+            (
+                "2026-12-26T09:00:00.000Z",
+                "Rowan",
+                "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1320",
+            ),
+        ]);
+
+        let failures = qa_agent_verified_failures(&task);
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].contains("Ash must run mechanical verification"),
+            "a verdict replaced by a newer delivery must go stale: {}",
+            failures[0]
+        );
     }
 
     #[test]
