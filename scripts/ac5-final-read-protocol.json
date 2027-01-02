@@ -1,0 +1,11 @@
+{
+  "_comment": "Pinned protocol constants for the AC5 final-read harness (scripts/ac5-final-read.sh). These are protocol facts, not code: a new measurement window is a data change in this file, never a code change in the harness. The harness reads every value from here; none of them is an inline literal in the script.",
+  "task_id": "61a4a22b-1d2d-425f-aa91-f0dec027d460",
+  "task_title": "AC5 after-state read (task 61a4a22b)",
+  "window_close": "2026-12-23T13:39:47Z",
+  "deploy_ts": "2026-12-22T13:39:47Z",
+  "migration_ts": "2026-12-22T13:37:59Z",
+  "baseline_label": "baseline: old-path group + 3 named variants read at 2026-12-22T16:09:45Z; detail path read at 2026-12-23T04:31:49Z",
+  "delivery_pr": 1300,
+  "prod_deploy": "ee44fc0a"
+}
