@@ -28,8 +28,11 @@ Usage
     Print the canonical exit-code table. This is the single place the harness
     failure modes are enumerated.
 
-``ac5-final-read-diff.py <A.csv> <B.csv> --protocol <protocol.json> [--body-out <path>]``
-    Generate the paste-ready comment body from the two snapshots.
+``ac5-final-read-diff.py <A.csv> <B.csv> --protocol <protocol.json> [--body-out <path>] [--dry-validation]``
+    Generate the paste-ready comment body from the two snapshots. With
+    ``--dry-validation`` the generated body is stamped as a dry rehearsal.
+    The stamp is applied here, by the component that writes the body, so the
+    body and the self-check that judges it are always composed together.
 
 Exit codes
 ----------
@@ -56,6 +59,16 @@ CANONICAL_MARKER = "AC5-24H-AFTER-STATE-READ-FINAL"
 
 # The stamp that marks a body as a dry run (not the AC5 read).
 DRY_VALIDATION_STAMP = "DRY VALIDATION"
+
+# The banner that carries that stamp. It lives here, with the writer that
+# composes the body, so a dry body is stamped AT COMPOSITION TIME. The shell
+# used to stamp the body AFTER the self-check had already run, which made the
+# dry path impossible to pass -- the check demanded a stamp that did not exist
+# yet -- and that is the exact "exit 9 on a valid read" failure this harness
+# exists to kill, surviving in the dry path.
+DRY_VALIDATION_BANNER = (
+    "*** DRY VALIDATION - NOT THE AC5 READ - the window was still open. DO NOT POST THIS. ***"
+)
 
 # The canonical exit-code table. Single source of truth for the harness
 # failure modes (AC4). The shell harness prints it on failure and the
@@ -138,7 +151,7 @@ def self_check(body_text: str, *, dry_validation: bool) -> tuple[bool, str]:
     if dry_validation and not stamped:
         return False, "a dry run must carry the DRY VALIDATION stamp"
     if not dry_validation and stamped:
-        return False, "the body carries a DRY VALIDATION stamp but the window is closed"
+        return False, "the body carries a DRY VALIDATION stamp; a dry-run body must never be posted"
     return True, "marker present, stamp state consistent with the mode"
 
 
@@ -146,11 +159,15 @@ def build_body(
     a: dict[str, dict[str, str]],
     b: dict[str, dict[str, str]],
     protocol: dict[str, str],
+    *,
+    dry_validation: bool = False,
 ) -> str:
     """Build the paste-ready comment body.
 
     The marker is interpolated from the single definition above, so the body
-    can never drift from the marker the guard looks for.
+    can never drift from the marker the guard looks for. A dry body is
+    stamped here, in the same call that writes it, so the stamp and the
+    self-check that looks for it are always composed together.
     """
     deploy_ts = protocol["deploy_ts"]
     migration_ts = protocol["migration_ts"]
@@ -162,6 +179,10 @@ def build_body(
     def p(text: str = "") -> None:
         lines.append(text)
         print(text)
+
+    if dry_validation:
+        p(DRY_VALIDATION_BANNER)
+        p("")
 
     p(f"AC5 AFTER-STATE READ -- task {protocol['task_id']}")
     p(f"CANONICAL MARKER: {CANONICAL_MARKER}")
@@ -266,7 +287,10 @@ def build_body(
     p("=" * 78)
     p("PASTE-READY COMMENT BODY")
     p("=" * 78)
-    comment_body = f"""[ac5-measurement] FINAL 24-hour after-state read -- window closed at {window_close}.
+    stamp_block = ""
+    if dry_validation:
+        stamp_block = f"{DRY_VALIDATION_BANNER}\n\n"
+    comment_body = f"""{stamp_block}[ac5-measurement] FINAL 24-hour after-state read -- window closed at {window_close}.
 {CANONICAL_MARKER}
 
 INSTRUMENT: read-only production Neon, via the established helper and the established three-part
@@ -331,7 +355,12 @@ def main(argv: list[str] | None = None) -> int:
 
     protocol_path = args.protocol or str(Path(__file__).resolve().parent / "ac5-final-read-protocol.json")
     protocol = load_protocol(protocol_path)
-    body = build_body(load_csv(args.csv[0]), load_csv(args.csv[1]), protocol)
+    body = build_body(
+        load_csv(args.csv[0]),
+        load_csv(args.csv[1]),
+        protocol,
+        dry_validation=args.dry_validation,
+    )
 
     if args.body_out:
         out = Path(args.body_out)

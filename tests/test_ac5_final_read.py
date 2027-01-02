@@ -197,6 +197,103 @@ class HarnessRunTests(unittest.TestCase):
         )
 
 
+class DryRehearsalTests(unittest.TestCase):
+    """The dry rehearsal path must WORK: stamp the body BEFORE the check.
+
+    The harness stamped the body AFTER the self-check had run, so a dry run
+    always exited 9 ("post NOTHING") on a perfectly valid read -- the exact
+    failure signature this harness exists to kill, surviving in the dry path.
+    """
+
+    def _self_test(self, tmp: str, allow_early: bool):
+        workdir = Path(tmp)
+        env = dict(os.environ)
+        env["AC5_WORKDIR"] = str(workdir)
+        env["AC5_A_CSV"] = _fixture_csv(tmp, "a.csv")
+        env["AC5_B_CSV"] = _fixture_csv(tmp, "b.csv")
+        if allow_early:
+            env["ALLOW_EARLY"] = "1"
+        else:
+            env.pop("ALLOW_EARLY", None)
+        proc = run(["bash", str(SHELL_PATH), "self-test"], env=env)
+        return proc, workdir / "ac5-final-body.txt"
+
+    def test_dry_self_test_exits_zero_and_produces_a_stamped_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, body = self._self_test(tmp, allow_early=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(body.is_file())
+            self.assertIn(diff.DRY_VALIDATION_STAMP, body.read_text())
+
+    def test_a_real_self_test_body_carries_no_dry_stamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, body = self._self_test(tmp, allow_early=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertNotIn(diff.DRY_VALIDATION_STAMP, body.read_text())
+
+    def test_the_writer_stamps_a_dry_body_and_only_a_dry_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dry = Path(tmp) / "dry.txt"
+            proc = run(
+                [
+                    sys.executable,
+                    str(DIFF_PATH),
+                    _fixture_csv(tmp, "a.csv"),
+                    _fixture_csv(tmp, "b.csv"),
+                    "--protocol",
+                    str(PROTOCOL_PATH),
+                    "--body-out",
+                    str(dry),
+                    "--dry-validation",
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(diff.DRY_VALIDATION_STAMP, dry.read_text())
+            self.assertIn(diff.CANONICAL_MARKER, dry.read_text())
+
+            real = Path(tmp) / "real.txt"
+            proc = run(
+                [
+                    sys.executable,
+                    str(DIFF_PATH),
+                    _fixture_csv(tmp, "a.csv"),
+                    _fixture_csv(tmp, "b.csv"),
+                    "--protocol",
+                    str(PROTOCOL_PATH),
+                    "--body-out",
+                    str(real),
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn(diff.DRY_VALIDATION_STAMP, real.read_text())
+
+    def test_post_mode_refuses_a_dry_run_body(self):
+        """A rehearsal body must never reach the task -- post NOTHING."""
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            body = workdir / "ac5-final-body.txt"
+            proc = run(
+                [
+                    sys.executable,
+                    str(DIFF_PATH),
+                    _fixture_csv(tmp, "a.csv"),
+                    _fixture_csv(tmp, "b.csv"),
+                    "--protocol",
+                    str(PROTOCOL_PATH),
+                    "--body-out",
+                    str(body),
+                    "--dry-validation",
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            env = dict(os.environ)
+            env["AC5_WORKDIR"] = str(workdir)
+            env.pop("ALLOW_EARLY", None)
+            proc = run(["bash", str(SHELL_PATH), "post"], env=env)
+            self.assertEqual(proc.returncode, 9, proc.stdout + proc.stderr)
+            self.assertIn("Post NOTHING", proc.stdout + proc.stderr)
+
+
 class ExitCodeTests(unittest.TestCase):
     """AC4 -- one enumeration, the documented codes, no strays."""
 

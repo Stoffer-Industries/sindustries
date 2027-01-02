@@ -4,9 +4,11 @@
 # The harness makes the final read ONE command that cannot be fumbled at the
 # deadline:
 #   - hard-gated on the window close (pinned in the protocol file) unless ALLOW_EARLY=1
-#   - IN-SCRIPT double-read guard: refuses if a FINAL read for this task already exists
-#     (the guard lives in the instrument, not only in the prompt prose, so EVERY actor that
-#      runs this script inherits it)
+#   - IN-SCRIPT double-read guard (run mode): refuses if a FINAL read for this task already
+#     exists (the guard lives in the instrument, not only in the prompt prose)
+#   - post mode is NOT idempotent: it does not re-run the double-read guard, and the Tasks API
+#     has no comment-delete endpoint, so a second post would be permanent. It DOES re-run the
+#     body self-check and it DOES refuse a dry-run body.
 #   - pre-flight: production health + the Postgres gate function is present
 #   - snapshot A -> controlled contrast (3 list-route GETs + 3 detail-route GETs) -> snapshot B
 #   - machine diff vs the recorded baselines, then a paste-ready comment body
@@ -49,6 +51,12 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DIFF="$SCRIPT_DIR/ac5-final-read-diff.py"
 
 MODE="${1:-run}"
+
+# Is the body being composed a DRY rehearsal? ONE flag drives both the body
+# (the writer stamps it) and the self-check (it is told the body is dry), so
+# the body and the check can never disagree about it. They did, and the dry
+# path could never pass.
+DRY=0
 
 PROTOCOL="${AC5_PROTOCOL:-$SCRIPT_DIR/ac5-final-read-protocol.json}"
 WORKDIR="${AC5_WORKDIR:-${TMPDIR:-/tmp}/ac5-final-read}"
@@ -111,6 +119,18 @@ body_self_check() {
   fi
 }
 
+# generate_body <a.csv> <b.csv> -- write the body, stamping it when the run is dry.
+# The stamp is applied by the WRITER, while the body is composed, so a dry body
+# is stamped BEFORE the self-check runs. The old order stamped it afterwards and
+# the dry path could never pass.
+generate_body() {
+  if [[ "$DRY" == "1" ]]; then
+    python3 "$DIFF" "$1" "$2" --protocol "$PROTOCOL" --body-out "$BODY" --dry-validation
+  else
+    python3 "$DIFF" "$1" "$2" --protocol "$PROTOCOL" --body-out "$BODY"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # MODE: self-test -- offline. Generates a body from the snapshot CSVs and runs
 # the body self-check against it. Touches nothing but AC5_WORKDIR.
@@ -131,11 +151,19 @@ if [[ "$MODE" == "self-test" ]]; then
     printf 'oldpath_group,0,0,0,,0,0,0,0\n' >> "$B_CSV"
   fi
 
+  # A self-test is a rehearsal, never the AC5 read. ALLOW_EARLY=1 makes it a
+  # DRY rehearsal: the writer stamps the body and the self-check is told the
+  # body is dry, so the rehearsal exits 0 with a stamped body instead of dying
+  # with "post NOTHING".
+  if [[ "${ALLOW_EARLY:-0}" == "1" ]]; then
+    DRY=1
+  fi
+
   rm -f "$BODY"
-  python3 "$DIFF" "$A_CSV" "$B_CSV" --protocol "$PROTOCOL" --body-out "$BODY" > "$REPORT"
+  generate_body "$A_CSV" "$B_CSV" > "$REPORT"
   echo
   echo "--- BODY SELF-CHECK ---"
-  body_self_check "${ALLOW_EARLY:-0}" || die 9 "the generated body failed its own self-check"
+  body_self_check "$DRY" || die 9 "the generated body failed its own self-check"
   echo "self-test OK: the generated body carries the canonical marker and passes the self-check."
   exit 0
 fi
@@ -155,7 +183,10 @@ if [[ "$MODE" == "post" ]]; then
     die 9 "there is no body to post at $BODY"
   fi
   echo "--- BODY SELF-CHECK ---"
-  body_self_check "${ALLOW_EARLY:-0}" || die 9 "the body failed its own self-check; post NOTHING"
+  # Always judged as a REAL body (dry=0): a body carrying the DRY VALIDATION
+  # stamp is a rehearsal and must never be posted, and a real body must not be
+  # refused because ALLOW_EARLY happened to be set in the environment.
+  body_self_check 0 || die 9 "the body failed its own self-check; post NOTHING"
 
   set -a
   [ -f "$HOME/.openclaw/.env" ] && . "$HOME/.openclaw/.env"
@@ -203,9 +234,12 @@ if (( now_epoch < close_epoch )); then
   fi
   echo "ALLOW_EARLY=1 -- this is a DRY VALIDATION, not the AC5 read. ${remain} min remain."
   echo "--------------------------------------------------------------"
+  DRY=1
 else
   echo "window is CLOSED -- this counts as the AC5 after-state read."
   echo "--------------------------------------------------------------"
+  # DRY stays 0: with the window closed this IS the real read, even when
+  # ALLOW_EARLY=1 happens to be set in the environment.
 fi
 
 # ---------------------------------------------------------------------------
@@ -315,17 +349,13 @@ echo "B taken $(date -u +%FT%TZ)"
 
 echo
 echo "--- DIFF + VERDICT ---"
-python3 "$DIFF" "$WORKDIR/ac5-final-A.csv" "$WORKDIR/ac5-final-B.csv" \
-  --protocol "$PROTOCOL" --body-out "$BODY" | tee "$REPORT"
+generate_body "$WORKDIR/ac5-final-A.csv" "$WORKDIR/ac5-final-B.csv" | tee "$REPORT"
 
 echo
 echo "--- BODY SELF-CHECK ---"
-body_self_check "${ALLOW_EARLY:-0}" || die 9 "the generated body failed its own self-check; post NOTHING"
+body_self_check "$DRY" || die 9 "the generated body failed its own self-check; post NOTHING"
 
-if [[ "${ALLOW_EARLY:-0}" == "1" ]]; then
-  printf '*** DRY VALIDATION - NOT THE AC5 READ - the window was still open. DO NOT POST THIS. ***\n\n' > "$BODY.new"
-  cat "$BODY" >> "$BODY.new"
-  mv "$BODY.new" "$BODY"
+if [[ "$DRY" == "1" ]]; then
   echo "NOTE: dry run only -- $BODY is stamped NOT THE AC5 READ and must not be posted."
 fi
 
