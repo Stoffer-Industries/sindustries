@@ -51,6 +51,33 @@
  * The gate parses the WHOLE task description, not just a heading section, so
  * the checks here are description-wide for the same reason.
  *
+ * THE REFERENCING-BULLET GAP (task c956910e)
+ *
+ * Rule 1 fires on ANY list item whose first token is an AC label, including
+ * one that merely MENTIONS an already-defined criterion rather than trying
+ * to define a new one. The task that introduced rule 1 (`6bf6e9a4`) has
+ * this exact shape in its own description:
+ *
+ *   - [x] AC1: `task_description_acs` (and the underlying ...) recognises ...
+ *   ...
+ *   - AC1 (already written above) covers the task-description side.
+ *
+ * AC1 is already defined canonically earlier in the description; the
+ * second bullet is a cross-reference in a later "Scope" section, not an
+ * attempt to redefine AC1 in the wrong shape. Rule 1 rejected it anyway,
+ * which made the description -- and therefore the task -- permanently
+ * un-editable (the same check runs on `PATCH /tasks/:id`).
+ *
+ *  4. A list item whose first token is an AC label that has ALREADY been
+ *     matched in the CANONICAL form *somewhere* in the same description is
+ *     treated as a reference to that criterion, not an attempt to define
+ *     it, and is exempt from `AC_FORMAT_NOT_CANONICAL`. A label that has
+ *     never appeared canonically anywhere in the description is still
+ *     held to rule 1 in full -- this only narrows the detector for a
+ *     label that already has a real, gradeable definition elsewhere, so
+ *     the vacuous-grading risk rule 1 exists to prevent is unchanged for
+ *     every other label.
+ *
  * THE OMISSION GAP (task 14c91c63)
  *
  * Rules 1 and 2 both fire on something that LOOKS like an attempt at a
@@ -88,7 +115,7 @@ const CANONICAL_AC_BULLET = new RegExp(CANONICAL_AC_BULLET_PATTERN);
  * in the wrong shape".
  */
 const AC_LABELLED_ITEM =
-  /^\s*(?:-|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?:\*\*)?AC\d+\b/i;
+  /^\s*(?:-|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?:\*\*)?(AC\d+)\b/i;
 
 /** An Acceptance Criteria heading, in either markdown form. */
 const AC_SECTION_HEADING =
@@ -192,6 +219,21 @@ export function findAcFormatViolation(
   }
 
   const lines = description.split(/\r?\n/);
+
+  // Task c956910e: collect every AC label that appears in the CANONICAL
+  // form ANYWHERE in the description, in a first pass. A later line whose
+  // first token is the SAME label but is not itself canonical is a
+  // cross-reference to the already-defined criterion, not a second attempt
+  // to define it -- see the "REFERENCING-BULLET GAP" note above the
+  // detector regexes.
+  const canonicalLabels = new Set<string>();
+  for (const raw of lines) {
+    const canonicalMatch = CANONICAL_AC_BULLET.exec(raw);
+    if (canonicalMatch) {
+      canonicalLabels.add(canonicalMatch[2].toUpperCase());
+    }
+  }
+
   let labelledCount = 0;
   let heading: { line: number; text: string } | null = null;
   let nonCanonical: { line: number; text: string } | null = null;
@@ -204,7 +246,18 @@ export function findAcFormatViolation(
       labelledCount += 1;
       return;
     }
-    if (AC_LABELLED_ITEM.test(raw)) {
+    const labelMatch = AC_LABELLED_ITEM.exec(raw);
+    if (labelMatch) {
+      const label = labelMatch[1].toUpperCase();
+      if (canonicalLabels.has(label)) {
+        // Task c956910e: this label already has a canonical definition
+        // elsewhere in the description, so this line is a reference to it
+        // (e.g. "- AC1 (already written above) covers ..."), not an
+        // attempt to define AC1 in a non-canonical shape. Not a
+        // violation, and not counted again -- the canonical occurrence
+        // already counted it toward `labelledCount`.
+        return;
+      }
       labelledCount += 1;
       if (!nonCanonical) {
         nonCanonical = { line: lineNumber, text: trimmed };

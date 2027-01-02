@@ -341,3 +341,63 @@ describe('routes: PATCH /tasks/:id rejects a re-description with zero acceptance
     expect(prismaMock.task.update).toHaveBeenCalled();
   });
 });
+
+// Task c956910e (AC3): a bullet that merely REFERENCES an already-defined
+// AC label - the exact shape that made task `6bf6e9a4`'s own description
+// permanently un-editable - must be accepted end to end through the real
+// POST /tasks and PATCH /tasks/:id routes, not just the unit-level
+// findAcFormatViolation call.
+describe('routes: a reference to an already-defined AC label is accepted end to end (task c956910e, AC3)', () => {
+  const referencingDescription = [
+    '## Acceptance Criteria',
+    '',
+    '- [x] AC1: task_description_acs recognises both the canonical and prose forms',
+    '',
+    '**Scope is now explicitly both sides of the same choke point:**',
+    '- AC1 (already written above) covers the task-description side.'
+  ].join('\n');
+
+  it('POST /tasks creates a code task whose description references an already-defined AC', async () => {
+    prismaMock.tag.findMany.mockResolvedValue([]);
+    prismaMock.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+      callback(prismaMock)
+    );
+    prismaMock.task.create.mockResolvedValue(
+      taskRow({ taskType: 'code', description: referencingDescription })
+    );
+
+    const response = await postTask({
+      title: 'A code task whose scope notes reference AC1',
+      taskType: 'code',
+      description: referencingDescription
+    });
+    expect(response.body?.error?.code).not.toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.create).toHaveBeenCalled();
+  });
+
+  it('PATCH /tasks/:id re-describing a task with the same referencing shape is accepted', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(
+      taskRow({ taskType: 'code', description: '- [ ] AC1: Old outcome\n' })
+    );
+    prismaMock.task.update.mockResolvedValue(
+      taskRow({ taskType: 'code', description: referencingDescription })
+    );
+
+    const response = await patchTask({ description: referencingDescription });
+    expect(response.body?.error?.code).not.toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(response.body?.error?.code).not.toBe('AC_SECTION_MISSING');
+    expect(prismaMock.task.update).toHaveBeenCalled();
+  });
+
+  it('POST /tasks still rejects a genuine prose-form criterion with no earlier canonical definition', async () => {
+    const response = await postTask({
+      title: 'A code task with a prose-form criterion',
+      taskType: 'code',
+      description: '## Acceptance Criteria\n\n- AC1. The parser recognises both forms\n'
+    });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(prismaMock.task.create).not.toHaveBeenCalled();
+  });
+});

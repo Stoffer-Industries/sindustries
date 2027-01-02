@@ -113,6 +113,56 @@ describe('findAcFormatViolation', () => {
     ].join('\n');
     expect(findAcFormatViolation(description)).toBeNull();
   });
+
+  // Task c956910e: the gate rejected task `6bf6e9a4`'s OWN description
+  // (the task that introduced this file) with AC_FORMAT_NOT_CANONICAL on
+  // its line 36, a Scope-section bullet -
+  // '- AC1 (already written above) covers the task-description side.' -
+  // that merely REFERENCES the AC1 already defined earlier, rather than
+  // trying to define it again. Because the same check runs on
+  // PATCH /tasks/:id, that made the task permanently un-editable.
+  it('accepts a bullet that merely references an already-defined criterion (task c956910e)', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      "- [x] AC1: task_description_acs recognises both the canonical and prose forms",
+      '',
+      '**Scope is now explicitly both sides of the same choke point:**',
+      '- AC1 (already written above) covers the task-description side.'
+    ].join('\n');
+    expect(findAcFormatViolation(description)).toBeNull();
+  });
+
+  it('still rejects a genuine prose-form criterion that has no earlier canonical definition (task c956910e control)', () => {
+    // Same shape as the referencing bullet above (no checkbox, AC label as
+    // the first token) but AC1 never appears canonically anywhere else in
+    // the description, so this IS an attempt to define AC1, in the wrong
+    // shape, and must still fail. This is the distinction AC2 requires:
+    // the referencing bullet above passes, this one still fails.
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      '- AC1. The parser recognises both forms'
+    ].join('\n');
+    const violation = findAcFormatViolation(description);
+    expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(violation?.line).toBe(3);
+  });
+
+  it('still rejects a non-canonical bullet for a DIFFERENT, never-canonical label even when another label is canonical (task c956910e control)', () => {
+    // A reference-bullet exemption must be scoped to the SAME label, not
+    // to "some label somewhere is canonical" - AC2 must still fail here
+    // even though AC1 is canonical, because AC2 itself is never canonical.
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      '- [ ] AC1: The parser recognises both forms',
+      '- AC2: The gate grades what it parsed'
+    ].join('\n');
+    const violation = findAcFormatViolation(description);
+    expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(violation?.text).toContain('AC2');
+  });
 });
 
 describe('cross-language parity with the Rust AC gate', () => {
