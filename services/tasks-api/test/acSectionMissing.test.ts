@@ -400,4 +400,42 @@ describe('routes: a reference to an already-defined AC label is accepted end to 
     expect(response.body?.error?.code).toBe('AC_FORMAT_NOT_CANONICAL');
     expect(prismaMock.task.create).not.toHaveBeenCalled();
   });
+
+  // Quinn's review of PR #1368 (2027-01-02): the reference-bullet exemption
+  // must not swallow a same-label bullet that the Rust AC extractor reads
+  // as a CRITERION. End to end through the real route, because the gate is
+  // what stops a second, differently-shaped AC1 from entering the board.
+  it('POST /tasks still rejects a same-label bullet in the Rust prose form', async () => {
+    const response = await postTask({
+      title: 'A code task that restates AC1 in prose',
+      taskType: 'code',
+      description: [
+        '## Acceptance Criteria',
+        '',
+        '- [ ] AC1: The parser recognises both forms',
+        '- AC1: The parser recognises both forms (restated)'
+      ].join('\n')
+    });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(prismaMock.task.create).not.toHaveBeenCalled();
+  });
+
+  it('PATCH /tasks/:id still rejects a same-label bullet in the Rust prose form', async () => {
+    prismaMock.task.findFirst.mockResolvedValue(
+      taskRow({ taskType: 'code', description: '- [ ] AC1: Old outcome\n' })
+    );
+
+    const response = await patchTask({
+      description: [
+        '## Acceptance Criteria',
+        '',
+        '- [ ] AC1: The parser recognises both forms',
+        '- [x] AC1 - The parser recognises both forms (restated)'
+      ].join('\n')
+    });
+    expect(response.status).toBe(400);
+    expect(response.body?.error?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(prismaMock.task.update).not.toHaveBeenCalled();
+  });
 });

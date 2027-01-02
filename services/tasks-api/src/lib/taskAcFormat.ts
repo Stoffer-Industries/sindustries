@@ -71,12 +71,46 @@
  *  4. A list item whose first token is an AC label that has ALREADY been
  *     matched in the CANONICAL form *somewhere* in the same description is
  *     treated as a reference to that criterion, not an attempt to define
- *     it, and is exempt from `AC_FORMAT_NOT_CANONICAL`. A label that has
- *     never appeared canonically anywhere in the description is still
- *     held to rule 1 in full -- this only narrows the detector for a
- *     label that already has a real, gradeable definition elsewhere, so
- *     the vacuous-grading risk rule 1 exists to prevent is unchanged for
+ *     it, and is exempt from `AC_FORMAT_NOT_CANONICAL` -- but ONLY when it
+ *     is not a criterion in the Rust gate's grammar (see the
+ *     REFERENCING-BULLET SCOPE note below). A label that has never
+ *     appeared canonically anywhere in the description is still held to
+ *     rule 1 in full -- this only narrows the detector for a label that
+ *     already has a real, gradeable definition elsewhere, so the
+ *     vacuous-grading risk rule 1 exists to prevent is unchanged for
  *     every other label.
+ *
+ * THE REFERENCING-BULLET SCOPE (Quinn's review of PR #1368, 2027-01-02)
+ *
+ * The first version of rule 4 exempted ANY bullet whose label already had
+ * a canonical definition. That is wider than "a reference": a bullet such
+ * as
+ *
+ *   - AC1: The parser recognises both forms (restated)
+ *
+ * is not canonical in the TS gate, but it IS a criterion in the Rust gate
+ * -- `PROSE_AC_LINE_RE` matches a label followed by `:`, `.` or a dash.
+ * So the TS gate accepted a description the Rust gate parsed as TWO AC1
+ * entries (the canonical one and the prose restatement), while
+ * `specChecksum` is computed over the canonical bullets only: the
+ * description the API accepted was not the description the gate graded.
+ * That is the same two-parsers-drifting-apart shape this defect family
+ * started with.
+ *
+ * Rule 4 is therefore narrowed to bullets that are NOT parseable as an AC
+ * by the Rust gate's grammar. A bullet is a reference only when BOTH hold:
+ *
+ *   1. the Rust prose grammar does not match the line at all
+ *      (`RUST_PROSE_AC_BULLET_PATTERN`, byte-identical to the Rust gate's
+ *      `PROSE_AC_LINE_RE`), and
+ *   2. the label is not followed by an AC separator: a colon, a full
+ *      stop, or one of the three dash characters (hyphen-minus, en dash,
+ *      em dash).
+ *
+ * The motivating case still passes: `- AC1 (already written above) covers
+ * the task-description side.` has no separator after the label and the
+ * Rust grammar does not match it. A same-label bullet in prose form
+ * (`- AC1: ...`, `- [x] AC1 - ...`) stays `AC_FORMAT_NOT_CANONICAL`.
  *
  * THE OMISSION GAP (task 14c91c63)
  *
@@ -120,6 +154,50 @@ const AC_LABELLED_ITEM =
 /** An Acceptance Criteria heading, in either markdown form. */
 const AC_SECTION_HEADING =
   /^\s*(?:#{1,6}\s*)?\**\s*(?:acceptance criteria|acs?)\s*\**\s*:?\s*$/i;
+
+/**
+ * The Rust gate's PROSE acceptance-criteria line form: `- ACn. text`,
+ * `- ACn: text` (no checkbox) and the checkbox-with-dash form
+ * `- [x] ACn - text`.
+ *
+ * Exported as a STRING (not just a RegExp) so the cross-language parity
+ * test can assert it is byte-identical to the Rust gate's prose pattern
+ * (`PROSE_AC_LINE_RE` in `agents/workflows/feature-task/src/ac_parsing.rs`).
+ * Two grammars drifting apart is exactly how this defect family started.
+ */
+export const RUST_PROSE_AC_BULLET_PATTERN =
+  '^\\s*-\\s*(?:\\[([xX ])\\]\\s*)?(?:\\*\\*)?(AC\\d+)(?:\\*\\*)?(?:\\s+[-–—]\\s+|\\s*[.:]\\s*)(.+)$';
+
+const RUST_PROSE_AC_BULLET = new RegExp(RUST_PROSE_AC_BULLET_PATTERN);
+
+/**
+ * An AC separator directly after an AC label: a colon, a full stop, or one
+ * of the three dash characters (hyphen-minus, en dash, em dash). These are
+ * exactly the separators the Rust gate's prose grammar accepts after a
+ * label, so a label followed by one of them is a CRITERION ATTEMPT in the
+ * Rust gate's grammar, not a reference to an existing criterion.
+ */
+const AC_SEPARATOR_AFTER_LABEL = /^\s*[:.\-–—]/;
+
+/**
+ * True when this bullet REFERENCES an already-defined criterion rather than
+ * defining one in a shape the Rust gate would read as a criterion.
+ *
+ * Both checks are required (see the "REFERENCING-BULLET SCOPE" note in the
+ * file header):
+ *
+ *  1. the Rust prose grammar must not match the line at all, and
+ *  2. the label must not be followed by an AC separator.
+ *
+ * `labelMatchEnd` is the offset just past the AC label in `raw`, so the
+ * separator check reads the text that follows the label.
+ */
+function isReferenceToDefinedCriterion(raw: string, labelMatchEnd: number): boolean {
+  if (RUST_PROSE_AC_BULLET.test(raw)) {
+    return false;
+  }
+  return !AC_SEPARATOR_AFTER_LABEL.test(raw.slice(labelMatchEnd));
+}
 
 export type AcFormatViolation = {
   /** Stable machine-readable code, surfaced as the API error code. */
@@ -249,13 +327,23 @@ export function findAcFormatViolation(
     const labelMatch = AC_LABELLED_ITEM.exec(raw);
     if (labelMatch) {
       const label = labelMatch[1].toUpperCase();
-      if (canonicalLabels.has(label)) {
+      if (
+        canonicalLabels.has(label) &&
+        isReferenceToDefinedCriterion(raw, labelMatch[0].length)
+      ) {
         // Task c956910e: this label already has a canonical definition
-        // elsewhere in the description, so this line is a reference to it
-        // (e.g. "- AC1 (already written above) covers ..."), not an
-        // attempt to define AC1 in a non-canonical shape. Not a
-        // violation, and not counted again -- the canonical occurrence
-        // already counted it toward `labelledCount`.
+        // elsewhere in the description, AND this line is not a criterion in
+        // the Rust gate's grammar -- so it is a reference to it (e.g.
+        // "- AC1 (already written above) covers ..."), not an attempt to
+        // define AC1 in a non-canonical shape. Not a violation, and not
+        // counted again -- the canonical occurrence already counted it
+        // toward `labelledCount`.
+        //
+        // The `isReferenceToDefinedCriterion` half is load-bearing
+        // (Quinn's review of PR #1368): a same-label bullet in a shape the
+        // Rust gate DOES read as a criterion (`- AC1: ...`, `- [x] AC1 - ...`)
+        // is a second criterion in the Rust gate's eyes, so the two parsers
+        // would disagree about the same description. It is rejected.
         return;
       }
       labelledCount += 1;
