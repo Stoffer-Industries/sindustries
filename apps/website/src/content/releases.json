@@ -831,5 +831,55 @@
     "links": [],
     "evidence": "An escalation flag left over from a closed incident no longer disappears quietly; it surfaces as its own stale finding so the queue's own history can be audited rather than trusted blind.",
     "visibility": "published"
+  },
+  {
+    "title": "Deploy-job dispatch diagnosis",
+    "slug": "deploy-job-dispatch-diagnosis",
+    "releasedAt": "2026-12-26",
+    "summary": "Added a diagnostic runbook that tells apart a deployment still waiting on approval from one that was never dispatched at all, so a stuck deploy gets the right fix instead of a repeated approval click.",
+    "type": "system",
+    "links": [],
+    "evidence": "A production deploy path sat frozen for 18 hours behind a concurrency conflict; the runbook now distinguishes a dispatched job waiting on approval from one that was never dispatched, and names the correct remedy for each.",
+    "visibility": "published"
+  },
+  {
+    "title": "Credential-path identity hardening",
+    "slug": "credential-path-identity-hardening",
+    "releasedAt": "2026-12-26",
+    "summary": "Fixed a credential-path bug where a missing config folder silently fell back to the wrong account instead of failing loudly. Every agent's GitHub commands now resolve to the correct identity or fail clearly.",
+    "type": "system",
+    "links": [],
+    "evidence": "A shorthand path that did not expand in its intended position silently ran commands under a different account with no error or warning. The fix closes both the path form and the identity boundary it depends on.",
+    "visibility": "published"
+  },
+  {
+    "title": "Fresh QA attestation binaries",
+    "slug": "fresh-qa-attestation-binaries",
+    "releasedAt": "2026-12-24",
+    "summary": "Added a freshness check to our quality sign-off step so a stale prebuilt binary can no longer approve work against code it no longer matches. A stale binary now triggers a rebuild instead of a silently outdated approval.",
+    "type": "system",
+    "links": [],
+    "evidence": "A prebuilt sign-off binary was measured five days older than the newest source it was meant to evaluate. The fix compares binary age against the newest source file before trusting it, falling back to a full rebuild when stale.",
+    "visibility": "published"
+  },
+  {
+    "title": "Revoked approval routing",
+    "slug": "revoked-approval-routing",
+    "releasedAt": "2026-12-26",
+    "summary": "Fixed a workflow bug where a revoked design approval was treated the same as a missing one, routing work back to a reviewer who could not approve it again. Revoked approvals now route to whoever owes a fresh review.",
+    "type": "system",
+    "links": [],
+    "evidence": "A revoked approval kept naming the original reviewer as the next actor across every surface that reports task status, producing a livelock. The fix reads the approval's actual state and clears the stale routing already written onto affected tasks.",
+    "visibility": "published"
+  },
+  {
+    "title": "Task workstream sync verification",
+    "slug": "task-workstream-sync-verification",
+    "releasedAt": "2026-12-28",
+    "summary": "Fixed a sync job that reported success even when its read failed and it wrote nothing. The verification step now checks the actual status code before confirming a write happened.",
+    "type": "system",
+    "links": [],
+    "evidence": "The sync job's read step logged an error and skipped the write on failure without treating that as a job failure, producing a green run with zero writes. The fix checks the response status code and payload shape before proceeding.",
+    "visibility": "published"
   }
 ]
