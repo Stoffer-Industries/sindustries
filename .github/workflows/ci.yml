@@ -2135,6 +2135,14 @@ jobs:
         # described the same total and a bar could render empty.
         run: node --test scripts/test/budget-mobile-weekly-spending-bars.test.mjs
 
+      - name: Run Budget Mobile transaction direction unit tests
+        # What counts as spend (apps/budget-mobile/src/state/transactionAmount.ts).
+        # Task bdd000e5: budget-api stores amountCents as a MAGNITUDE and the
+        # debit/credit meaning in a separate `direction` column, so the app's
+        # `amountCents < 0` test rejected every live transaction and the Spend
+        # tab went blank once live data arrived.
+        run: node --test scripts/test/budget-mobile-transaction-direction.test.mjs
+
   deploy-website-staging:
     name: website staging
     needs: [changes, merge-gate]

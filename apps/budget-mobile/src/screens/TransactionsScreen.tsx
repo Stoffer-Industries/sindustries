@@ -24,6 +24,7 @@ import {
   selectWindowTransactions,
   WEEK_COUNT
 } from '../state/weeklySpendingBars';
+import { isIncomeTransaction, isSpendTransaction, signedAmountCents } from '../state/transactionAmount';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Transactions'>;
 
@@ -34,6 +35,8 @@ type Txn = {
   amountCents: number;
   category: string;
   occurredAt?: string | null;
+  /** budget-api returns 'debit' | 'credit'; `amountCents` is a magnitude. */
+  direction?: 'debit' | 'credit' | null;
   pending?: boolean;
 };
 
@@ -203,8 +206,8 @@ export function TransactionsScreen({ navigation }: Props) {
                   initial={title.charAt(0).toUpperCase()}
                   title={title}
                   metadata={`${titleCase(txn.category)}${txn.pending ? ' · Pending' : ''}`}
-                  amount={formatCents(txn.amountCents)}
-                  income={txn.amountCents > 0}
+                  amount={formatCents(signedAmountCents(txn))}
+                  income={isIncomeTransaction(txn)}
                   color={colorForCategory(txn.category)}
                   onPress={() => setDetailTxn(txn)}
                 />
@@ -266,8 +269,10 @@ function buildDetailRows(txn: Txn): { label: string; value: string }[] {
   ];
 }
 
-function buildCategoryRows(transactions: { amountCents: number; category?: string | null }[]) {
-  const spend = transactions.filter((txn) => txn.amountCents < 0);
+function buildCategoryRows(
+  transactions: { amountCents: number; category?: string | null; direction?: 'debit' | 'credit' | null }[]
+) {
+  const spend = transactions.filter((txn) => isSpendTransaction(txn));
   const grouped = new Map<string, { amountCents: number; count: number }>();
   for (const txn of spend) {
     const category = txn.category?.trim() || 'other';

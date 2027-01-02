@@ -15,6 +15,7 @@ import { tokens } from '@sindustries/design-tokens/tokens';
 import { apiFetch } from '../api/http';
 import type { RootStackParamList } from '../navigation/types';
 import { useSession } from '../state/SessionContext';
+import { isIncomeTransaction, isSpendTransaction, signedAmountCents } from '../state/transactionAmount';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'CategoryTransactions'>;
 
@@ -24,6 +25,8 @@ type Txn = {
   description: string | null;
   amountCents: number;
   category: string;
+  /** budget-api returns 'debit' | 'credit'; `amountCents` is a magnitude. */
+  direction?: 'debit' | 'credit' | null;
   pending?: boolean;
   date?: string;
 };
@@ -95,7 +98,9 @@ export function CategoryTransactionsScreen({ navigation, route }: Props) {
   }, [session]);
 
   const data = useMemo(() => allData.filter((t) => t.category === category), [allData, category]);
-  const totalCents = data.reduce((sum, t) => (t.amountCents < 0 ? sum + Math.abs(t.amountCents) : sum), 0);
+  const totalCents = data
+    .filter((t) => isSpendTransaction(t))
+    .reduce((sum, t) => sum + Math.abs(t.amountCents), 0);
 
   async function updateCategory(txn: Txn, newCategory: string) {
     setEditingTxn(null);
@@ -148,8 +153,8 @@ export function CategoryTransactionsScreen({ navigation, route }: Props) {
                   initial={title.charAt(0).toUpperCase()}
                   title={title}
                   metadata={txn.date ? formatDate(txn.date) : titleCase(category)}
-                  amount={formatCents(txn.amountCents)}
-                  income={txn.amountCents > 0}
+                  amount={formatCents(signedAmountCents(txn))}
+                  income={isIncomeTransaction(txn)}
                   color={colorForCategory(category)}
                   onPress={() => setDetailTxn(txn)}
                 />

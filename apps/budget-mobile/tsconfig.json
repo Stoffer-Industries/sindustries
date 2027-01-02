@@ -1,6 +1,10 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
-    "strict": true
+    "strict": true,
+    // The node --test suites import app modules directly (node's ESM resolver
+    // needs the explicit extension), so app modules import each other the
+    // same way. Same flag as apps/tasks and services/*.
+    "allowImportingTsExtensions": true
   }
 }
