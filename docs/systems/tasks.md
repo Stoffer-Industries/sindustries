@@ -2009,11 +2009,11 @@ below — see *Run-level redundancy — invocation multiplicity*.
 | 4 | `spec_check_ready.rs:1343` | `reconcile_workflow_attention` | `POST /tasks/:id/attention-owners/reconcile` | the reconciled attention-owner stack | (b) |
 | 5 | `spec_check_ready.rs:1452` | `transition_or_block` | `PATCH` status=<next> | the moved task, then `reconcile_workflow_attention` → `workflow_attention_owner` → `implementer_pr_urls` + `latest_lobster_delivery_failure`, both comment readers | **(c)** |
 | 6 | `spec_check_ready.rs:1482` | `transition_or_block` | `PATCH` `workflowHandoff`=on-block | the blocked task's handoff | (b) |
-| 7 | `verify_delivery.rs:476` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
-| 8 | `verify_delivery.rs:588` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
-| 9 | `verify_delivery.rs:594` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
-| 10 | `verify_delivery.rs:648` | `invalidate_qa_approval_for_live_contradiction` | none (standalone CLI read) | the `qa_agent` grant, the assignee, the status (for `attention_stack_after_qa_revocation`) | (b) |
-| 11 | `verify_delivery.rs:1016` | `verify_delivery` | transition to `acceptance` that failed criteria | the delivery checklist, then `reconcile_workflow_attention` → the same two comment readers as #5 | **(c)** |
+| 7 | `verify_delivery.rs:492` | `revoke_and_route_stale_qa_approval` | `DELETE /tasks/:id/approvals/qa_agent` | the **revoked** approval row the QA gate must evaluate | (b) |
+| 8 | `verify_delivery.rs:604` | `seal_pending_qa_override` | seal the human-override request | the sealed `qa_agent` grant | (b) |
+| 9 | `verify_delivery.rs:610` | `seal_pending_qa_override` | error path — re-read to see the real state | the approval row's real state | (b) |
+| 10 | `verify_delivery.rs:664` | `invalidate_qa_approval_for_live_contradiction` | none (standalone CLI read) | the `qa_agent` grant, the assignee, the status (for `attention_stack_after_qa_revocation`) | (b) |
+| 11 | `verify_delivery.rs:1041` | `verify_delivery` | transition to `acceptance` that failed criteria | the delivery checklist, then `reconcile_workflow_attention` → the same two comment readers as #5 | **(c)** |
 | 12 | `brain_spec_lifecycle.rs:136` | `rewrite_description_and_refresh` | `PATCH` description | the rewritten description | (b) |
 | 13 | `brain_spec_lifecycle.rs:858` | `block_on_spec_drift_fluid` | `DELETE /tasks/:id/approvals/spec` | the revoked spec-approval row; the next read (#14) supersedes it | (b) |
 | 14 | `brain_spec_lifecycle.rs:915` | `publish_spec_approval_handoff` | `PATCH` `workflowHandoff`=product_spec_approver | the handoff | (b) |
