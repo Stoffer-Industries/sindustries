@@ -2059,6 +2059,79 @@ mod tests {
         assert_eq!(reconciled_attention_owners(&already), vec!["Rowan"]);
     }
 
+    // ---- task 34ea46d4 (AC4): the routing row survives a later generic
+    // QA-gate prompt, and a prompt on its own never reaches the delivery
+    // assignee ----
+
+    /// The live marker sequence of task `0e7a467f`: the delivery handoff,
+    /// Ash's per-AC verdict, then the lobster's generic gate prompt posted on
+    /// a later sweep.
+    fn qa_gate_prompt_task(markers: Vec<(&str, &str, &str)>) -> Task {
+        Task {
+            id: "34ea46d4-e5cf-476c-9b2a-644989c40022".to_string(),
+            title: "QA-gate prompt precedence fixture".to_string(),
+            status: "doing".to_string(),
+            assignee: Some("Rowan".to_string()),
+            approvals: vec![approval_row("qa_agent", "pending")],
+            comments: markers
+                .into_iter()
+                .map(|(created_at, author, text)| crate::TaskComment {
+                    author: Some(author.to_string()),
+                    text: Some(text.to_string()),
+                    created_at: Some(created_at.to_string()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// AC4: the delivery assignee keeps the head when a generic gate prompt
+    /// arrives after a verifier's verdict, and a task carrying only a generic
+    /// prompt never routes to the delivery assignee.
+    #[test]
+    fn a_later_qa_gate_prompt_does_not_drop_the_delivery_assignee() {
+        let verdict_then_prompt = qa_gate_prompt_task(vec![
+            (
+                "2026-12-25T16:14:36.000Z",
+                "Rowan",
+                "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1318",
+            ),
+            (
+                "2026-12-25T17:20:02.511Z",
+                "Ash",
+                "[qa-agent-blocked] AC3 evidence is not supported by the diff.",
+            ),
+            (
+                "2026-12-25T18:55:42.363Z",
+                "feature_task_lobster",
+                "[qa-agent-blocked] Structured `qa_agent` approval is missing or not approved.",
+            ),
+        ]);
+        assert_eq!(
+            reconciled_attention_owners(&verdict_then_prompt),
+            vec!["Rowan"],
+            "a later gate prompt must not drop the delivery assignee"
+        );
+
+        let prompt_only = qa_gate_prompt_task(vec![
+            (
+                "2026-12-25T16:14:36.000Z",
+                "Rowan",
+                "[implementer-prs] https://github.com/Stoffer-Industries/sindustries/pull/1318",
+            ),
+            (
+                "2026-12-25T18:55:42.363Z",
+                "feature_task_lobster",
+                "[qa-agent-blocked] Structured `qa_agent` approval is missing or not approved.",
+            ),
+        ]);
+        assert!(
+            reconciled_attention_owners(&prompt_only).is_empty(),
+            "a generic gate prompt on its own must never route to the delivery assignee"
+        );
+    }
+
     // --- AC1-AC4: attention_stack_after_qa_revocation (task 7ae48b33) ---
 
     #[test]

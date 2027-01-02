@@ -355,6 +355,26 @@ gate prompt is still a gate prompt and not a delivery block. The same rule
 lives in `agents/workflows/feature-task/src/task_approvals.rs`
 (`latest_evidence_verdict_marker`, `qa_agent_blocked_after_latest_delivery`).
 
+**The gate prompt is not re-issued while a verifier's blocked verdict stands
+(2027-01-02, task `34ea46d4`).** The precedence above decides the ROUTING;
+the PROMPT stage needed the same rule. `qa_agent_verified_failures`
+(`agents/workflows/feature-task/src/verify_delivery.rs`) had an arm for a
+DEFERRED verdict and none for a BLOCKED one, so every sweep re-issued the
+generic "Ash must run mechanical verification" prompt on a task whose gate had
+already run and was blocked. The prompt states the opposite of what is true,
+and because the stage's failure fingerprint is a single field that other
+stages overwrite between sweeps, the same prompt was written again on every
+two-hourly sweep of the live task `0e7a467f`.
+
+The gate now has a blocked arm. While a verifier's evidence verdict stands —
+`qa_agent_blocked_after_latest_delivery`, the AUTHOR-CLASSIFIED predicate, not
+`qa_agent_blocked` (the lobster's own prompt carries the same tag, so the
+verdict reader counts it as a verdict) — the failure names the standing verdict
+and the prompt is not re-posted; the verdict comment on the thread is the
+audit trail. A task that carries ONLY the generic prompt still prompts the QA
+gate owner: a prompt is not a verdict, so the gate stays open for Ash and never
+routes to the delivery assignee.
+
 These QA markers are parsed by the feature-task router as workflow state; they
 are not generic audit comments. A capability-resolution marker must therefore
 be followed by a new Ash verdict, never treated as evidence that QA already
