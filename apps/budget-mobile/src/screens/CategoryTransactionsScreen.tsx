@@ -168,7 +168,7 @@ export function CategoryTransactionsScreen({ navigation, route }: Props) {
       <BottomSheet
         visible={detailTxn !== null && editingTxn === null}
         title={detailTxn ? (detailTxn.merchant || detailTxn.description || 'Transaction') : undefined}
-        subtitle={detailTxn ? formatCents(detailTxn.amountCents) : undefined}
+        subtitle={detailTxn ? formatCents(signedAmountCents(detailTxn)) : undefined}
         detailRows={detailTxn ? buildDetailRows(detailTxn) : []}
         onDismiss={() => setDetailTxn(null)}
       >

@@ -20,6 +20,43 @@ const CATEGORY_SCREEN_SOURCE = readFileSync(
   'utf8'
 );
 
+const DASHBOARD_SCREEN_SOURCE = readFileSync(
+  new URL('../../apps/budget-mobile/src/screens/DashboardScreen.tsx', import.meta.url),
+  'utf8'
+);
+
+// The screens that display transaction amounts.
+const TRANSACTION_SCREEN_SOURCES = {
+  'TransactionsScreen.tsx': SCREEN_SOURCE,
+  'CategoryTransactionsScreen.tsx': CATEGORY_SCREEN_SOURCE
+};
+
+const ALL_SCREEN_SOURCES = {
+  ...TRANSACTION_SCREEN_SOURCES,
+  'DashboardScreen.tsx': DASHBOARD_SCREEN_SOURCE
+};
+
+/**
+ * The detail-sheet subtitle expression, as source text.
+ *
+ * The detail sheet has to show the amount the LIST ROW showed. `formatCents`
+ * only prefixes a minus when the number it is handed is negative, so the
+ * detail sheet must be given the SIGNED amount (`signedAmountCents`): the
+ * stored `amountCents` is a magnitude, and formatting it directly renders a
+ * live debit as a positive spend and a credit as a spend too.
+ */
+function detailSheetSubtitle(source) {
+  const match = source.match(/subtitle=\{detailTxn \?[^\n]*?\}/);
+  return match ? match[0] : '';
+}
+
+/**
+ * A screen must never format a transaction's raw `amountCents`. The stored
+ * value is a magnitude; displaying it un-signed loses the direction, so the
+ * sign has to come from `signedAmountCents`.
+ */
+const RAW_TRANSACTION_AMOUNT = /formatCents\(\s*\w*(?:txn|transaction)\w*\.amountCents\s*\)/i;
+
 const NOW = new Date(2027, 0, 6, 12, 0, 0);
 const colorForCategory = (category) => `color:${category}`;
 
@@ -103,12 +140,51 @@ test('the Spend screen does not infer spend from the amount sign', () => {
   assert.equal(SCREEN_SOURCE.includes('amountCents < 0'), false);
   assert.equal(SCREEN_SOURCE.includes('isSpendTransaction'), true);
   assert.equal(SCREEN_SOURCE.includes('isIncomeTransaction'), true);
-  assert.equal(SCREEN_SOURCE.includes('signedAmountCents'), true);
+  // A CALL, not the bare word: the bare word was satisfied by the list row
+  // alone, which is how the detail sheet stayed wrong under a green suite.
+  assert.match(SCREEN_SOURCE, /signedAmountCents\(/);
 });
 
 test('the category transaction screen does not infer spend from the amount sign', () => {
   assert.equal(CATEGORY_SCREEN_SOURCE.includes('amountCents < 0'), false);
   assert.equal(CATEGORY_SCREEN_SOURCE.includes('isSpendTransaction'), true);
   assert.equal(CATEGORY_SCREEN_SOURCE.includes('isIncomeTransaction'), true);
-  assert.equal(CATEGORY_SCREEN_SOURCE.includes('signedAmountCents'), true);
+  assert.match(CATEGORY_SCREEN_SOURCE, /signedAmountCents\(/);
+});
+
+test('the transaction detail sheet shows the signed amount, not the stored magnitude', () => {
+  for (const [name, source] of Object.entries(TRANSACTION_SCREEN_SOURCES)) {
+    const subtitle = detailSheetSubtitle(source);
+    assert.notEqual(subtitle, '', `${name} must render a detail-sheet subtitle`);
+    assert.match(
+      subtitle,
+      /formatCents\(\s*signedAmountCents\(\s*detailTxn\s*\)\s*\)/,
+      `${name}: the detail sheet must format the SIGNED amount`
+    );
+    assert.doesNotMatch(
+      subtitle,
+      /\.amountCents/,
+      `${name}: the detail sheet must not format the raw stored amount`
+    );
+  }
+});
+
+test('the list row and the detail sheet format the same amount', () => {
+  for (const [name, source] of Object.entries(TRANSACTION_SCREEN_SOURCES)) {
+    assert.match(
+      source,
+      /amount=\{formatCents\(signedAmountCents\(txn\)\)\}/,
+      `${name}: the list row must format the signed amount`
+    );
+  }
+});
+
+test('no screen formats a transaction row\'s raw amount', () => {
+  for (const [name, source] of Object.entries(ALL_SCREEN_SOURCES)) {
+    assert.doesNotMatch(
+      source,
+      RAW_TRANSACTION_AMOUNT,
+      `${name} formats a transaction's raw amountCents, which drops the direction`
+    );
+  }
 });
