@@ -455,6 +455,17 @@ explicit rule that names the closing action:
   whether a verdict is posted. It says so rather than asserting that the verdict is
   missing. The detail route reads the comment thread and stays precise.
 
+- **Verdict posted AND open acceptance criteria remain** → `ACTIONABLE`, reason:
+  *"research verdict is posted but AC5, AC6 are still open: advance the task against
+  the remaining acceptance criteria instead of closing it (a verdict closes the research
+  phase only, not the remaining criteria)"*.
+
+  The close-vs-advance decision reads the task's **own acceptance criteria** — the
+  `- [ ]` / `- [x]` checklist in the task description — not the presence of a comment.
+  A verdict closes the RESEARCH phase only. Never close a research row that still has
+  unticked acceptance criteria: advance it against the criteria it still names (task
+  `59cd9780`).
+
 The closing path is **observed, not asserted**: on 2026-12-22 a live research task
 moved `open` → `done` in one PATCH, with no ladder (observation task
 `0978d20d-d471-4c5b-9344-951f572b3c1b`).

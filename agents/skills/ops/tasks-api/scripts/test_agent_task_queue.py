@@ -3378,6 +3378,110 @@ class GoldenClassificationTest(unittest.TestCase):
                 get_task.assert_not_called()
 
 
+class ResearchVerdictOpenAcceptanceCriteriaTests(unittest.TestCase):
+    """Task 59cd9780 — a verdict closes the research phase, not the task.
+
+    A research row can carry a `[research-verdict]` for its RESEARCH phase
+    and still have open NON-research acceptance criteria. The queue used to
+    offer exactly one action on such a row — "close it by setting status to
+    done" — so the only routed action was to auto-close a row that still had
+    acceptance criteria to satisfy (live row `4ed6d681`).
+
+    The close-vs-advance decision now reads the task's OWN acceptance
+    criteria (the `- [ ]` / `- [x]` checklist in the task description), not
+    the presence of a comment.
+    """
+
+    VERDICT = "[research-verdict] brain/research/example.md — AC1, AC2 answered"
+
+    @staticmethod
+    def _research(description=None, comments=None):
+        return task(
+            taskType="research",
+            status="doing",
+            description=description,
+            comments=comments if comments is not None else [],
+        )
+
+    def test_verdict_with_open_acs_advances_and_names_the_remaining_acs(self):
+        classification, reason = agent_task_queue.classify_task(
+            self._research(
+                description=(
+                    "Research the thing.\n\n"
+                    "**Acceptance Criteria**\n\n"
+                    "- [x] AC1: the research question is answered\n"
+                    "- [ ] AC5: post-migration proof\n"
+                    "- [ ] AC6: Tom's explicit acceptance\n"
+                ),
+                comments=[{"text": self.VERDICT}],
+            )
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        # The reason names the REMAINING criteria, so the routed action is
+        # the one the row still owes.
+        self.assertIn("AC5", reason)
+        self.assertIn("AC6", reason)
+        self.assertNotIn("AC1", reason)
+        self.assertIn("advance", reason)
+        # ... and it does NOT tell the assignee to close the row.
+        self.assertNotIn("set status to done", reason)
+
+    def test_verdict_with_no_open_acs_still_closes(self):
+        classification, reason = agent_task_queue.classify_task(
+            self._research(
+                description=(
+                    "**Acceptance Criteria**\n\n"
+                    "- [x] AC1: the research question is answered\n"
+                ),
+                comments=[{"text": self.VERDICT}],
+            )
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("verdict is posted", reason)
+        self.assertIn("close the task by setting status to done", reason)
+
+    def test_no_verdict_still_produces_the_deliverable(self):
+        classification, reason = agent_task_queue.classify_task(
+            self._research(
+                description=(
+                    "**Acceptance Criteria**\n\n"
+                    "- [ ] AC1: the research question is answered\n"
+                )
+            )
+        )
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("has no [research-verdict] comment", reason)
+        self.assertIn("brain/research/", reason)
+
+    def test_the_projection_path_advances_a_row_with_open_acs(self):
+        # The live shape: the compact projection cannot see the comment
+        # thread, so the verdict is invisible on that path. A row with open
+        # acceptance criteria must still be routed as ADVANCE there, never
+        # as "close it".
+        projected = self._research(
+            description=(
+                "**Acceptance Criteria**\n\n"
+                "- [x] AC1: answered\n"
+                "- [ ] AC5: post-migration proof\n"
+            )
+        )
+        projected.pop("comments", None)
+        projected.update(
+            {
+                "techDesignRef": None,
+                "hasTechDesign": False,
+                "hasTechDesignWaiver": False,
+                "hasDeliveryMarker": False,
+                "latestDeliveryComment": None,
+                "latestProgressComment": None,
+            }
+        )
+        classification, reason = agent_task_queue.classify_task(projected)
+        self.assertEqual("ACTIONABLE", classification)
+        self.assertIn("AC5", reason)
+        self.assertNotIn("set status to done", reason)
+
+
 class ResearchActionRuleAndUnclassifiedTests(unittest.TestCase):
     """Task 89e43146 — the research action rule and the UNCLASSIFIED branch."""
 

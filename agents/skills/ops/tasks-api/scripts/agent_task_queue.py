@@ -876,12 +876,14 @@ def classify_task(
         # than asserting a verdict is missing when it may already be posted
         # (PR #1299 review, finding 2).
         verdict = facts["hasResearchVerdict"]
-        if verdict is True:
-            return (
-                "ACTIONABLE",
-                "research verdict is posted; close the task by setting status to done "
-                "(observed path: open -> done in one PATCH, no ladder)",
-            )
+        # The close-vs-advance decision reads the task's OWN acceptance
+        # criteria, not the presence of a comment (task 59cd9780 AC3). The
+        # source of truth is the `- [ ]` / `- [x]` checklist in the task
+        # description, read with the same `_ac_labels` helper the delivery
+        # branch uses. A verdict answers the RESEARCH phase only; it does not
+        # close a row that still carries open acceptance criteria.
+        task_acs = _ac_labels(str(task.get("description") or ""))
+        open_acs = sorted(label for label, ticked in task_acs.items() if not ticked)
         if verdict is False:
             return (
                 "ACTIONABLE",
@@ -889,6 +891,29 @@ def classify_task(
                 "named in the task description (research convention: "
                 "brain/research/<slug>.md), post a [research-verdict] comment naming the "
                 "deliverable and the ACs answered, then set status to done "
+                "(observed path: open -> done in one PATCH, no ladder)",
+            )
+        if open_acs:
+            labels = ", ".join(open_acs)
+            if verdict is True:
+                return (
+                    "ACTIONABLE",
+                    f"research verdict is posted but {labels} are still open: advance the "
+                    "task against the remaining acceptance criteria instead of closing it "
+                    "(a verdict closes the research phase only, not the remaining criteria)",
+                )
+            return (
+                "ACTIONABLE",
+                f"research task still has open acceptance criteria ({labels}): advance the "
+                "task against them instead of closing it; a [research-verdict] comment, if "
+                "posted, closes the research phase only, not the remaining criteria; if no "
+                "verdict is posted yet, produce the deliverable first "
+                "(research convention: brain/research/<slug>.md)",
+            )
+        if verdict is True:
+            return (
+                "ACTIONABLE",
+                "research verdict is posted; close the task by setting status to done "
                 "(observed path: open -> done in one PATCH, no ladder)",
             )
         return (

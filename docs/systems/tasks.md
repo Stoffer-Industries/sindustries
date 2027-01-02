@@ -1859,6 +1859,21 @@ to the terminal branch, and the reason string names the closing action:
   whether a verdict is posted. It says so rather than asserting that the verdict is
   missing. The detail route reads the comment thread and stays precise.
 
+- **verdict posted AND the row still carries open acceptance criteria** → `ACTIONABLE`
+  — *"research verdict is posted but AC5, AC6 are still open: advance the task against
+  the remaining acceptance criteria instead of closing it (a verdict closes the
+  research phase only, not the remaining criteria)"*.
+
+  **The close-vs-advance decision reads the task's own acceptance criteria**, not the
+  presence of a comment. The source of truth is the `- [ ]` / `- [x]` checklist in the
+  task description (`_ac_labels`), the same reader the merged-delivery branch uses. A
+  verdict answers the RESEARCH phase only; it does not close a row that still owes
+  acceptance criteria. Before this rule the queue offered exactly one action on such a
+  row — "close it by setting status to done" — so the only routed action was to
+  auto-close a row with criteria outstanding (live row `4ed6d681`, whose
+  `[research-verdict]` closed AC1–AC4 while AC5 and AC6 stayed open). A row with no
+  acceptance criteria keeps the existing close path unchanged (task `59cd9780`).
+
 The closing path is observed, not asserted: on 2026-12-22 a live research task moved
 `open` → `done` in one PATCH, with no ladder (observation task
 `0978d20d-d471-4c5b-9344-951f572b3c1b`).
