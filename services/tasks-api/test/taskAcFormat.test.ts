@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CANONICAL_AC_BULLET_PATTERN,
+  RUST_PROSE_AC_BULLET_PATTERN,
   findAcFormatViolation
 } from '../src/lib/taskAcFormat.ts';
 
@@ -163,6 +164,67 @@ describe('findAcFormatViolation', () => {
     expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
     expect(violation?.text).toContain('AC2');
   });
+
+  // Quinn's review of PR #1368 (2027-01-02): the reference-bullet
+  // exemption was WIDER than "a bullet that references an AC". It also
+  // exempted a same-label bullet that the Rust AC extractor reads as a
+  // CRITERION, so the two parsers disagreed about the same description:
+  // the TS gate accepted a text the Rust gate parsed as TWO AC1 entries,
+  // while `specChecksum` is computed over the canonical bullets only.
+  // These controls pin the narrowed scope.
+  it('still rejects a same-label bullet in the Rust PROSE form (task c956910e control)', () => {
+    // `- AC1: ...` is not canonical in the TS gate, but it IS a criterion in
+    // the Rust gate: `PROSE_AC_LINE_RE` matches a label followed by `:`. The
+    // exemption must NOT swallow it.
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      '- [ ] AC1: The parser recognises both forms',
+      '- AC1: The parser recognises both forms (restated)'
+    ].join('\n');
+    const violation = findAcFormatViolation(description);
+    expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(violation?.line).toBe(4);
+    expect(violation?.text).toContain('restated');
+  });
+
+  it('still rejects a same-label checkbox-with-dash bullet (task c956910e control)', () => {
+    // `- [x] AC1 - ...` is the other shape the Rust prose grammar reads as a
+    // criterion (`PROSE_AC_LINE_RE` matches a dash separator).
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      '- [ ] AC1: The parser recognises both forms',
+      '- [x] AC1 - The parser recognises both forms (restated)'
+    ].join('\n');
+    const violation = findAcFormatViolation(description);
+    expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(violation?.line).toBe(4);
+  });
+
+  it('still rejects a same-label bullet whose label is followed by a full stop (task c956910e control)', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '',
+      '- [ ] AC1: The parser recognises both forms',
+      '- AC1. The parser recognises both forms (restated)'
+    ].join('\n');
+    const violation = findAcFormatViolation(description);
+    expect(violation?.code).toBe('AC_FORMAT_NOT_CANONICAL');
+    expect(violation?.line).toBe(4);
+  });
+
+  it('does not treat the referencing bullet as a criterion in the Rust grammar either', () => {
+    // The invariant the narrowed exemption rests on: the motivating bullet
+    // is a reference in BOTH parsers, so the two never disagree about it.
+    // If this ever fails, the Rust gate would parse the description as TWO
+    // AC1 entries and the exemption would be unsafe.
+    const rustProse = new RegExp(RUST_PROSE_AC_BULLET_PATTERN);
+    expect(rustProse.test('- AC1 (already written above) covers the task-description side.')).toBe(false);
+    expect(rustProse.test('- AC1: The parser recognises both forms (restated)')).toBe(true);
+    expect(rustProse.test('- [x] AC1 - The parser recognises both forms (restated)')).toBe(true);
+    expect(rustProse.test('- AC1. The parser recognises both forms (restated)')).toBe(true);
+  });
 });
 
 describe('cross-language parity with the Rust AC gate', () => {
@@ -176,6 +238,24 @@ describe('cross-language parity with the Rust AC gate', () => {
     );
     expect(match).not.toBeNull();
     expect(match?.[1]).toBe(CANONICAL_AC_BULLET_PATTERN);
+  });
+
+  it('uses the prose pattern the Rust gate parses', () => {
+    // Quinn's review of PR #1368: the reference-bullet exemption decides
+    // "is this line a criterion in the Rust gate?" by asking the Rust
+    // gate's OWN grammar. If the two grammars drift, the TS gate starts
+    // accepting descriptions the Rust gate parses differently - exactly the
+    // defect family this file exists to close. So the pattern must stay
+    // byte-identical to the Rust gate's `PROSE_AC_LINE_RE`.
+    const rustSource = readFileSync(
+      resolve(REPO_ROOT, 'agents/workflows/feature-task/src/ac_parsing.rs'),
+      'utf8'
+    );
+    const match = rustSource.match(
+      /const PROSE_AC_LINE_RE: &str =\s*r"([^"]*)"/
+    );
+    expect(match).not.toBeNull();
+    expect(match?.[1]).toBe(RUST_PROSE_AC_BULLET_PATTERN);
   });
 });
 
