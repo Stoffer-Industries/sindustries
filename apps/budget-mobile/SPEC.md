@@ -61,6 +61,7 @@ The sync route reports whether the requested window was covered in full. The app
 - A compact build/update banner appears above the navigator and remains visible while moving between screens.
 - Selecting an account opens an inline editor for that account's balance alert.
 - The alert's threshold amount accepts a negative value (for example `-500.00`), so a credit-card account — which carries a naturally negative balance — can be alerted on a "less than -$500" condition. Zero and empty input remain invalid.
+- The amount field carries an explicit **sign control** next to it. Sign entry does not depend on the OS keyboard: a tap on the control puts a leading `-` in the field (or removes it), so a negative threshold is reachable on every platform and on every keyboard layout. The sign control reflects the current sign, is labelled for screen readers, and a bare sign is still invalid input until digits are entered.
 - A signed-in account's inline editor carries a **Remove account** action (alongside **Remove balance alert**). It asks for confirmation, then calls `DELETE /cards/:cardId` for the selected card and reloads the account list. The removal is permanent and takes the account's transactions with it; it does not close the account at the bank.
 - Demo accounts (the unsigned-in placeholder balances) carry no **Remove account** action.
 
@@ -99,6 +100,8 @@ The sync route reports whether the requested window was covered in full. The app
 ## E2E coverage
 
 No automated E2E coverage is currently defined for Budget Mobile. TestFlight install, Apple signing, and EAS Update delivery require Expo/Apple credentials plus a physical iPhone, so this task is covered by TypeScript validation and manual TestFlight/EAS verification.
+
+The balance-alert threshold has a deterministic layer that does not need a device: `scripts/test/budget-mobile-balance-alert-threshold.test.mjs` covers negative-amount parsing and the sign control's behaviour, and runs in the merge gate. The on-device half — tapping the sign control and saving a negative threshold on a real iPhone — stays a manual TestFlight verification, because it needs a physical device.
 
 ## Identity and API
 

@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import Svg, { Defs, LinearGradient, Line, Path, Rect, Stop } from 'react-native-svg';
 import { colors, fonts, radius, space, tokens } from '@sindustries/design-tokens/tokens';
+import { isNegativeAmount, toggleAmountSign } from './amountSign';
 
 const budget = tokens.budget;
 const b = budget.color;
@@ -392,19 +393,35 @@ export function InlineAlertEditor({
           </Pressable>
         ))}
       </View>
-      <TextInput
-        value={amount}
-        onChangeText={onAmountChange}
-        // `decimal-pad` has no `-` key on iOS, which made a negative
-        // threshold (needed for a credit-card account's naturally negative
-        // balance) impossible to type. `numbers-and-punctuation` keeps
-        // digits/decimal entry and adds the minus key on iOS; Android's
-        // `numeric` keyboard already exposes "-" on common layouts.
-        keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
-        placeholder="$0.00"
-        placeholderTextColor={b.text.disabled}
-        style={styles.amountInput}
-      />
+      <View style={styles.amountRow}>
+        <Pressable
+          onPress={() => onAmountChange?.(toggleAmountSign(amount))}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isNegativeAmount(amount)
+              ? 'Alert threshold is negative. Tap to make it positive.'
+              : 'Alert threshold is positive. Tap to make it negative.'
+          }
+          testID="balance-alert-amount-sign-toggle"
+          style={[styles.signToggle, isNegativeAmount(amount) && styles.signToggleActive]}
+        >
+          <Text style={styles.signToggleText}>{isNegativeAmount(amount) ? '+' : '−'}</Text>
+        </Pressable>
+        <TextInput
+          value={amount}
+          onChangeText={onAmountChange}
+          // The OS keyboard is NOT the sign-entry contract. iOS's
+          // numbers-and-punctuation keyboard has no `-` in its primary pane,
+          // which is why the first delivery of this task still could not
+          // type a negative threshold on a real device. The sign control
+          // above is the contract; the keyboard only has to produce digits.
+          keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
+          placeholder="$0.00"
+          placeholderTextColor={b.text.disabled}
+          style={styles.amountInput}
+          testID="balance-alert-amount-input"
+        />
+      </View>
       <ToggleRow label="Push" selected={pushEnabled} onChange={onPushChange} />
       <ToggleRow label="Email" selected={emailEnabled} onChange={onEmailChange} />
       <View style={styles.editorActions}>
@@ -824,7 +841,32 @@ const styles = StyleSheet.create({
   conditionButtonActive: {
     backgroundColor: b.surface.strong
   },
+  amountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: bs[2]
+  },
+  signToggle: {
+    minHeight: 50,
+    minWidth: 50,
+    borderRadius: br.cardSm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: b.surface.inset,
+    borderWidth: 1,
+    borderColor: b.border.default
+  },
+  signToggleActive: {
+    borderColor: b.border.selected
+  },
+  signToggleText: {
+    color: b.text.primary,
+    fontFamily: fonts.ui,
+    fontSize: 24,
+    fontWeight: '700'
+  },
   amountInput: {
+    flex: 1,
     minHeight: 50,
     borderRadius: br.cardSm,
     paddingHorizontal: bs[4],
